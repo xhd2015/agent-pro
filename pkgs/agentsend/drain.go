@@ -10,6 +10,11 @@ import (
 
 const sessionDrainerIdlePoll = 150 * time.Millisecond
 
+// claudeSubmitSettle bounds how long a drain waits for the transcript to record
+// a just-injected prompt. It must cover a slow flush but stay well under the
+// caller's delivery timeout so a genuinely dropped message is reported.
+const claudeSubmitSettle = 12 * time.Second
+
 // StartDrainer launches a background loop that elects a drainer via flock and
 // delivers pending messages FIFO when the terminal becomes writable.
 // The loop exits when the queue is empty or a drain step fails unrecoverably.
@@ -117,6 +122,7 @@ func drainStep(home string, sess Session, provider agenttty.Provider) bool {
 	}
 	// Snapshot before inject so a rollout flushed by this Enter stays after the baseline.
 	confirm := codexSubmitConfirmOpts(sess, payload, submit)
+	claudeConfirm := claudeSubmitConfirmOpts(sess, payload, submit)
 	// codex-tty: one-shot text+\r only types into the composer on real Codex TUI;
 	// InjectMessage types then sends a separate Enter.
 	if err := agenttty.InjectMessage(sess.ListenAddr, sess.TerminalSessionID, sess.Runner, payload, submit); err != nil {
@@ -124,6 +130,18 @@ func drainStep(home string, sess Session, provider agenttty.Provider) bool {
 	}
 	if confirm != nil {
 		armCodexSubmitConfirm(context.Background(), *confirm)
+	}
+	// claude-tty: prove the prompt reached the transcript before dequeuing.
+	// Dequeue is what WaitForDelivery reports as delivered, so dropping the
+	// entry on a merely-accepted HTTP write would report a modal-blocked or
+	// Enter-swallowed inject as a success.
+	//
+	// The check waits out a short settle: the transcript is flushed
+	// asynchronously after Enter, so an immediate check always fails and the
+	// retry would submit the same message again. Only a prompt that never
+	// appears within the whole window keeps the entry queued.
+	if claudeConfirm != nil && !agenttty.ConfirmClaudeSubmitWithin(*claudeConfirm, claudeSubmitSettle) {
+		return true
 	}
 	if err := dequeueHead(path); err != nil {
 		return true
@@ -151,6 +169,23 @@ func codexSubmitConfirmOpts(sess Session, payload string, submit bool) *agenttty
 		CodexHome:         codexHome,
 		Workspace:         workspace,
 		Baselines:         agenttty.CodexRolloutBaselines(codexHome, workspace),
+	}
+}
+
+// claudeSubmitConfirmOpts is nil unless this drain must prove a Claude submit.
+func claudeSubmitConfirmOpts(sess Session, payload string, submit bool) *agenttty.ClaudeSubmitConfirmOpts {
+	if !submit || sess.Runner != "claude-tty" {
+		return nil
+	}
+	sessionID := agenttty.ClaudeSessionIDForTerminal(sess.Home, sess.TerminalSessionID)
+	if sessionID == "" {
+		// No pinned id: nothing to confirm against, so do not block delivery.
+		return nil
+	}
+	return &agenttty.ClaudeSubmitConfirmOpts{
+		ConfigHome: agenttty.ClaudeConfigHomeForRunner(""),
+		SessionID:  sessionID,
+		Prompt:     payload,
 	}
 }
 

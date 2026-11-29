@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	claudetty "github.com/xhd2015/agent-pro/agent/claude/tty"
 	"github.com/xhd2015/tty-watch/pkgs/ttywatch"
 )
 
@@ -114,10 +115,20 @@ func waitForOpenComposer(ctx context.Context, listenAddr, sessionID, provider st
 		snapshot, err := bannerSnapshotText(listenAddr, sessionID)
 		if err == nil {
 			scrollback := []byte(snapshot)
-			plain := stripPlain(scrollback)
-			if !codexTrustPromptDetected(scrollback, provider) &&
-				(hasCodexPromptMarker(plain) || strings.Contains(plain, "OpenAI Codex")) {
-				return
+			if !codexTrustPromptDetected(scrollback, provider) {
+				// claude-tty: the open path uses the same readiness definition as
+				// the headless path (CheckWritable), so the two cannot drift.
+				if isClaudeProvider(provider) {
+					if claudetty.CheckWritable(scrollback).Ready {
+						return
+					}
+				} else if hasCodexPromptMarker(stripPlain(scrollback)) ||
+					strings.Contains(stripPlain(scrollback), "OpenAI Codex") {
+					// Codex keeps its historical rule: the open path injects while
+					// MCP chrome is still running, which bannerDetectedConfig
+					// deliberately treats as not-ready for the headless path.
+					return
+				}
 			}
 		}
 		time.Sleep(bannerPollInterval)
@@ -131,7 +142,7 @@ func waitForOpenComposer(ctx context.Context, listenAddr, sessionID, provider st
 // Returns when: trust cleared + chrome looks ready, abort fires, no-trust grace
 // elapses without a trust modal, or timeout.
 func acceptCodexTrustRemote(ctx context.Context, listenAddr, sessionID, provider string, timeout time.Duration, abort func() bool) {
-	if !isCodexProvider(provider) {
+	if !isCodexProvider(provider) && !isClaudeProvider(provider) {
 		return
 	}
 	if timeout <= 0 {
@@ -193,6 +204,14 @@ func acceptCodexTrustRemote(ctx context.Context, listenAddr, sessionID, provider
 
 func bannerDetectedConfig(scrollback []byte, provider string, markers []string) bool {
 	plain := stripPlain(scrollback)
+	// claude-tty: readiness has exactly one definition, shared with the registry's
+	// writable check. Matching advertisement copy ("OpenAI Codex", "Grok ›",
+	// "refactor <filepath>") silently breaks whenever the TUI text changes, and a
+	// missing branch here made waitForBannerRemote consume its full 3-minute
+	// budget and then soft-skip the inject, so the first prompt was never sent.
+	if isClaudeProvider(provider) {
+		return claudetty.CheckWritable(scrollback).Ready
+	}
 	if provider == "stub" {
 		if strings.Contains(plain, "\u203a") || strings.Contains(plain, "›") {
 			return true
@@ -272,12 +291,27 @@ func codexMCPServersStarting(scrollback []byte) bool {
 }
 
 func codexTrustPromptDetected(scrollback []byte, provider string) bool {
+	if isClaudeProvider(provider) {
+		return claudeTrustPromptDetected(scrollback)
+	}
 	if !isCodexProvider(provider) {
 		return false
 	}
 	compact := compactBannerText(strings.ToLower(stripPlain(scrollback)))
 	return strings.Contains(compact, "doyoutrustthecontentsofthisdirectory") &&
 		strings.Contains(compact, "pressentertocontinue")
+}
+
+// claudeTrustPromptDetected reports a Claude Code first-launch dialog that
+// swallows typed input.
+//
+// Unlike Codex there are two reachable dialogs and neither uses Codex's copy:
+// the workspace trust check ("Is this a project you trust?") and the
+// BypassPermissions warning ("2. Yes, I accept"). Both accept a bare Enter, and
+// both leave the composer invisible, so a missed detection parks the session on
+// a modal and every later inject lands nowhere.
+func claudeTrustPromptDetected(scrollback []byte) bool {
+	return claudetty.ClassifyScreen(scrollback) == "modal"
 }
 
 func autoExitCodexAfterTurnRemote(ctx context.Context, listenAddr, sessionID, prompt string) {
@@ -497,6 +531,12 @@ func codexTransportTimedOut(scrollback []byte) bool {
 
 func isCodexProvider(provider string) bool {
 	return provider == "codex" || provider == "codex-tty"
+}
+
+// isClaudeProvider reports the claude-tty banner provider registered for the
+// claude runner.
+func isClaudeProvider(provider string) bool {
+	return provider == "claude" || provider == "claude-tty"
 }
 
 func compactBannerText(s string) string {

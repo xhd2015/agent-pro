@@ -13,10 +13,10 @@ const (
 
 // WaitReadyOpts polls an injectable status source until the session is ready.
 type WaitReadyOpts struct {
-	SessionID    string                         // required (non-empty after trim)
+	SessionID    string                            // required (non-empty after trim)
 	StatusFn     func() (stdout string, err error) // required
-	Timeout      time.Duration                  // 0 → 60s
-	PollInterval time.Duration                  // 0 → 500ms
+	Timeout      time.Duration                     // 0 → 60s
+	PollInterval time.Duration                     // 0 → 500ms
 }
 
 // WaitReady polls StatusFn until IsSessionReadyFromStatus or timeout.

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	claudeadhoc "github.com/xhd2015/agent-pro/agent/claude/adhoc"
 	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	"github.com/xhd2015/agent-pro/pkgs/agentdriver"
 	"github.com/xhd2015/agent-pro/pkgs/agentstorage"
@@ -38,6 +39,8 @@ type RunOpts struct {
 	Model                string
 	ModelReasoningEffort string
 	CodexConnection      *adhoc.Connection
+	ClaudeConnection     *claudeadhoc.Connection
+	ClaudeSessionID      string
 	AgentRunner          string
 	SessionID            string
 	OpenTerminal         bool
@@ -188,11 +191,16 @@ func startRun(ctx context.Context, opts RunOpts) (RunHandle, error) {
 	if err != nil {
 		return RunHandle{}, err
 	}
-	connectionOpts := Opts{SessionID: opts.SessionID, Prompt: opts.Prompt, WorkspaceDir: opts.WorkspaceDir, AgentRunner: opts.AgentRunner, Model: opts.Model, ModelReasoningEffort: opts.ModelReasoningEffort, CodexConnection: opts.CodexConnection, Env: opts.Env, Store: store}
+	connectionOpts := Opts{SessionID: opts.SessionID, Prompt: opts.Prompt, WorkspaceDir: opts.WorkspaceDir, AgentRunner: opts.AgentRunner, Model: opts.Model, ModelReasoningEffort: opts.ModelReasoningEffort, CodexConnection: opts.CodexConnection, ClaudeConnection: opts.ClaudeConnection, ClaudeSessionID: opts.ClaudeSessionID, Env: opts.Env, Store: store}
 	if _, err := prepareCodexConnection(&connectionOpts, meta, found); err != nil {
 		return RunHandle{}, err
 	}
+	if _, err := prepareClaudeBinding(&connectionOpts, meta, found); err != nil {
+		return RunHandle{}, err
+	}
 	opts.CodexConnection = connectionOpts.CodexConnection.Clone()
+	opts.ClaudeConnection = cloneClaudeConnection(connectionOpts.ClaudeConnection)
+	opts.ClaudeSessionID = connectionOpts.ClaudeSessionID
 	opts.Model, opts.ModelReasoningEffort = connectionOpts.Model, connectionOpts.ModelReasoningEffort
 	handle := RunHandle{
 		SessionID:    opts.SessionID,
@@ -242,6 +250,8 @@ func launchDetach(ctx context.Context, opts RunOpts, store agentstorage.Store) e
 		Model:                         opts.Model,
 		ModelReasoningEffort:          opts.ModelReasoningEffort,
 		CodexConnection:               opts.CodexConnection.Clone(),
+		ClaudeConnection:              opts.ClaudeConnection,
+		ClaudeSessionID:               opts.ClaudeSessionID,
 		Detach:                        true,
 		AllowRelocateResumeSessionDir: true,
 		Color:                         true,

@@ -3,6 +3,7 @@ package agentstorage
 import (
 	"encoding/json"
 	"fmt"
+	claudeadhoc "github.com/xhd2015/agent-pro/agent/claude/adhoc"
 	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	"os"
 	"path/filepath"
@@ -37,6 +38,10 @@ type SessionMeta struct {
 	Model             string            `json:"model,omitempty"`
 	// CodexConnection is a non-secret, immutable per-conversation target.
 	CodexConnection *adhoc.Connection `json:"codex_connection,omitempty"`
+	// ClaudeConnection is the Anthropic-Messages equivalent for claude-tty.
+	ClaudeConnection *claudeadhoc.Connection `json:"claude_connection,omitempty"`
+	// ClaudeSessionID is the pinned conversation id (uuid passed as --session-id).
+	ClaudeSessionID string `json:"claude_session_id,omitempty"`
 	// PrependPaths are absolute directories prepended to the TTY child PATH (ordered, no dedup).
 	PrependPaths []string `json:"prepend_paths,omitempty"`
 	// Env is ordered KEY=VALUE entries applied to the TTY child (last-win per key).

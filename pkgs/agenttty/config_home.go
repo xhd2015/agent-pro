@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	claudesessions "github.com/xhd2015/agent-pro/agent/claude/sessions"
 )
 
 const EnvAgentRunnerConfigHome = "AGENT_RUNNER_CONFIG_HOME"
@@ -30,6 +32,16 @@ func CodexHomeForRunner(configHome string) string {
 		return v
 	}
 	return CodexHome()
+}
+
+// ClaudeConfigHomeForRunner returns the Claude Code config home holding session
+// transcripts. Mirrors CodexHomeForRunner; claude has no discovery helper of
+// its own, so the empty case falls back to CLAUDE_CONFIG_DIR / ~/.claude.
+func ClaudeConfigHomeForRunner(configHome string) string {
+	if v := ResolveAgentRunnerConfigHome(configHome); v != "" {
+		return v
+	}
+	return claudesessions.ConfigHome("")
 }
 
 // ChildEnvSpec is the pure child-env policy for HeadlessRun:
@@ -130,6 +142,8 @@ func RunnerConfigHomeEnv(runnerID, configHome string) []string {
 	switch strings.TrimSpace(runnerID) {
 	case "codex-tty":
 		return []string{"CODEX_HOME=" + configHome}
+	case "claude-tty":
+		return []string{"CLAUDE_CONFIG_DIR=" + configHome}
 	default:
 		return []string{envGrokHome + "=" + configHome}
 	}

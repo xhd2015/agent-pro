@@ -10,12 +10,12 @@ func TestComputeRunnerExited_codexFooterBeatsSendableYes(t *testing.T) {
 	// Residual glyphs would set sendable=yes without the writable fix; exit
 	// markers must still classify as exited (belt-and-suspenders).
 	layers := lifecycleLayers{
-		processStatus:      "alive",
-		processPID:         12345,
-		terminalStatus:     "reachable",
-		terminalSendable:   "yes",
-		runnerStatus:       "bound",
-		scrollback:         "› leftover\nTo continue this session, run codex resume 019fdca1-3893-7fa3-a8aa-ebc1ccc750a0\n",
+		processStatus:    "alive",
+		processPID:       12345,
+		terminalStatus:   "reachable",
+		terminalSendable: "yes",
+		runnerStatus:     "bound",
+		scrollback:       "› leftover\nTo continue this session, run codex resume 019fdca1-3893-7fa3-a8aa-ebc1ccc750a0\n",
 	}
 	meta := agentstorage.SessionMeta{Runner: "codex-tty", Status: "running"}
 	got := computeRunnerExited(layers, meta)

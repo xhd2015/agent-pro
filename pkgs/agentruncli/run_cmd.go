@@ -26,6 +26,7 @@ Options:
   --json              stream NDJSON AgentEvent lines to stdout
   --model MODEL       model name
   --require-codex-connection-v1  internal re-exec guard: require an existing ad hoc binding
+  --require-claude-connection-v1 internal re-exec guard: require an existing Claude binding
   --model-reasoning-effort LEVEL  optional reasoning effort (pass-through; empty/omitted = no default)
   --prompt-file PATH  read initial prompt from PATH (exclusive with positional prompt)
   --session ID        session id
@@ -115,6 +116,7 @@ func ResolveRunPrompt(positionalPrompt, promptFile string) (string, error) {
 func runHeadless(args []string, defaultRunner string) error {
 	var jsonFlag bool
 	var requireCodexConnection bool
+	var requireClaudeConnection bool
 	var model string
 	var modelReasoningEffort string
 	var promptFile string
@@ -148,6 +150,7 @@ func runHeadless(args []string, defaultRunner string) error {
 	var recorded flags.Flags
 	remaining, err := flags.Bool("--json", &jsonFlag).
 		Bool("--require-codex-connection-v1", &requireCodexConnection).
+		Bool("--require-claude-connection-v1", &requireClaudeConnection).
 		String("--model", &model).
 		String("--model-reasoning-effort", &modelReasoningEffort).
 		String("--prompt-file", &promptFile).
@@ -194,6 +197,24 @@ func runHeadless(args []string, defaultRunner string) error {
 		}
 		if _, err := agentstorage.ReadCodexConnection(store.Home(), sessionID); err != nil {
 			return err
+		}
+	}
+	if requireClaudeConnection {
+		if resolveCLIRunner(agentRunner, defaultRunner) != "claude-tty" {
+			return fmt.Errorf("--require-claude-connection-v1 requires --agent-runner claude-tty")
+		}
+		store, err := openStore()
+		if err != nil {
+			return err
+		}
+		conn, _, err := agentstorage.ReadClaudeBinding(store.Home(), sessionID)
+		if err != nil {
+			return err
+		}
+		if conn == nil {
+			// Fail closed: a receiver that cannot see the binding would route to
+			// Anthropic directly instead of the configured gateway.
+			return fmt.Errorf("claude session %s has no gateway binding; refusing to launch native", sessionID)
 		}
 	}
 	if browser != "" && resolveCLIRunner(agentRunner, defaultRunner) != "dsh-web" {
@@ -958,11 +979,20 @@ func autoRunCreate(store agentstorage.Store, sessionID string, opts autoSendOrRe
 	if err := requireTTYForColor(runner, opts.color); err != nil {
 		return err
 	}
+	// A claude binding lives in session storage, which the TTY layer re-reads at
+	// the final spawn. Forward whatever this process has too, so an explicitly
+	// passed binding is not lost when the store read is a no-op.
+	claudeConn, claudeSessionID, err := agentstorage.ReadClaudeBinding(store.Home(), sessionID)
+	if err != nil {
+		return err
+	}
 	return agentui.Run(context.Background(), agentui.RunOptions{
 		Prompt:                opts.prompt,
 		Runner:                runner,
 		Model:                 opts.model,
 		ModelReasoningEffort:  opts.modelReasoningEffort,
+		ClaudeConnection:      claudeConn,
+		ClaudeSessionID:       claudeSessionID,
 		SessionID:             sessionID,
 		AgentRunnerBinary:     opts.agentRunnerBinary,
 		AgentRunnerConfigHome: opts.agentRunnerConfigHome,

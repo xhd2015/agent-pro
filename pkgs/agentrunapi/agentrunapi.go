@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	claudeadhoc "github.com/xhd2015/agent-pro/agent/claude/adhoc"
 	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	"github.com/xhd2015/agent-pro/pkgs/agentdriver"
 	"github.com/xhd2015/agent-pro/pkgs/agentstorage"
@@ -92,6 +93,12 @@ type Opts struct {
 	// CodexConnection pins a process-scoped Responses target for new codex-tty sessions.
 	// Existing sessions restore their binding; nil remains the native launch path.
 	CodexConnection *adhoc.Connection
+	// ClaudeConnection pins a process-scoped Anthropic-Messages target for new
+	// claude-tty sessions. Existing sessions restore their binding.
+	ClaudeConnection *claudeadhoc.Connection
+	// ClaudeSessionID pins the conversation id of a NEW claude-tty session so
+	// its transcript path is known before the first prompt is submitted.
+	ClaudeSessionID string
 	// ModelReasoningEffort is optional Codex -c model_reasoning_effort=<level>.
 	// Plumbed into agentui/agenttty RunOptions for codex-tty (ApplyCodexReasoningEffort).
 	ModelReasoningEffort          string
@@ -196,6 +203,10 @@ func AutoSendOrResume(ctx context.Context, opts Opts) error {
 	}
 
 	meta, err = prepareCodexConnection(&opts, meta, found)
+	if err != nil {
+		return err
+	}
+	meta, err = prepareClaudeBinding(&opts, meta, found)
 	if err != nil {
 		return err
 	}

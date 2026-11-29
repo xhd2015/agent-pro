@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	claudeadhoc "github.com/xhd2015/agent-pro/agent/claude/adhoc"
+	claudetty "github.com/xhd2015/agent-pro/agent/claude/tty"
 	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	types "github.com/xhd2015/agent-pro/agent/event/types"
 	"github.com/xhd2015/agent-pro/pkgs/agentdriver"
@@ -25,6 +27,14 @@ type RunOptions struct {
 	Prompt          string
 	Model           string
 	CodexConnection *adhoc.Connection
+	// ClaudeConnection pins a process-scoped Anthropic-Messages gateway for
+	// claude-tty sessions. Mirrors CodexConnection: non-secret, argv-only, and
+	// carried on session metadata so a resume restores the same target.
+	ClaudeConnection *claudeadhoc.Connection
+	// ClaudeSessionID is the uuid passed as --session-id for a NEW claude-tty
+	// conversation. Pinning it makes the transcript path knowable before the
+	// first prompt is submitted, which is what submit confirmation polls.
+	ClaudeSessionID string
 	// ModelReasoningEffort is optional Codex -c model_reasoning_effort=<level>.
 	// Applied after BuildArgv for codex-tty only; empty leaves Codex home config.
 	ModelReasoningEffort string
@@ -154,6 +164,41 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 		}
 		opts.Model = opts.CodexConnection.Model
 	}
+	// Claude: the binding is re-read from session storage at the final spawn
+	// point, exactly as codex does. A re-exec'd child reconstructs its Opts from
+	// flags alone, so anything that arrives only in memory from the parent is
+	// already gone by here; storage is the only durable channel. An explicit
+	// in-memory binding still wins when a caller has one.
+	if runnerID == claudetty.RunnerID {
+		if opts.ClaudeConnection == nil || strings.TrimSpace(opts.ClaudeSessionID) == "" {
+			conn, sessionID, readErr := agentstorage.ReadClaudeBinding(opts.Home, opts.AgentSessionID)
+			if readErr != nil {
+				return "", "", readErr
+			}
+			if opts.ClaudeConnection == nil {
+				opts.ClaudeConnection = conn
+			}
+			if strings.TrimSpace(opts.ClaudeSessionID) == "" {
+				opts.ClaudeSessionID = sessionID
+			}
+		}
+		// The conversation id must be a UUID or the CLI exits before the TUI
+		// starts. This is the last point before spawn, so guarantee it here:
+		// a caller that never went through prepareClaudeBinding (a bare create
+		// path) still gets a usable id, and it is persisted so the follow-up
+		// drain can find the same transcript.
+		opts.ClaudeSessionID = ensureClaudeSessionID(opts.Home, opts.AgentSessionID, opts.ClaudeSessionID, opts.ResumeSessionID)
+		if opts.ClaudeConnection != nil {
+			if err := opts.ClaudeConnection.Validate(); err != nil {
+				return "", "", err
+			}
+			if err := opts.ClaudeConnection.ValidatePersistedEnv(opts.Env); err != nil {
+				return "", "", err
+			}
+		}
+	} else if opts.ClaudeConnection != nil {
+		return "", "", fmt.Errorf("ad hoc Claude connection requires %s (got %s)", claudetty.RunnerID, runnerID)
+	}
 	env := newExecEnv()
 	argv, err := provider.BuildArgv(env, opts.SettingsPath, opts.AgentPath, opts.Model, opts.ResumeSessionID)
 	if err != nil {
@@ -173,8 +218,32 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 			return "", "", err
 		}
 	}
+	// claude-tty: rebuild argv through the package that owns --settings, then
+	// bind the gateway connection. The generic hook above cannot carry a
+	// connection, because only claudetty knows where the settings flag must go.
+	if runnerID == claudetty.RunnerID {
+		argv, err = claudetty.BuildArgv(claudetty.Options{
+			Binary:          strings.TrimSpace(opts.AgentPath),
+			Model:           opts.Model,
+			ResumeSessionID: opts.ResumeSessionID,
+			SessionID:       opts.ClaudeSessionID,
+			Connection:      opts.ClaudeConnection,
+		})
+		if err != nil {
+			return "", "", err
+		}
+	}
 	if opts.Verbose {
 		writeVerboseArgvNotice(opts.Stderr, runnerID, argv)
+	}
+	// Test/integration hook: record the FINAL argv the child will receive.
+	// A production-relevant assertion must look at this, not at a command line
+	// the parent merely printed, because the binding can be dropped anywhere in
+	// the re-exec chain.
+	if dump := strings.TrimSpace(os.Getenv("AGENT_RUN_ARGV_DUMP")); dump != "" {
+		if line, mErr := json.Marshal(argv); mErr == nil {
+			_ = os.WriteFile(dump, line, 0o644)
+		}
 	}
 	if opts.Fork {
 		if runnerID != "grok-tty" {
@@ -232,6 +301,16 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 			return "", "", err
 		}
 	}
+	// claude-tty: record the workspace trust decision before the TUI opens, so a
+	// new directory starts at the composer instead of a modal that accepts no
+	// input. Best-effort: a failure here must not block the launch, because the
+	// runtime Enter fallback below still handles the dialog.
+	if runnerID == claudetty.RunnerID {
+		// Pass the raw runner config home: SeedClaudeWorkspaceTrust picks the
+		// state file itself, because an unset CLAUDE_CONFIG_DIR means
+		// ~/.claude.json while transcripts live under ~/.claude.
+		_ = SeedClaudeWorkspaceTrust(configHome, opts.Workspace)
+	}
 	result, err := ttywatch.HeadlessRun(ctx, ttywatch.HeadlessRunOptions{
 		Home:           opts.Home,
 		RegistrySubdir: provider.RegistryDir,
@@ -272,7 +351,9 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 	// Prompt on argv for new sessions when non-empty and not NoSubmit (same as non-open).
 	// Resume follow-up injects after soft banner wait; empty prompt is reopen-only.
 	if opts.Detach {
-		if promptText != "" && (isResume || opts.NoSubmit || runnerID == "codex-tty") {
+		// claude-tty injects like codex: its prompt never rides argv, so it must
+		// take this branch or the message is silently dropped in detach mode.
+		if promptText != "" && (isResume || opts.NoSubmit || runnerID == "codex-tty" || runnerID == "claude-tty") {
 			if readyErr := waitForBannerRemote(ctx, listenAddr, sessionID, provider.BannerProvider, provider.BannerMarkers); readyErr != nil {
 				if ctx.Err() != nil {
 					return "", terminalSessionID, ctx.Err()
@@ -284,7 +365,7 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 		} else {
 			// Brief soft ready so registry/PTY is fully up before parent exits.
 			_ = waitForOpenReady(ctx, listenAddr, sessionID, 3*time.Second)
-			if isCodexProvider(provider.BannerProvider) || runnerID == "codex-tty" {
+			if isCodexProvider(provider.BannerProvider) || runnerID == "codex-tty" || runnerID == "claude-tty" {
 				acceptCodexTrustRemote(ctx, listenAddr, sessionID, provider.BannerProvider, 15*time.Second, nil)
 			}
 			select {
@@ -356,7 +437,10 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 			if !usesCodexHook {
 				_ = waitForOpenReady(ctx, listenAddr, sessionID, 3*time.Second)
 			}
-			if codexOpen && !usesCodexHook {
+			// Accept a first-launch modal before injecting: for claude-tty both
+			// the trust dialog and the BypassPermissions warning park the session
+			// with no composer, so a missed accept makes every inject land nowhere.
+			if (codexOpen || runnerID == "claude-tty") && !usesCodexHook {
 				acceptCodexTrustRemote(ctx, listenAddr, sessionID, provider.BannerProvider, 15*time.Second, agentGone)
 			}
 			// Even hook-backed PTYs need a brief post-launch settle: the HTTP
@@ -368,8 +452,8 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 				return
 			case <-time.After(200 * time.Millisecond):
 			}
-			if promptText != "" && (isResume || opts.NoSubmit || runnerID == "codex-tty" || runnerID == "commandcode-tty") {
-				if codexOpen && !usesCodexHook {
+			if promptText != "" && (isResume || opts.NoSubmit || runnerID == "codex-tty" || runnerID == "claude-tty" || runnerID == "commandcode-tty") {
+				if (codexOpen || runnerID == "claude-tty") && !usesCodexHook {
 					waitForOpenComposer(ctx, listenAddr, sessionID, provider.BannerProvider, openComposerWaitTimeout, agentGone)
 				} else if !usesCodexHook {
 					_ = waitForBannerRemoteOpts(ctx, listenAddr, sessionID, provider.BannerProvider, provider.BannerMarkers, 0, agentGone)
@@ -384,6 +468,12 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 				// lost. Confirm against the rollout, not the composer glyphs.
 				if shouldRetryCodexSubmit(runnerID, provider.BannerProvider, promptText, opts.NoSubmit) {
 					go retryCodexSubmitRemote(ctx, listenAddr, sessionID, promptText, CodexHomeForRunner(configHome), opts.Workspace, submitBaselines)
+				}
+				// Same failure mode on the Claude TUI: a dropped first Enter
+				// leaves the draft in the composer. Confirm against the
+				// transcript, not the composer glyphs.
+				if shouldRetryClaudeSubmit(runnerID, promptText, opts.NoSubmit) {
+					go retryClaudeSubmitRemote(ctx, listenAddr, sessionID, promptText, configHome, opts.ClaudeSessionID)
 				}
 			}
 			sid := resolveOpenDetachRunnerSessionID(ctx, opts, runnerID, provider, configHome, runStart, listenAddr, sessionID)
@@ -446,7 +536,10 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 	// no-double-inject / delayed-banner doctests and raced short-lived fakes
 	// ("inject endpoint not found" once the PTY exited). codex-tty: always
 	// inject (argv omitted above); resume/NoSubmit inject for all.
-	shouldInject := promptText != "" && (isResume || opts.NoSubmit || runnerID == "codex-tty")
+	// claude-tty never carries its prompt on argv (see appendNewSessionPrompt),
+	// so it must always take the inject path. Leaving it out here meant a new
+	// session started, idled, and silently received nothing.
+	shouldInject := promptText != "" && (isResume || opts.NoSubmit || runnerID == "codex-tty" || runnerID == "claude-tty")
 	usesGrokTTYHook := runnerID == "grok-tty" && strings.TrimSpace(os.Getenv(envGrokTTYCommand)) != ""
 	usesLLMMockGrokHook := runnerID == "grok-tty" && strings.TrimSpace(os.Getenv("LLM_MOCK_RUN_GROK_COMMAND")) != ""
 	submitBaselines := codexSubmitBaselinesIfRetry(runnerID, provider.BannerProvider, promptText, opts.NoSubmit, configHome, opts.Workspace)
@@ -477,6 +570,12 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 	}
 	if keepBlocking {
 		select {}
+	}
+
+	// claude-tty headless: confirm the submit and retry a dropped Enter. Runs
+	// after the inject above, same as the Codex path.
+	if shouldRetryClaudeSubmit(runnerID, promptText, opts.NoSubmit) {
+		go retryClaudeSubmitRemote(ctx, listenAddr, sessionID, promptText, configHome, opts.ClaudeSessionID)
 	}
 
 	var autoExitCancel context.CancelFunc

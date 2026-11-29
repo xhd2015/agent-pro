@@ -83,5 +83,3 @@ func hasModernGrokChrome(plain, lower string) bool {
 		strings.Contains(lower, "turn completed") ||
 		strings.Contains(plain, "always-approve")
 }
-
-

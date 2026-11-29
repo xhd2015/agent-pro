@@ -82,10 +82,10 @@ func TestWaitProviderSessionID_successOnCommandPID(t *testing.T) {
 func TestWaitProviderSessionID_pollsUntilReady(t *testing.T) {
 	n := 0
 	res, err := WaitProviderSessionID(WaitProviderSessionOpts{
-		Home:      "/tmp/h",
-		Runner:    "codex-tty",
-		SessionID: "s2",
-		Timeout:   time.Second,
+		Home:         "/tmp/h",
+		Runner:       "codex-tty",
+		SessionID:    "s2",
+		Timeout:      time.Second,
 		PollInterval: time.Millisecond,
 		ReadRegistryPIDs: func(home, runner, sessionID string) (int, int, error) {
 			n++
@@ -117,10 +117,10 @@ func TestWaitProviderSessionID_pollsUntilReady(t *testing.T) {
 
 func TestWaitProviderSessionID_timeout(t *testing.T) {
 	_, err := WaitProviderSessionID(WaitProviderSessionOpts{
-		Home:      "/tmp/h",
-		Runner:    "grok-tty",
-		SessionID: "s3",
-		Timeout:   5 * time.Millisecond,
+		Home:         "/tmp/h",
+		Runner:       "grok-tty",
+		SessionID:    "s3",
+		Timeout:      5 * time.Millisecond,
 		PollInterval: time.Millisecond,
 		ReadRegistryPIDs: func(home, runner, sessionID string) (int, int, error) {
 			return 0, 0, fmt.Errorf("missing")

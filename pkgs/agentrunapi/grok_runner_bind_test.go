@@ -104,12 +104,12 @@ func TestEnsureGrokRunnerBound_discoverFromGrokHome(t *testing.T) {
 	prompt := "unique-resume-bind-prompt-xyz"
 	created := time.Now().UTC().Add(-time.Minute)
 	meta := agentstorage.SessionMeta{
-		Runner:          "grok-tty",
-		SessionID:       sid,
-		Status:          "running",
-		Workspace:       ws,
-		InitialPrompt:   prompt,
-		CreatedAt:       created.Format(time.RFC3339Nano),
+		Runner:        "grok-tty",
+		SessionID:     sid,
+		Status:        "running",
+		Workspace:     ws,
+		InitialPrompt: prompt,
+		CreatedAt:     created.Format(time.RFC3339Nano),
 	}
 	if err := store.CreateSession(sid, meta); err != nil {
 		t.Fatal(err)

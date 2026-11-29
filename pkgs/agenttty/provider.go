@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	claudetty "github.com/xhd2015/agent-pro/agent/claude/tty"
 	types "github.com/xhd2015/agent-pro/agent/event/types"
 	agentexec "github.com/xhd2015/agent-pro/agent/exec"
 	"github.com/xhd2015/tty-watch/pkgs/ttywatch"
@@ -64,6 +65,16 @@ func init() {
 		BuildArgv:          BuildCodexCommandArgv,
 		DetectScreenStatus: detectCodexScreenStatus,
 		CheckWritable:      checkCodexWritable,
+	})
+	_ = Register(Provider{
+		ID:                 "claude-tty",
+		RegistryDir:        "claude-tty-registry",
+		BannerProvider:     "claude",
+		BannerMarkers:      []string{"CLAUDE_TTY_BANNER"},
+		DisableTail:        true,
+		BuildArgv:          claudetty.BuildArgvFunc,
+		DetectScreenStatus: claudetty.DetectScreenStatus,
+		CheckWritable:      claudetty.CheckWritable,
 	})
 	_ = Register(Provider{
 		ID:                 "commandcode-tty",

@@ -22,21 +22,37 @@ type WaitOptions struct {
 	StartDrainer bool
 }
 
-// WaitForDelivery polls until msgID is absent from the queue or a max-wait
+// DefaultDeliveryTimeout bounds WaitDefault.
+//
+// Without a bound, a message that never actually reaches the composer leaves
+// the queue entry forever and the caller blocks indefinitely — the original
+// failure mode where a session parked on a first-launch modal looked like a
+// silent hang. The default mirrors the drainer's own retry budget so a caller
+// learns about the failure on roughly the same timescale.
+const DefaultDeliveryTimeout = 2 * time.Minute
+
+// WaitForDelivery polls until msgID is absent from the queue or the delivery
 // deadline expires.
+//
+// Absence from the queue means the drainer delivered it: for claude-tty the
+// drainer only dequeues after the transcript records the prompt, so a dequeued
+// message is a delivered one.
 func WaitForDelivery(home string, sess Session, msgID string, opts WaitOptions) error {
 	if opts.Mode == WaitNoWait {
 		return nil
 	}
 
-	deadline := time.Time{}
-	if opts.Mode == WaitMaxWait {
-		start := opts.EnqueuedAt
-		if start.IsZero() {
-			start = time.Now()
-		}
-		deadline = start.Add(opts.MaxWait)
+	start := opts.EnqueuedAt
+	if start.IsZero() {
+		start = time.Now()
 	}
+	timeout := opts.MaxWait
+	if opts.Mode == WaitDefault {
+		// A default send must still fail rather than block forever.
+		timeout = DefaultDeliveryTimeout
+	}
+	deadline := start.Add(timeout)
+	budget := timeout
 
 	for {
 		present, err := queueContains(home, sess.Runner, sess.TerminalSessionID, msgID)
@@ -46,14 +62,14 @@ func WaitForDelivery(home string, sess Session, msgID string, opts WaitOptions) 
 		if !present {
 			return nil
 		}
-		if opts.Mode == WaitMaxWait && !deadline.IsZero() && time.Now().After(deadline) {
+		if !deadline.IsZero() && time.Now().After(deadline) {
 			release, err := acquireLock(home, sess.Runner, sess.TerminalSessionID)
 			if err != nil {
 				return err
 			}
 			_, _ = removeEntryByID(queuePath(home, sess.Runner, sess.TerminalSessionID), msgID)
 			release()
-			return fmt.Errorf("send: %s not delivered within %s", msgID, formatDuration(opts.MaxWait))
+			return fmt.Errorf("send: %s not delivered within %s", msgID, formatDuration(budget))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

@@ -6,7 +6,7 @@ import "strings"
 // (no --resume). Mirrors the RunHeadless argv rules:
 //
 //   - NoSubmit: never put draft on argv (real Grok auto-submits positional PROMPT).
-//   - codex-tty: never put prompt on argv (inject after banner).
+//   - codex-tty, claude-tty: never put prompt on argv (inject after banner).
 //   - commandcode-tty headless (!open): -p <prompt>.
 //   - grok-tty (and others): trailing positional PROMPT.
 //
@@ -32,7 +32,11 @@ func appendNewSessionPrompt(argv []string, runnerID, prompt string, noSubmit, op
 		}
 		return append(argv, "-p", p)
 	}
-	if runnerID == "codex-tty" {
+	// codex-tty and claude-tty inject the prompt after the TUI is ready. A
+	// positional prompt would auto-submit before the composer is inspectable,
+	// which defeats submit confirmation and can be swallowed by a first-launch
+	// modal.
+	if runnerID == "codex-tty" || runnerID == "claude-tty" {
 		return argv
 	}
 	return append(argv, p)

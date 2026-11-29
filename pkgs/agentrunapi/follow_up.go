@@ -89,6 +89,10 @@ type FollowUpOpts struct {
 	ModelReasoningEffort string
 	// RequireCodexConnection fails closed on an older receiver or missing binding.
 	RequireCodexConnection bool
+	// RequireClaudeConnection is the claude-tty equivalent: an older receiver
+	// that does not read the binding would launch native and silently bypass the
+	// gateway, so a bound session refuses instead of degrading.
+	RequireClaudeConnection bool
 	// StoreHome is the non-secret agent-run store used by this re-exec child.
 	StoreHome string
 	// PromptFile when non-empty: emit --prompt-file=<abs>; omit Prompt body after --.
@@ -174,6 +178,9 @@ func BuildFollowUpCommand(opts FollowUpOpts) (string, error) {
 	}
 	if opts.RequireCodexConnection {
 		remainder = append(remainder, "--require-codex-connection-v1")
+	}
+	if opts.RequireClaudeConnection {
+		remainder = append(remainder, "--require-claude-connection-v1")
 	}
 	// Env delivery priority (before ExtraArgs / prompt):
 	// 1. Explicit EnvFile → --env-file=abs; no -e

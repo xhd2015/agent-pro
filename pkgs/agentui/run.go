@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	claudeadhoc "github.com/xhd2015/agent-pro/agent/claude/adhoc"
 	codexagent "github.com/xhd2015/agent-pro/agent/cli/codex"
 	commandcodeagent "github.com/xhd2015/agent-pro/agent/cli/commandcode"
 	crushagent "github.com/xhd2015/agent-pro/agent/cli/crush"
@@ -37,6 +38,9 @@ type RunOptions struct {
 	Runner          string
 	Model           string
 	CodexConnection *adhoc.Connection
+	// ClaudeConnection / ClaudeSessionID mirror the Codex binding for claude-tty.
+	ClaudeConnection *claudeadhoc.Connection
+	ClaudeSessionID  string
 	// ModelReasoningEffort is optional Codex -c model_reasoning_effort=<level>
 	// (codex-tty via agenttty; headless codex via streamCodexLike).
 	ModelReasoningEffort string
@@ -159,6 +163,8 @@ func Run(ctx context.Context, opts RunOptions) error {
 			Status:                "running",
 			Model:                 opts.Model,
 			CodexConnection:       opts.CodexConnection.Clone(),
+			ClaudeConnection:      opts.ClaudeConnection,
+			ClaudeSessionID:       opts.ClaudeSessionID,
 			InitialPrompt:         strings.TrimSpace(opts.Prompt),
 			Workspace:             workspace,
 			PrependPaths:          append([]string(nil), opts.PrependPaths...),
@@ -265,7 +271,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 		}
 		_ = opts.Store.UpdateSessionRunnerSessionID(sessionID, id)
 	}
-	newRunnerSessionID, newTerminalSessionID, runErr := streamRunner(ctx, runner, opts.Store.Home(), workspace, env, runnerPrompt, opts.Model, opts.ModelReasoningEffort, opts.AgentRunnerBinary, opts.AgentRunnerConfigHome, opts.PrependPaths, opts.Env, opts.Color, opts.Verbose, opts.ExitOnIdle, opts.IdleTimeout, runnerSessionID, sessionID, ttySessionID, opts.StreamPhases, opts.KeepTerminalAlive, opts.Open, opts.Detach, opts.NoSubmit, opts.Fork, opts.ForkSessionID, ttyGrokSyncOwnsEvents, opts.Driver, opts.CodexConnection, persistTerminalSessionID, persistRunnerSessionID, emit, stderr)
+	newRunnerSessionID, newTerminalSessionID, runErr := streamRunner(ctx, runner, opts.Store.Home(), workspace, env, runnerPrompt, opts.Model, opts.ModelReasoningEffort, opts.AgentRunnerBinary, opts.AgentRunnerConfigHome, opts.PrependPaths, opts.Env, opts.Color, opts.Verbose, opts.ExitOnIdle, opts.IdleTimeout, runnerSessionID, sessionID, ttySessionID, opts.StreamPhases, opts.KeepTerminalAlive, opts.Open, opts.Detach, opts.NoSubmit, opts.Fork, opts.ForkSessionID, ttyGrokSyncOwnsEvents, opts.Driver, opts.CodexConnection, opts.ClaudeConnection, opts.ClaudeSessionID, persistTerminalSessionID, persistRunnerSessionID, emit, stderr)
 	if strings.TrimSpace(newRunnerSessionID) != "" {
 		_ = opts.Store.UpdateSessionRunnerSessionID(sessionID, newRunnerSessionID)
 	}
@@ -502,7 +508,7 @@ func resolveTTYSessionID(opts RunOptions, userSessionID string) string {
 
 // streamRunner runs the selected agent. ttySessionID is the custom terminal
 // registry id (from --session / --session-id-from-prompt); empty keeps session-N.
-func streamRunner(ctx context.Context, runner, home, workspace string, env *agentexec.Env, prompt, model, modelReasoningEffort, agentRunnerBinary, agentRunnerConfigHome string, prependPaths, envEntries []string, color, verbose bool, exitOnIdle bool, idleTimeout time.Duration, runnerSessionID, agentSessionID, ttySessionID string, streamPhases, keepTerminalAlive, open, detach, noSubmit, fork bool, forkSessionID string, grokSyncOwnsEvents bool, driver agentdriver.Driver, connection *adhoc.Connection, onTerminalSessionID, onRunnerSessionID func(string), emit func(types.AgentEvent) error, stderr io.Writer) (string, string, error) {
+func streamRunner(ctx context.Context, runner, home, workspace string, env *agentexec.Env, prompt, model, modelReasoningEffort, agentRunnerBinary, agentRunnerConfigHome string, prependPaths, envEntries []string, color, verbose bool, exitOnIdle bool, idleTimeout time.Duration, runnerSessionID, agentSessionID, ttySessionID string, streamPhases, keepTerminalAlive, open, detach, noSubmit, fork bool, forkSessionID string, grokSyncOwnsEvents bool, driver agentdriver.Driver, connection *adhoc.Connection, claudeConnection *claudeadhoc.Connection, claudeSessionID string, onTerminalSessionID, onRunnerSessionID func(string), emit func(types.AgentEvent) error, stderr io.Writer) (string, string, error) {
 	if agenttty.IsTTYRunner(runner) {
 		terminalSessionID := ""
 		onID := func(id string) {
@@ -518,6 +524,8 @@ func streamRunner(ctx context.Context, runner, home, workspace string, env *agen
 			Model:                 model,
 			ModelReasoningEffort:  modelReasoningEffort,
 			CodexConnection:       connection.Clone(),
+			ClaudeConnection:      claudeConnection,
+			ClaudeSessionID:       claudeSessionID,
 			ResumeSessionID:       runnerSessionID,
 			Fork:                  fork,
 			ForkSessionID:         forkSessionID,
