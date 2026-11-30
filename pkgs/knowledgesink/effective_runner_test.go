@@ -34,3 +34,29 @@ func TestEffectiveAgentRunner_OpenRejectsNonTTY(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestEffectiveAgentRunner_HeadlessKeepsClaudeAndDSH(t *testing.T) {
+	got, from, err := EffectiveAgentRunner(ModeHeadless, "claude-tty")
+	if err != nil || got != "claude-tty" || from != "" {
+		t.Fatalf("claude-tty: got=%q from=%q err=%v", got, from, err)
+	}
+	got, from, err = EffectiveAgentRunner(ModeHeadless, "claude")
+	if err != nil || got != "claude-tty" || from != "claude" {
+		t.Fatalf("claude: got=%q from=%q err=%v", got, from, err)
+	}
+	got, from, err = EffectiveAgentRunner(ModeHeadless, "dsh-web")
+	if err != nil || got != "dsh-web" || from != "" {
+		t.Fatalf("dsh-web: got=%q from=%q err=%v", got, from, err)
+	}
+	got, from, err = EffectiveAgentRunner(ModeHeadless, "dsh")
+	if err != nil || got != "dsh-web" || from != "dsh" {
+		t.Fatalf("dsh: got=%q from=%q err=%v", got, from, err)
+	}
+}
+
+func TestEffectiveAgentRunner_OpenRejectsDSH(t *testing.T) {
+	_, _, err := EffectiveAgentRunner(ModeOpen, "dsh-web")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+}

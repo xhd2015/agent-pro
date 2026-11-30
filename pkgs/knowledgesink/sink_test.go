@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	"github.com/xhd2015/agent-pro/agent/grok/sessions"
 	"github.com/xhd2015/agent-pro/pkgs/agentrunapi"
 )
@@ -444,6 +445,114 @@ func TestRun_PassesAgentRunnerModelAndReasoning(t *testing.T) {
 	}
 	if !got.Verbose {
 		t.Fatal("Verbose must plumb to RunOpts")
+	}
+}
+
+func TestRun_PassesCodexConnection(t *testing.T) {
+	state := t.TempDir()
+	hub := filepath.Join(t.TempDir(), "knowledge-base-hub")
+	if err := os.MkdirAll(hub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hub, "SINK.md"), []byte("# sink\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conn := &adhoc.Connection{
+		Version:  1,
+		Provider: "ais-openai",
+		BaseURL:  "http://127.0.0.1:15721/agent/openai/v1",
+		Model:    "upstream-model",
+		Auth:     adhoc.Credential{PublicToken: "PROXY_MANAGED"},
+	}
+	runnerDir := t.TempDir()
+	t0 := time.Now()
+	var got agentrunapi.RunOpts
+	opts := Opts{
+		StateDir:        state,
+		HubDir:          hub,
+		SessionID:       "marcus-ais",
+		Mode:            ModeHeadless,
+		AgentRunner:     "codex-tty",
+		CodexConnection: conn,
+		ResolveFn:       func(string) (string, string, error) { return "codex-tty", "c1", nil },
+		ResolveSessionDirFn: func(string, string) (string, error) {
+			return runnerDir, nil
+		},
+		MessagesFn: func(string, string, *sessions.MessagesOpts) (*sessions.MessagesResult, error) {
+			return &sessions.MessagesResult{
+				Total: 1,
+				Messages: []sessions.ChatMessage{
+					{Kind: sessions.MessageKindUser, Text: "hi", Timestamp: t0},
+				},
+			}, nil
+		},
+		AgentFn: func(_ context.Context, o agentrunapi.RunOpts, schema string) (string, error) {
+			got = o
+			raw, _ := json.Marshal(agentJSONResult{OK: true, Status: "ok"})
+			return string(raw), nil
+		},
+	}
+	res, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.OK {
+		t.Fatalf("run = %+v", res)
+	}
+	if got.CodexConnection == nil || got.CodexConnection.BaseURL != conn.BaseURL || got.CodexConnection.Model != "upstream-model" {
+		t.Fatalf("CodexConnection = %+v", got.CodexConnection)
+	}
+}
+
+func TestRun_HeadlessKeepsClaudeTTYAndDSH(t *testing.T) {
+	state := t.TempDir()
+	hub := filepath.Join(t.TempDir(), "knowledge-base-hub")
+	if err := os.MkdirAll(hub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hub, "SINK.md"), []byte("# sink\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runnerDir := t.TempDir()
+	t0 := time.Now()
+	messages := func(string, string, *sessions.MessagesOpts) (*sessions.MessagesResult, error) {
+		return &sessions.MessagesResult{
+			Total: 1,
+			Messages: []sessions.ChatMessage{
+				{Kind: sessions.MessageKindUser, Text: "hi", Timestamp: t0},
+			},
+		}, nil
+	}
+	for _, runner := range []string{"claude-tty", "dsh-web"} {
+		var got agentrunapi.RunOpts
+		opts := Opts{
+			StateDir:            state,
+			HubDir:              hub,
+			SessionID:           "marcus-" + runner,
+			Mode:                ModeHeadless,
+			AgentRunner:         runner,
+			ResolveFn:           func(string) (string, string, error) { return "codex-tty", "c1", nil },
+			ResolveSessionDirFn: func(string, string) (string, error) { return runnerDir, nil },
+			MessagesFn:          messages,
+			AgentFn: func(_ context.Context, o agentrunapi.RunOpts, schema string) (string, error) {
+				got = o
+				raw, _ := json.Marshal(agentJSONResult{OK: true, Status: "ok"})
+				return string(raw), nil
+			},
+		}
+		res, err := Run(context.Background(), opts)
+		if err != nil {
+			t.Fatalf("%s: %v", runner, err)
+		}
+		if !res.OK {
+			t.Fatalf("%s run = %+v", runner, res)
+		}
+		if got.AgentRunner != runner {
+			t.Fatalf("%s AgentRunner=%q", runner, got.AgentRunner)
+		}
+		if got.OpenTerminal {
+			t.Fatalf("%s must stay headless", runner)
+		}
 	}
 }
 

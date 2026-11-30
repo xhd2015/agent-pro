@@ -10,11 +10,15 @@ import (
 	"strings"
 	"time"
 
+	claudeadhoc "github.com/xhd2015/agent-pro/agent/claude/adhoc"
+	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
+	dshweb "github.com/xhd2015/agent-pro/agent/dsh/web"
 	"github.com/xhd2015/agent-pro/agent/grok/sessions"
 	"github.com/xhd2015/agent-pro/pkgs/agentdriver"
 	"github.com/xhd2015/agent-pro/pkgs/agentrunapi"
 	"github.com/xhd2015/agent-pro/pkgs/agentstorage"
+	"github.com/xhd2015/agent-pro/pkgs/agenttty"
 )
 
 // Mode selects how the propose agent is launched.
@@ -67,6 +71,15 @@ type Opts struct {
 	AgentRunner          string
 	Model                string
 	ModelReasoningEffort string
+	// CodexConnection / ClaudeConnection pin AIS (or other gateway) targets for
+	// new sessions. Callers that already resolved shared prefs should pass the
+	// connection; a bare Model string launches native Codex/Claude.
+	CodexConnection  *adhoc.Connection
+	ClaudeConnection *claudeadhoc.Connection
+	// DSHModelSelection is the provider/model pin for dsh-web headless.
+	DSHModelSelection *dshweb.ModelSelection
+	// DSHOpenFn replaces production dshweb.OpenSession (tests).
+	DSHOpenFn func(ctx context.Context, opts dshweb.SessionOptions) error
 	// Verbose prints concrete agent-run / Codex argv and post-agent ship
 	// progress (git commit/push/MR) on Stderr.
 	Verbose bool
@@ -865,6 +878,8 @@ func runAgent(ctx context.Context, opts Opts, hubDir, prompt, marcusID, resultAb
 		AgentRunner:          effective,
 		Model:                strings.TrimSpace(opts.Model),
 		ModelReasoningEffort: strings.TrimSpace(opts.ModelReasoningEffort),
+		CodexConnection:      opts.CodexConnection,
+		ClaudeConnection:     opts.ClaudeConnection,
 		Verbose:              opts.Verbose,
 	}
 	// Create-MR: wait on sink-N/result.json so --open does not return on TTY idle
@@ -881,11 +896,18 @@ func runAgent(ctx context.Context, opts Opts, hubDir, prompt, marcusID, resultAb
 		}
 		return opts.AgentFn(ctx, runOpts, schema)
 	}
-	// Headless: CLI runners via agentui (no detach/PTY). Open keeps agentrunapi TTY path.
+	// Headless: Codex/Grok CLI via agentui; claude-tty via PTY (no iTerm);
+	// dsh-web via no-browser OpenSession + result-file wait.
 	if mode != ModeOpen {
 		schema := ""
 		if !opts.CreateMR {
 			schema = ResultSchemaExample
+		}
+		if dshweb.IsRunner(effective) {
+			return runHeadlessDSH(ctx, opts, runOpts, schema)
+		}
+		if agenttty.IsTTYRunner(effective) {
+			return runHeadlessTTY(ctx, opts, runOpts, schema)
 		}
 		return runHeadlessCLI(ctx, opts, runOpts, schema)
 	}
