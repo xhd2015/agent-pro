@@ -188,6 +188,15 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 		// path) still gets a usable id, and it is persisted so the follow-up
 		// drain can find the same transcript.
 		opts.ClaudeSessionID = ensureClaudeSessionID(opts.Home, opts.AgentSessionID, opts.ClaudeSessionID, opts.ResumeSessionID)
+		// The model travels with the binding, exactly as it does for codex. A
+		// session created before the binding carried a model still has the picker
+		// id in opts.Model, so fall back to it with the display prefix stripped.
+		if opts.ClaudeConnection != nil {
+			if m := strings.TrimSpace(opts.ClaudeConnection.Model); m != "" {
+				opts.Model = m
+			}
+		}
+		opts.Model = claudeadhoc.StripDisplayPrefix(opts.Model)
 		if opts.ClaudeConnection != nil {
 			if err := opts.ClaudeConnection.Validate(); err != nil {
 				return "", "", err

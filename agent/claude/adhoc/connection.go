@@ -75,8 +75,28 @@ type Connection struct {
 	// refuses any other value rather than copying a real secret into a session
 	// record or the argv of a child process listing.
 	PublicToken string `json:"public_token"`
+	// Model is the upstream model name the gateway serves, e.g.
+	// "deepseek-v4.1-flash-1017". It is deliberately NOT the UI display id: the
+	// picker groups models under a provider prefix (ais-anthropic-<model>), and
+	// that prefix is a Marcus-side label, not something the gateway resolves.
+	// Carrying it here is what lets the model travel with the binding instead of
+	// being lost between the picker and the child process.
+	Model string `json:"model,omitempty"`
 	// Effort, when set, becomes --effort. Empty omits the flag entirely.
 	Effort string `json:"effort,omitempty"`
+}
+
+// DisplayPrefix namespaces picker entries. It exists only in the UI and in
+// runner preferences; it must never reach a gateway.
+const DisplayPrefix = "ais-anthropic-"
+
+// StripDisplayPrefix returns the upstream model name for a picker id.
+//
+// It is intentionally forgiving: an already-bare id is returned unchanged, so
+// both a display id and a hand-typed model work.
+func StripDisplayPrefix(model string) string {
+	m := strings.TrimSpace(model)
+	return strings.TrimPrefix(m, DisplayPrefix)
 }
 
 // PublicTokenValue is the only credential this adapter will carry.
@@ -96,6 +116,21 @@ func (c Connection) Validate() error {
 	if strings.TrimSpace(c.PublicToken) != PublicTokenValue {
 		// A real token must never be copied into persisted metadata or argv.
 		return fmt.Errorf("Claude connection only accepts the public %s placeholder credential", PublicTokenValue)
+	}
+	if c.Model != "" {
+		m := strings.TrimSpace(c.Model)
+		if m == "" || m != c.Model {
+			return errors.New("Claude connection model must be an exact nonempty upstream name")
+		}
+		// The picker prefix is a label, not a route. Accepting it here would defer
+		// the failure to the gateway, which answers with a 400 that reads like an
+		// unknown model rather than a mapping bug.
+		if strings.HasPrefix(m, DisplayPrefix) {
+			return fmt.Errorf("Claude connection model %q carries the %s display prefix; store the upstream name instead", m, DisplayPrefix)
+		}
+		if strings.ContainsAny(m, "\r\n\x00") {
+			return errors.New("Claude connection model must not contain control characters")
+		}
 	}
 	if c.Effort != "" && !SupportsEffort(c.Effort) {
 		return fmt.Errorf("unsupported Claude effort %q", c.Effort)
