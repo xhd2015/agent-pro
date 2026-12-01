@@ -158,6 +158,10 @@ type ShipGitResult struct {
 	Incoming int
 	// Resolved lists conflicted paths the resolver cleared.
 	Resolved []string
+	// Ignored lists dirty paths the pre-publish merge did not stop for, because the
+	// caller's classifier refuses to commit them. Reported so the sink plan says
+	// "%d path(s) did not block the merge" instead of staying silent.
+	Ignored []string
 	// Swept lists the extra dirty paths this commit carried alongside the ones
 	// result.json named, so the same knowledge does not sit uncommitted and block
 	// the next KB update.
@@ -243,12 +247,20 @@ func ShipToMR(opts Opts, hubDir string, ship *ShipResult, autoMerge bool) (*Ship
 	// before committing would leave the resolver with nothing to resolve.
 	swept, skipped := planSweep(shipOpts, hubDir, paths)
 	all := append(append([]string(nil), paths...), swept...)
-	verboseNotice(opts, "ship: git add -- %s", strings.Join(all, ", "))
-	if err := gitOK(shipOpts, hubDir, append([]string{"add", "--"}, all...)...); err != nil {
-		return out, err
+	stageable := stageablePaths(shipOpts, hubDir, all)
+	if len(stageable) > 0 {
+		verboseNotice(opts, "ship: git add -- %s", strings.Join(stageable, ", "))
+		if err := gitOK(shipOpts, hubDir, append([]string{"add", "--"}, stageable...)...); err != nil {
+			return out, err
+		}
 	}
 	verboseNotice(opts, "ship: git commit -m %q", msg)
-	if err := gitOK(shipOpts, hubDir, "commit", "-m", msg); err != nil {
+	// The pathspec is not decoration: without it `git commit` records the whole
+	// index, so anything already staged -- a binary the classifier refuses, an
+	// unsent review-state file -- would ride along in a commit that claims to be
+	// knowledge. The paths named by result.json and the swept text paths are the
+	// only things this ship is entitled to publish.
+	if err := gitOK(shipOpts, hubDir, append([]string{"commit", "-m", msg, "--"}, all...)...); err != nil {
 		return out, err
 	}
 	out.Swept = swept
@@ -273,6 +285,7 @@ func ShipToMR(opts Opts, hubDir string, ship *ShipResult, autoMerge bool) (*Ship
 		out.Synced = syncRes.Synced
 		out.Incoming = syncRes.Incoming
 		out.Resolved = syncRes.Resolved
+		out.Ignored = append([]string(nil), syncRes.Ignored...)
 		out.Foreign = preCommitForeign
 		out.Tip = syncRes.Tip
 	}
@@ -573,4 +586,58 @@ func originToWebBase(origin string) string {
 		return "https://" + host + "/" + path
 	}
 	return ""
+}
+
+// stageablePaths drops paths whose deletion is already staged.
+//
+// `git add -- <path>` fails outright ("pathspec … did not match any files", exit
+// 128) for a path that is deleted in the index but absent on disk, and one such
+// path would fail the whole staging step. The commit pathspec still records the
+// deletion, because git takes a deletion from the index.
+func stageablePaths(opts Opts, hubDir string, paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	plan := classifyOnce(opts, hubDir)
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		// A nil plan (no classifier, or one that failed) falls through to "keep it":
+		// skipping a path would silently drop knowledge instead of failing loudly.
+		if planStagedDeleted(plan, p) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// classifyOnce runs the caller's classifier, treating a failure as "no plan".
+func classifyOnce(opts Opts, hubDir string) *SweepPlan {
+	if opts.SweepPlanFn == nil {
+		return nil
+	}
+	plan, err := opts.SweepPlanFn(hubDir)
+	if err != nil {
+		return nil
+	}
+	return plan
+}
+
+// planStagedDeleted reports whether plan already has this path removed in the index.
+func planStagedDeleted(plan *SweepPlan, path string) bool {
+	if plan == nil {
+		return false
+	}
+	want := filepath.ToSlash(strings.TrimSpace(path))
+	for _, e := range plan.Include {
+		if filepath.ToSlash(strings.TrimSpace(e.Path)) == want {
+			return e.StagedDeleted()
+		}
+	}
+	for _, e := range plan.Exclude {
+		if filepath.ToSlash(strings.TrimSpace(e.Path)) == want {
+			return e.StagedDeleted()
+		}
+	}
+	return false
 }

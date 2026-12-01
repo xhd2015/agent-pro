@@ -16,7 +16,10 @@ type ShipSyncResult struct {
 	Synced   bool
 	Incoming int
 	Resolved []string
-	Foreign  int
+	// Ignored lists dirty paths the merge did not stop for because no automatic
+	// commit may stage them (binary, nested repo, caller-excluded state).
+	Ignored []string
+	Foreign int
 }
 
 // SyncHub merges origin/<target> into the hub checkout, resolving conflicts with
@@ -44,6 +47,7 @@ func SyncHub(opts Opts, hubDir, targetBranch string) (*ShipSyncResult, error) {
 		Push:           false, // ShipToMR publishes the tip itself, to both refs.
 		PublishForeign: true,
 		Resolve:        conflictResolver(opts),
+		IgnoreDirty:    ignoredDirtyFilter(opts),
 		Config:         []string{"core.hooksPath=" + hooks.hooksDir},
 		// One merge has a single stop; retrying the resolver only helps when it was
 		// interrupted, so two attempts is already generous.
@@ -60,8 +64,41 @@ func SyncHub(opts Opts, hubDir, targetBranch string) (*ShipSyncResult, error) {
 		Synced:   res.Synced,
 		Incoming: res.Incoming,
 		Resolved: res.Resolved,
+		Ignored:  res.Ignored,
 		Foreign:  res.Foreign,
 	}, nil
+}
+
+// ignoredDirtyFilter answers the merge's "may we merge over this dirt?" with the
+// same classifier that answers the committer's "may we stage this?".
+//
+// Without it, a binary or an unsent review-state file — dirt no automatic commit
+// will ever stage — fails every merge with "commit or stash them", so the ship
+// commits but never publishes and the reader silently stops receiving knowledge.
+//
+// Nil when the caller injected no classifier: the merge then keeps its strict
+// behaviour rather than guessing which dirt is safe.
+func ignoredDirtyFilter(opts Opts) func(ctx context.Context, dir string) ([]string, error) {
+	planFn := opts.SweepPlanFn
+	if planFn == nil {
+		return nil
+	}
+	return func(ctx context.Context, dir string) ([]string, error) {
+		plan, err := planFn(dir)
+		if err != nil {
+			return nil, err
+		}
+		if plan == nil {
+			return nil, nil
+		}
+		out := make([]string, 0, len(plan.Exclude))
+		for _, e := range plan.Exclude {
+			if p := strings.TrimSpace(e.Path); p != "" {
+				out = append(out, p)
+			}
+		}
+		return out, nil
+	}
 }
 
 // SweepPlan is the classification the spl CLI injects. It is the same predicate

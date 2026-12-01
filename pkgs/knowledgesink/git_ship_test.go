@@ -807,3 +807,121 @@ func TestShipToMR_RetriesWhenTargetMovesDuringShip(t *testing.T) {
 		t.Fatalf("the racing commit must be merged: %v", statErr)
 	}
 }
+
+// The blocker this pair exists for: the hub carries dirt no automatic commit may
+// stage (a binary, an unsent review-state file). Before the sweep plan reached the
+// merge, that dirt failed syncBeforePublish with "commit or stash them", so the
+// sink committed and never published -- precisely the state the nightly sweep was
+// supposed to end, one day late and silently.
+func TestShipToMR_PublishesOverDirtTheClassifierRefuses(t *testing.T) {
+	hub, bare := setupHubRemote(t)
+	// A peer advances master, so the ship must merge before it can publish.
+	peer := filepath.Join(t.TempDir(), "peer")
+	gitHub(t, filepath.Dir(peer), "clone", "-q", bare, peer)
+	gitHub(t, peer, "config", "user.email", "p@example.com")
+	gitHub(t, peer, "config", "user.name", "p")
+	gitHub(t, peer, "config", "core.hooksPath", os.DevNull)
+	if err := os.WriteFile(filepath.Join(peer, "peer.md"), []byte("# peer\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitHub(t, peer, "add", "-A")
+	gitHub(t, peer, "commit", "-qm", "peer adds")
+	gitHub(t, peer, "push", "-q", "origin", "HEAD:master")
+
+	// Dirt that must never be committed, but must not block either.
+	png := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00}
+	if err := os.WriteFile(filepath.Join(hub, "logo.png"), png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(hub, "review-state"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hub, "review-state", "1.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(hub, "topics"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hub, "topics", "shipped.md"), []byte("# shipped\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ship := &ShipResult{
+		HasNewKnowledges: BoolPtr(true),
+		GitCommitMsg:     "docs(kb): ship over ignored dirt",
+		GitBranchName:    "tester/2026-03-26-ignored-dirt",
+		GitCommitFiles:   ShipCommitFiles{Add: []string{"topics/shipped.md"}},
+	}
+	res, err := ShipToMR(Opts{
+		SweepPlanFn: func(dir string) (*SweepPlan, error) {
+			return sweep.BuildPlan(context.Background(), sweep.Options{
+				Dir:             dir,
+				ExcludePrefixes: []string{"review-state/"},
+			})
+		},
+	}, hub, ship, true)
+	if err != nil {
+		t.Fatalf("ignored dirt must not fail the ship: %v", err)
+	}
+	if !res.Merged {
+		t.Fatalf("expected the tip to be merged into master: %+v", res)
+	}
+	tracked := gitHub(t, bare, "ls-tree", "-r", "--name-only", "master")
+	if !strings.Contains(tracked, "topics/shipped.md") {
+		t.Fatalf("knowledge did not reach master:\n%s", tracked)
+	}
+	if strings.Contains(tracked, "logo.png") || strings.Contains(tracked, "review-state/") {
+		t.Fatalf("ignored dirt must not be published:\n%s", tracked)
+	}
+	// Left in place, still uncommitted: "ignored" is not "deleted".
+	if _, statErr := os.Stat(filepath.Join(hub, "logo.png")); statErr != nil {
+		t.Fatalf("ignored file must stay on disk: %v", statErr)
+	}
+}
+
+// A path already staged by somebody else must not ride along: without a commit
+// pathspec, `git commit` records the whole index, so a staged binary would be
+// published by a commit that claims to be knowledge.
+func TestShipToMR_CommitDoesNotCarryPreStagedExcludedPaths(t *testing.T) {
+	hub, bare := setupHubRemote(t)
+	png := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00}
+	if err := os.WriteFile(filepath.Join(hub, "logo.png"), png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Staged deliberately, exactly as a hand-run `git add logo.png` would leave it.
+	gitHub(t, hub, "add", "--", "logo.png")
+	if err := os.MkdirAll(filepath.Join(hub, "topics"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hub, "topics", "shipped.md"), []byte("# shipped\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ship := &ShipResult{
+		HasNewKnowledges: BoolPtr(true),
+		GitCommitMsg:     "docs(kb): ship without staged binary",
+		GitBranchName:    "tester/2026-03-26-staged-binary",
+		GitCommitFiles:   ShipCommitFiles{Add: []string{"topics/shipped.md"}},
+	}
+	res, err := ShipToMR(Opts{
+		SweepPlanFn: func(dir string) (*SweepPlan, error) {
+			return sweep.BuildPlan(context.Background(), sweep.Options{Dir: dir})
+		},
+	}, hub, ship, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Commit == "" {
+		t.Fatal("expected a commit")
+	}
+	committed := gitHub(t, hub, "show", "--name-only", "--pretty=format:", res.Commit)
+	if strings.Contains(committed, "logo.png") {
+		t.Fatalf("a pre-staged binary must not be committed by the sink:\n%s", committed)
+	}
+	if !strings.Contains(committed, "topics/shipped.md") {
+		t.Fatalf("the named knowledge must be committed:\n%s", committed)
+	}
+	if tracked := gitHub(t, bare, "ls-tree", "-r", "--name-only", "master"); strings.Contains(tracked, "logo.png") {
+		t.Fatalf("binary reached master:\n%s", tracked)
+	}
+}

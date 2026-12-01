@@ -114,6 +114,11 @@ type Opts struct {
 	// committable ones. Nil → commit only the paths result.json named (the old
 	// behaviour). The spl CLI injects the shared classifier so the dirty predicate
 	// and the committer cannot disagree.
+	//
+	// It answers three questions with one answer: what to commit, what to leave
+	// behind, and what may not block the merge. The last one matters most: without
+	// it a binary or an unsent state file -- dirt this classifier refuses to stage --
+	// fails the pre-publish merge, so the sink commits and never publishes.
 	SweepPlanFn func(hubDir string) (*SweepPlan, error)
 
 	MessagesFn          MessagesFunc
@@ -164,7 +169,10 @@ type RunResult struct {
 	// Incoming / Resolved / Foreign describe the merge that preceded the publish.
 	Incoming int      `json:"incoming,omitempty"`
 	Resolved []string `json:"resolved,omitempty"`
-	Foreign  int      `json:"foreign,omitempty"`
+	// Ignored lists dirty paths the merge did not stop for: dirt the classifier
+	// refuses to commit (a binary, an unsent state file) cannot block publishing.
+	Ignored []string `json:"ignored,omitempty"`
+	Foreign int      `json:"foreign,omitempty"`
 	// Tip is the commit both the feature branch and the target were published from.
 	Tip              string `json:"tip,omitempty"`
 	Branch           string `json:"branch,omitempty"`
@@ -654,6 +662,7 @@ func Run(ctx context.Context, opts Opts) (*RunResult, error) {
 		out.Skipped = append([]SweptPath(nil), shipGit.Skipped...)
 		out.Incoming = shipGit.Incoming
 		out.Resolved = append([]string(nil), shipGit.Resolved...)
+		out.Ignored = append([]string(nil), shipGit.Ignored...)
 		out.Foreign = shipGit.Foreign
 		out.Tip = shipGit.Tip
 	}
