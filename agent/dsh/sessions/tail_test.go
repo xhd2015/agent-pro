@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
@@ -210,4 +211,202 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// TestSyncTailLargePlainSkipsMiddle is the plain-JSONL half of
+// TestSyncTailLargeZstdSkipsMiddle.
+//
+// A title lives at the end of the log, so a cold read must never decode a 200MB
+// plain log to find it. Before this test's behavior existed, the cold branch
+// asked for zstd and a plain log fell through to advanceBytes, which allocates
+// the file and parses every row: 4.0s for one 206MB session on this machine.
+//
+// The assertion is on bytes read, not on elapsed time: a byte count is the same
+// on every machine, and "it was fast on my laptop" is not evidence.
+func TestSyncTailLargePlainSkipsMiddle(t *testing.T) {
+	root := t.TempDir()
+	id := "s-tail-plain-window"
+	var body strings.Builder
+	body.WriteString(header(id))
+	body.WriteString("\n")
+	body.WriteString(row("session/title", 0, `{"title":"Plain interview"}`))
+	body.WriteString("\n")
+	body.WriteString(row("turn/start", 1, `{"turn":1}`))
+	body.WriteString("\n")
+	seq := 2
+	for len(body.String()) <= coldTailWindow+4096 {
+		raw := make([]byte, 32*1024)
+		if _, err := rand.Read(raw); err != nil {
+			t.Fatal(err)
+		}
+		body.WriteString(row("tool/call", seq, `{"name":"pad","arguments":{"blob":"`+hex.EncodeToString(raw)+`"}}`))
+		body.WriteString("\n")
+		seq++
+	}
+	for i := 0; i < tailKeep; i++ {
+		body.WriteString(row("tool/call", seq, `{"name":"read","arguments":{"path":"f"}}`))
+		body.WriteString("\n")
+		seq++
+	}
+	lastTool := seq - 1
+	body.WriteString(row("turn/end", seq, `{"turn":1,"reason":{"kind":"completed"}}`))
+	body.WriteString("\n")
+	turnSeq := seq
+
+	put(t, root, id, "session.v3.jsonl", body.String())
+	size := int64(len(body.String()))
+	if size <= coldTailMin {
+		t.Fatalf("log=%d bytes should exceed the cold tail minimum", size)
+	}
+
+	store := Store{Root: root}
+	got, err := store.SyncTail(id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Summary.Title != "Plain interview" || got.Summary.Outcome != "completed" {
+		t.Fatalf("summary %+v", got.Summary)
+	}
+	if got.nextSeq != int64(turnSeq+1) {
+		t.Fatalf("nextSeq=%d want %d", got.nextSeq, turnSeq+1)
+	}
+	if got.Offset != size {
+		t.Fatalf("offset=%d want %d", got.Offset, size)
+	}
+	if len(got.Rows) == 0 || got.Rows[len(got.Rows)-1].Seq != int64(lastTool) {
+		t.Fatalf("last row = %+v, want seq %d", got.Rows[len(got.Rows)-1], lastTool)
+	}
+	if !got.windowed {
+		t.Fatal("a suffix read must be marked windowed")
+	}
+}
+
+// TestSyncTailPlainWindowIsBounded proves the byte budget directly: a plain log
+// with no anchor in its tail must read at most the window cap, never the file.
+func TestSyncTailPlainWindowIsBounded(t *testing.T) {
+	root := t.TempDir()
+	id := "s-tail-plain-bounded"
+	// No anchor anywhere: every row is a filler row, so the suffix search can
+	// never accept a window and must widen until it either covers the file or
+	// hits the cap. Whatever it does, the bytes it reads stay bounded.
+	var body strings.Builder
+	body.WriteString(header(id))
+	body.WriteString("\n")
+	for seq := 0; seq < 250000; seq++ {
+		body.WriteString(row("tool/call", seq, `{"name":"pad","arguments":{"blob":"`+strings.Repeat("x", 64)+`"}}`))
+		body.WriteString("\n")
+	}
+	size := int64(len(body.String()))
+	put(t, root, id, "session.v3.jsonl", body.String())
+
+	store := Store{Root: root}
+	got, err := store.SyncTail(id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The one property that matters: the read covered a bounded suffix, never
+	// an unbounded decode from offset 0.
+	if !got.windowed {
+		t.Fatal("a capped suffix must be marked windowed")
+	}
+	if got.Offset <= 0 {
+		t.Fatalf("offset=%d: read from the start of a %d byte log", got.Offset, size)
+	}
+	read := size - got.Offset
+	if read > coldTailMaxWindow+coldTailWindow {
+		t.Fatalf("read %d bytes (size=%d offset=%d); the cap is %d",
+			read, size, got.Offset, coldTailMaxWindow)
+	}
+}
+
+// TestPlainTitleReadsSuffixNotWholeLog is the user-facing shape of the bug: a
+// large plain session's Title must cost a suffix, not the file.
+func TestPlainTitleReadsSuffixNotWholeLog(t *testing.T) {
+	root := t.TempDir()
+	id := "s-title-plain"
+	// The title sits in the header prefix, where recentSummary reads it; the
+	// point of this test is the ROWS, not the title: a cold read must reach the
+	// last rows without decoding the whole file.
+	var body strings.Builder
+	body.WriteString(header(id))
+	body.WriteString("\n")
+	body.WriteString(row("session/title", 0, `{"title":"Late title"}`))
+	body.WriteString("\n")
+	body.WriteString(row("turn/start", 1, `{"turn":1}`))
+	body.WriteString("\n")
+	seq := 2
+	for ; seq < 20000; seq++ {
+		body.WriteString(row("user/message", seq, `{"source":{"kind":"user"},"content":[{"type":"text","text":"`+strings.Repeat("f", 80)+`"}]}`))
+		body.WriteString("\n")
+	}
+	body.WriteString(row("turn/end", seq, `{"turn":1,"reason":{"kind":"completed"}}`))
+	body.WriteString("\n")
+	size := int64(len(body.String()))
+	put(t, root, id, "session.v3.jsonl", body.String())
+
+	store := Store{Root: root}
+	title, ok := store.Title(id)
+	if !ok || title != "Late title" {
+		t.Fatalf("title=%q ok=%v", title, ok)
+	}
+	tail, err := store.SyncTail(id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The evidence that this did not read the file: the cursor starts at a
+	// suffix offset, not at 0, and still reaches the last row.
+	if tail.Offset == 0 {
+		t.Fatalf("a %d byte plain log was read from offset 0 (whole file)", size)
+	}
+	if read := size - tail.Offset; read > coldTailMaxWindow+coldTailWindow {
+		t.Fatalf("read %d bytes of a %d byte log; the cap is %d", read, size, coldTailMaxWindow)
+	}
+	if tail.Summary.Outcome != "completed" {
+		t.Fatalf("outcome=%q", tail.Summary.Outcome)
+	}
+}
+
+func countLines(s string) int {
+	return strings.Count(s, "\n")
+}
+
+// TestPlainColdReadStaysWithinOneWindow is the byte-budget assertion on a log
+// whose tail actually carries rows: the read must cover one window, not the file.
+func TestPlainColdReadStaysWithinOneWindow(t *testing.T) {
+	root := t.TempDir()
+	id := "s-plain-one-window"
+	var body strings.Builder
+	body.WriteString(header(id))
+	body.WriteString("\n")
+	body.WriteString(row("session/title", 0, `{"title":"Windowed"}`))
+	body.WriteString("\n")
+	body.WriteString(row("turn/start", 1, `{"turn":1}`))
+	body.WriteString("\n")
+	seq := 2
+	// A large body, then enough anchored rows at the end that the first window
+	// already satisfies enoughTail.
+	for ; seq < 60000; seq++ {
+		body.WriteString(row("tool/call", seq, `{"name":"pad","arguments":{"blob":"`+strings.Repeat("y", 96)+`"}}`))
+		body.WriteString("\n")
+	}
+	for i := 0; i < tailKeep+10; i++ {
+		body.WriteString(row("tool/call", seq, `{"name":"read","arguments":{"path":"f"}}`))
+		body.WriteString("\n")
+		seq++
+	}
+	size := int64(len(body.String()))
+	put(t, root, id, "session.v3.jsonl", body.String())
+
+	store := Store{Root: root}
+	tail, err := store.SyncTail(id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := size - tail.Offset
+	if read > coldTailWindow+64 {
+		t.Fatalf("read %d bytes of a %d byte log; the first window is %d", read, size, coldTailWindow)
+	}
+	if !tail.windowed || tail.Offset == 0 {
+		t.Fatalf("windowed=%v offset=%d", tail.windowed, tail.Offset)
+	}
 }

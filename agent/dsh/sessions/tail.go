@@ -3,6 +3,7 @@ package sessions
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -33,6 +34,12 @@ var coldTailMaxWindow int64 = 8 << 20
 // suffix and re-read the whole log. A non-zero value means a log keeps its
 // first anchor deeper than coldTailMaxWindow.
 var TailFullFallbacks atomic.Int64
+
+// ColdWindowExhausted counts cold reads that reached coldTailMaxWindow without a
+// usable tail. The read stops there on purpose: the caller's fallback (the folded
+// consumer) is already caught up, so widening to the whole log would trade a
+// fixed cost for a 200MB one.
+var ColdWindowExhausted atomic.Int64
 
 // coldTailRows is the suffix size that satisfies a live transcript poll.
 // The orchestrator asks for 24 rows; tailKeep is only the in-memory cap.
@@ -101,11 +108,114 @@ func (t *Tail) advance(a artifact, size int64) error {
 	if size <= t.Offset {
 		return nil
 	}
-	if t.Offset == 0 && !t.header && a.encoding == "zstd" && size > coldTailMin {
-		return t.advanceColdZstd(a, size)
+	// The cold path is not a zstd feature. A title is one row near the end of the
+	// log, so reading the whole artifact to find it is wrong for any encoding;
+	// a 206MB plain log cost 4s per probe because this branch used to ask for
+	// zstd and the plain path fell through to advanceBytes, which allocates the
+	// file and parses every row. What differs per encoding is only where a
+	// window may start: a zstd window must sit on a frame boundary, a JSONL one
+	// must sit after a newline.
+	if t.Offset == 0 && !t.header && size > coldTailMin {
+		if a.encoding == "zstd" {
+			return t.advanceColdZstd(a, size)
+		}
+		return t.advanceColdPlain(a, size)
 	}
 	return t.advanceBytes(a, size)
 }
+
+// advanceColdPlain reads a bounded suffix of a large plain-JSONL log.
+//
+// It is the plain half of advanceColdZstd. The shape of the search is the same --
+// a window that doubles until it holds a usable tail -- but the boundary rule is
+// a newline rather than a zstd frame, and an exhausted search keeps the widest
+// suffix it read instead of falling back to the whole file: the callers that can
+// use a bounded answer (Title) already have a cheaper fallback, and the ones that
+// cannot (a full transcript) ask for the whole log explicitly.
+func (t *Tail) advanceColdPlain(a artifact, size int64) error {
+	base, err := recentSummary(a)
+	if err != nil {
+		return err
+	}
+	window := int64(coldTailWindow)
+	if t.summaryOnly {
+		window = coldTailSummaryWindow
+	}
+	for {
+		if window > size {
+			window = size
+		}
+		start, ok, err := suffixLineStart(a.path, size, window)
+		if err != nil {
+			return err
+		}
+		if ok && start > 0 {
+			// windowed marks "this Tail holds a suffix, not the whole log". Rows
+			// are judged from it: a turn still open at the last row of a suffix
+			// reads as incomplete, because the rows that closed it may be
+			// earlier in the file. Starting from a non-zero offset without this
+			// flag would report a half-read log as a finished session.
+			probe := &Tail{
+				Path:        a.path,
+				Offset:      start,
+				Summary:     base,
+				header:      true,
+				resyncSeq:   true,
+				windowed:    true,
+				summaryOnly: t.summaryOnly,
+			}
+			if err := probe.advanceBytes(a, size); err != nil {
+				return err
+			}
+			// A suffix that holds an anchor but not yet coldTailRows rows is
+			// still a usable tail: the caller keeps it and widens later
+			// (SyncTail appends, ViewTailBefore pages backwards) instead of
+			// decoding the whole log now.
+			if probe.enoughTail() || window == size || (probe.sawAnchor && len(probe.Rows) > 0) {
+				*t = *probe
+				return nil
+			}
+		}
+		if window == size {
+			break
+		}
+		if next := window * 2; next > coldTailMaxWindow && size > next {
+			break
+		}
+		window *= 2
+	}
+	// The cap was reached without a usable tail. Reading the whole log from here
+	// is exactly what the cap exists to avoid, so keep the widest suffix that
+	// was read and report it as windowed: the reader then answers from what it
+	// has (a title found in that suffix, or none) instead of paying for the file.
+	// Callers that need a complete fold fall back on their own -- Title to the
+	// folded consumer, which is already caught up.
+	ColdWindowExhausted.Add(1)
+	if window > size {
+		window = size
+	}
+	start, ok, err := suffixLineStart(a.path, size, window)
+	if err != nil || !ok {
+		return errColdWindowExhausted
+	}
+	*t = Tail{
+		Path:        a.path,
+		Offset:      start,
+		Summary:     base,
+		header:      true,
+		resyncSeq:   true,
+		windowed:    true,
+		summaryOnly: t.summaryOnly,
+	}
+	if err := t.advanceBytes(a, size); err != nil {
+		return err
+	}
+	return nil
+}
+
+// errColdWindowExhausted reports a suffix search that hit its cap. Callers treat
+// it as "no answer from a bounded read", never as a read failure.
+var errColdWindowExhausted = errors.New("cold tail window exhausted")
 
 // advanceColdZstd reads the session header from the front of a large
 // concatenated-zstd log and folds only a suffix. The cursor stays on a frame
@@ -180,6 +290,49 @@ func (t *Tail) enoughTail() bool {
 		return true
 	}
 	return len(t.Rows) >= coldTailRows
+}
+
+// suffixLineStart returns the first line start inside the last window bytes of a
+// plain log, so a parse from there never begins mid-row.
+//
+// Reading window+1 bytes is what makes the answer exact: a newline found at the
+// very first byte of the window belongs to the previous row, so the window's own
+// start is only a valid boundary when the byte before it is a newline too. One
+// extra byte answers that without a second read.
+func suffixLineStart(path string, size, window int64) (int64, bool, error) {
+	if window > size {
+		window = size
+	}
+	if window <= 0 {
+		return 0, false, nil
+	}
+	want := window + 1
+	if want > size {
+		want = size
+	}
+	start := size - want
+	buf := make([]byte, want)
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, false, err
+	}
+	defer f.Close()
+	got, err := f.ReadAt(buf, start)
+	if err != nil && err != io.EOF {
+		return 0, false, err
+	}
+	buf = buf[:got]
+	if start == 0 {
+		return 0, false, nil
+	}
+	// buf[1:] is exactly the window; find the first newline in it and begin
+	// right after. buf[0] is the byte that precedes the window.
+	for i := 1; i < len(buf); i++ {
+		if buf[i] == '\n' {
+			return start + int64(i) + 1, true, nil
+		}
+	}
+	return 0, false, nil
 }
 
 // suffixFrameStart returns the first frame boundary inside the last window
