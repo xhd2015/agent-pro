@@ -10,6 +10,7 @@ import (
 
 	"github.com/xhd2015/agent-pro/pkgs/agentdriver"
 	"github.com/xhd2015/agent-pro/pkgs/shell"
+	"github.com/xhd2015/dot-pkgs/go-pkgs/shell/applescript"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/shell/iterm2"
 )
 
@@ -17,6 +18,23 @@ import (
 // rune count of TrimSpace(Prompt) must be > this value to spill to --prompt-file.
 // Locked: 600.
 const PromptFileSpillMinRunes = 600
+
+// WriteTextSafeMaxBytes is the largest follow-up command that may be typed into
+// a new iTerm session via AppleScript `write text "<command>"`. Longer payloads
+// are delivered corrupted (repeated/dropped bytes), so the shell sees an
+// unbalanced quote and prints "quote>" followed by "parse error".
+//
+// It is not enough to measure the prompt (PromptFileSpillMinRunes does that):
+// the fixed part of the command — absolute driver path, session id, --dir,
+// model, runner binary — is ~640 bytes on its own, so a short Chinese prompt
+// can still push the delivered line past this limit. BuildFollowUpCommand
+// therefore measures the finished line and spills the prompt when needed.
+const WriteTextSafeMaxBytes = applescript.WriteTextSafeMaxBytes
+
+// WriteTextSoftMaxBytes is the hard ceiling: above it write text delivery
+// measurably corrupts, so BuildFollowUpCommand fails closed instead of typing
+// a command the terminal cannot receive intact.
+const WriteTextSoftMaxBytes = applescript.WriteTextSoftMaxBytes
 
 // PromptSpillOpts configures MaybeSpillPrompt (shared by BuildFollowUpCommand and
 // callers that build their own agent-run argv, e.g. wrk create UX).
@@ -224,30 +242,85 @@ func BuildFollowUpCommand(opts FollowUpOpts) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("prompt-file path: %w", err)
 		}
-		remainder = append(remainder, "--prompt-file="+abs)
-	} else if path, spilled, err := MaybeSpillPrompt(opts.Prompt, PromptSpillOpts{
+		return assembleWriteTextSafe(driver, opts, remainder, "--prompt-file="+abs)
+	}
+	path, spilled, err := MaybeSpillPrompt(opts.Prompt, PromptSpillOpts{
 		SpillDir:  opts.PromptSpillDir,
 		SessionID: opts.SessionID,
-	}); err != nil {
-		return "", err
-	} else if spilled {
-		remainder = append(remainder, "--prompt-file="+path)
-	} else {
-		prompt := opts.Prompt
-		// ForceNew auto-send child: open/detach always use "--"; non-empty prompt also
-		// uses "--" so dash-leading prompts are not parsed as flags.
-		if opts.Open || opts.Detach {
-			remainder = append(remainder, "--", prompt)
-		} else if strings.TrimSpace(prompt) != "" {
-			remainder = append(remainder, "--", prompt)
-		}
-	}
-
-	tokens, err := driver.Argv(remainder...)
+	})
 	if err != nil {
 		return "", err
 	}
+	if spilled {
+		return assembleWriteTextSafe(driver, opts, remainder, "--prompt-file="+path)
+	}
+	line, err := assembleFollowUp(driver, opts, remainder, promptDeliveryArgs(opts)...)
+	if err != nil {
+		return "", err
+	}
+	// The spill gate above measures the prompt; write text measures the finished
+	// command. A prompt under the rune threshold can still overflow because the
+	// fixed part of the command is ~640 bytes, which is what made a follow-up fail
+	// after the same page's shorter first prompt had worked.
+	if !needsWriteTextSpill(line) || strings.TrimSpace(opts.Prompt) == "" {
+		return line, nil
+	}
+	forced, _, err := MaybeSpillPrompt(opts.Prompt, PromptSpillOpts{
+		SpillDir:  opts.PromptSpillDir,
+		SessionID: opts.SessionID,
+		Force:     true,
+	})
+	if err != nil {
+		return "", err
+	}
+	return assembleWriteTextSafe(driver, opts, remainder, "--prompt-file="+forced)
+}
 
+// assembleWriteTextSafe builds a follow-up whose prompt body is already on disk.
+// What remains is fixed flags plus a path. Over the hard ceiling, typing it would
+// corrupt the command and strand the shell in a quote> prompt, so refuse instead
+// of delivering a broken line.
+func assembleWriteTextSafe(driver agentdriver.Driver, opts FollowUpOpts, remainder []string, tail ...string) (string, error) {
+	line, err := assembleFollowUp(driver, opts, remainder, tail...)
+	if err != nil {
+		return "", err
+	}
+	if len(line) > WriteTextSoftMaxBytes {
+		return "", fmt.Errorf(
+			"follow-up command is %d bytes even with --prompt-file (write text limit %d): shorten the workspace/--dir path or session id",
+			len(line), WriteTextSoftMaxBytes)
+	}
+	return line, nil
+}
+
+// promptDeliveryArgs returns the argv tail that carries the prompt body.
+// ForceNew auto-send child: open/detach always use "--"; non-empty prompt also
+// uses "--" so dash-leading prompts are not parsed as flags.
+func promptDeliveryArgs(opts FollowUpOpts) []string {
+	prompt := opts.Prompt
+	if opts.Open || opts.Detach {
+		return []string{"--", prompt}
+	}
+	if strings.TrimSpace(prompt) != "" {
+		return []string{"--", prompt}
+	}
+	return nil
+}
+
+// needsWriteTextSpill reports whether a finished follow-up command is too long
+// for iTerm write text delivery.
+func needsWriteTextSpill(line string) bool {
+	return len(line) > WriteTextSafeMaxBytes
+}
+
+// assembleFollowUp appends tail to the fixed argv and returns the quoted line
+// that the terminal will receive via write text.
+func assembleFollowUp(driver agentdriver.Driver, opts FollowUpOpts, remainder []string, tail ...string) (string, error) {
+	args := append(append([]string(nil), remainder...), tail...)
+	tokens, err := driver.Argv(args...)
+	if err != nil {
+		return "", err
+	}
 	quoted := make([]string, 0, len(tokens))
 	for _, tok := range tokens {
 		quoted = append(quoted, shell.ShellQuote(tok))
