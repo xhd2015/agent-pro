@@ -139,3 +139,43 @@ func TestTranscriptLaterEditWins(t *testing.T) {
 		t.Fatalf("rows = %+v, want v2", got)
 	}
 }
+
+// A message whose whole content is an attachment is still a message.
+//
+// This is the row that went missing: a host accepts an image-only prompt, so a
+// reader could send a screenshot as the entire turn. Dropping it here lost both
+// the turn and the image, because the image is projected onto this row.
+func TestTranscriptKeepsAnImageOnlyUserMessage(t *testing.T) {
+	events := []Event{
+		ev("user/message", `{"content":[{"type":"image","attachment":{"attachmentId":"sha256:4db418b8b4e531b622d03f4517c6a1fe302187b295b96f9e04da2541d2d837da","mediaType":"image/webp"}}],"source":{"kind":"user"}}`),
+	}
+	events[0].Seq, events[0].Time = 0, 20
+
+	got := Transcript(events, 0, 24)
+	if len(got) != 1 {
+		t.Fatalf("an image-only message produced %d rows, want one: %+v", len(got), got)
+	}
+	if got[0].Kind != TranscriptUser || got[0].Text != "" {
+		t.Fatalf("row = %+v, want a user row with no text", got[0])
+	}
+
+	// The projected view attaches the image to that row; without the row it had
+	// nowhere to go.
+	rows := Project(events)
+	if len(rows) != 1 || len(rows[0].Images) != 1 {
+		t.Fatalf("view rows = %+v", rows)
+	}
+	if rows[0].Images[0].SHA256 == "" || rows[0].Images[0].MimeType != "image/webp" {
+		t.Fatalf("image = %+v", rows[0].Images[0])
+	}
+}
+
+// A user message with neither text nor an image is still dropped: an empty block
+// list is not a turn a reader can see.
+func TestTranscriptDropsAnEmptyUserMessage(t *testing.T) {
+	events := []Event{ev("user/message", `{"content":[],"source":{"kind":"user"}}`)}
+	events[0].Seq, events[0].Time = 0, 20
+	if got := Transcript(events, 0, 24); len(got) != 0 {
+		t.Fatalf("an empty message produced a row: %+v", got)
+	}
+}

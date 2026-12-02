@@ -145,7 +145,14 @@ func transcriptRow(event Event) (TranscriptRow, bool) {
 			return TranscriptRow{}, false
 		}
 		text, err := messageText(event)
-		if err != nil || strings.TrimSpace(text) == "" {
+		if err != nil {
+			return TranscriptRow{}, false
+		}
+		// A message may carry only an attachment: the host accepts one whose whole
+		// content is an image, and dropping it here dropped the message itself --
+		// the reader saw a turn with no prompt, and the image, which is projected
+		// onto this row, had nowhere to attach.
+		if strings.TrimSpace(text) == "" && !hasUserImage(event.Data) {
 			return TranscriptRow{}, false
 		}
 		return TranscriptRow{Seq: event.Seq, Time: event.Time, Kind: TranscriptUser, Text: text}, true
@@ -227,4 +234,25 @@ func toolCallPreview(event Event) (string, string) {
 		return name, strings.TrimSpace(command)
 	}
 	return name, ""
+}
+
+// hasUserImage reports whether a user message carries an image block.
+//
+// It answers one question: is there anything in this message for a reader to see?
+// A message whose text is empty is still a message when it holds a screenshot.
+func hasUserImage(raw json.RawMessage) bool {
+	var data map[string]json.RawMessage
+	if json.Unmarshal(raw, &data) != nil || data == nil {
+		return false
+	}
+	var blocks []map[string]json.RawMessage
+	if json.Unmarshal(data["content"], &blocks) != nil {
+		return false
+	}
+	for _, block := range blocks {
+		if _, _, ok := userImageMeta(block); ok {
+			return true
+		}
+	}
+	return false
 }
