@@ -1,9 +1,11 @@
 package sessions
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -136,5 +138,62 @@ func BenchmarkBuildIndexRepeat(b *testing.B) {
 		if _, err := store.lookupArtifact("s-bench-1"); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// TestLookupMissDoesNotRebuildTheIndex is the property a board load depends on.
+//
+// A row set routinely names sessions this backend does not hold -- recorded
+// against another home, or since deleted -- and rebuilding the whole index for
+// each of them made one board load walk the sessions root scores of times. A
+// fresh index already answers "not here", so the walk count must stay flat.
+func TestLookupMissDoesNotRebuildTheIndex(t *testing.T) {
+	ResetInspectCache()
+	root := t.TempDir()
+	store := Store{Root: root}
+	put(t, root, "s-known", "session.v3.jsonl", header("s-known"))
+	if _, err := store.lookupArtifact("s-known"); err != nil {
+		t.Fatal(err)
+	}
+	before := InspectIndexBuilds.Load()
+	for i := 0; i < 25; i++ {
+		if _, err := store.lookupArtifact(fmt.Sprintf("s-missing-%d", i)); err == nil {
+			t.Fatalf("s-missing-%d resolved", i)
+		}
+	}
+	if got := InspectIndexBuilds.Load(); got != before {
+		t.Fatalf("index rebuilt %d times for misses; want 0", got-before)
+	}
+}
+
+// TestLookupFindsSessionCreatedAfterTheIndex: answering a miss from a fresh index
+// must not hide a session created since the walk. The lookup resolves that one
+// directory instead of re-walking, so the new session is visible immediately.
+func TestLookupFindsSessionCreatedAfterTheIndex(t *testing.T) {
+	ResetInspectCache()
+	root := t.TempDir()
+	store := Store{Root: root}
+	put(t, root, "s-first", "session.v3.jsonl", header("s-first"))
+	if _, err := store.lookupArtifact("s-first"); err != nil {
+		t.Fatal(err)
+	}
+	before := InspectIndexBuilds.Load()
+	put(t, root, "s-fresh", "session.v3.jsonl", header("s-fresh"))
+	got, err := store.lookupArtifact("s-fresh")
+	if err != nil {
+		t.Fatalf("a session created after the index was built must resolve: %v", err)
+	}
+	if !strings.HasSuffix(got.path, "s-fresh/session.v3.jsonl") {
+		t.Fatalf("resolved %q", got.path)
+	}
+	if n := InspectIndexBuilds.Load(); n != before {
+		t.Fatalf("the targeted lookup rebuilt the index %d times", n-before)
+	}
+	// And it joined the index, so a second read is a plain hit.
+	if _, err := store.lookupArtifact("s-fresh"); err != nil {
+		t.Fatal(err)
+	}
+	if n := InspectIndexBuilds.Load(); n != before {
+		t.Fatalf("second read rebuilt the index")
 	}
 }
