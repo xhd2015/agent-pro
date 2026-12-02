@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 )
 
@@ -121,28 +120,11 @@ func readLogFrom(a artifact, opts ReadLogOptions) (LogBatch, error) {
 	if err != nil {
 		return LogBatch{}, err
 	}
-	batch := LogBatch{Ref: ref}
-	from := opts.From
-	if from < 0 {
-		from = 0
-	}
-	switch {
-	case from > ref.Size:
-		// The artifact shrank: a different file occupies this path now.
-		batch.Rewound = true
-		batch.More = true
-		return batch, nil
-	case from == ref.Size:
-		batch.Next = from
-		batch.Done = true
-		return batch, nil
-	}
 	f, err := openArtifact(ref.Path)
 	if err != nil {
-		return batch, err
+		return LogBatch{}, err
 	}
 	defer f.Close()
-
 	window := opts.Window
 	if window <= 0 {
 		window = defaultLogWindow
@@ -155,56 +137,9 @@ func readLogFrom(a artifact, opts ReadLogOptions) (LogBatch, error) {
 	if maxEvents <= 0 {
 		maxEvents = defaultLogMaxEvents
 	}
-	remaining := ref.Size - from
-	if window > remaining {
-		window = remaining
-	}
-	for {
-		if window > remaining {
-			window = remaining
-		}
-		buf := make([]byte, window)
-		n, err := f.ReadAt(buf, from)
-		if err != nil && err != io.EOF {
-			return batch, err
-		}
-		buf = buf[:n]
-		atEnd := from+int64(n) >= ref.Size
-		if ref.Encoding != "zstd" {
-			return decodeJSONLWindow(batch, ref, buf, from, atEnd, opts, maxEvents)
-		}
-		frames, _, torn, err := scanZstdFrames(buf)
-		if err != nil {
-			return batch, err
-		}
-		if len(frames) == 0 && torn && !atEnd {
-			// The window ended inside a frame that the file already holds.
-			// Grow it instead of reporting a torn artifact that is not torn.
-			if window >= maxWindow {
-				if remaining <= window {
-					return batch, fmt.Errorf("session %d-byte log exceeds the %d-byte read window", remaining, maxWindow)
-				}
-				window = remaining
-			} else if next := window * 2; next > maxWindow {
-				window = maxWindow
-			} else {
-				window = next
-			}
-			continue
-		}
-		next, more, err := decodeZstdFrames(&batch, ref, buf, frames, from, opts, maxEvents, from == 0)
-		if err != nil {
-			return batch, err
-		}
-		batch.Next = next
-		batch.More = more || (from+int64(n) < ref.Size)
-		batch.Torn = torn && atEnd
-		batch.Done = batch.Next == ref.Size && !batch.Torn
-		if batch.Torn {
-			batch.More = false
-		}
-		return batch, nil
-	}
+	// One loop for both encodings: the decoder decides what a complete unit is,
+	// this decides how to widen until it fits.
+	return readLogWindow(f, a, ref, opts, window, maxWindow, maxEvents)
 }
 
 // decodeZstdFrames decodes complete frames in order. Frame boundaries are the
