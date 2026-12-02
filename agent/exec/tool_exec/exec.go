@@ -1,6 +1,7 @@
 package tool_exec
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,6 +21,12 @@ type Options struct {
 }
 
 func New(binary string, args []string, opts *Options) (*Command, error) {
+	return NewContext(context.Background(), binary, args, opts)
+}
+
+// NewContext is New with a deadline. A tool that hangs while booting (a version
+// probe, a model listing) must not hold the caller forever.
+func NewContext(ctx context.Context, binary string, args []string, opts *Options) (*Command, error) {
 	if opts == nil {
 		opts = &Options{}
 	}
@@ -29,7 +36,7 @@ func New(binary string, args []string, opts *Options) (*Command, error) {
 		return nil, err
 	}
 
-	cmd := exec.Command(binaryPath, args...)
+	cmd := exec.CommandContext(ctx, binaryPath, args...)
 
 	cmd.Env = setupEnvironment(os.Environ(), opts.Env)
 

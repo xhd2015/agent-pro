@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/exec/tool_exec"
@@ -15,7 +16,14 @@ import (
 // to the wrong tree. bin pins the executable so the probe and the run it feeds
 // can never be two different installs.
 func List(dir, bin string) ([]string, error) {
-	cmd, err := tool_exec.New("opencode", []string{"models"}, &tool_exec.Options{Dir: dir, CustomPath: bin})
+	return ListContext(context.Background(), dir, bin)
+}
+
+// ListContext is List with a deadline. A CLI that hangs while booting must not
+// hold the caller forever: the catalogue is advisory, and the caller can fall
+// back to what it already knows.
+func ListContext(ctx context.Context, dir, bin string) ([]string, error) {
+	cmd, err := tool_exec.NewContext(ctx, "opencode", []string{"models"}, &tool_exec.Options{Dir: dir, CustomPath: bin})
 	if err != nil {
 		return nil, err
 	}
