@@ -470,8 +470,10 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 				// Snapshot before Enter so a rollout flushed during inject is
 				// still visible after this offset.
 				submitBaselines := codexSubmitBaselinesIfRetry(runnerID, provider.BannerProvider, promptText, opts.NoSubmit, configHome, opts.Workspace)
+				claudeSubmit := prepareClaudeLaunchSubmit(runnerID, listenAddr, sessionID, promptText, configHome, opts.ClaudeSessionID, opts.NoSubmit)
 				if err := InjectMessage(listenAddr, sessionID, runnerID, promptText, !opts.NoSubmit); err != nil {
 					recordSessionError(opts, "prompt-inject", err)
+					claudeSubmit = nil
 				}
 				// A real Codex TUI can retain the prompt when its initial Enter is
 				// lost. Confirm against the rollout, not the composer glyphs.
@@ -481,8 +483,8 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 				// Same failure mode on the Claude TUI: a dropped first Enter
 				// leaves the draft in the composer. Confirm against the
 				// transcript, not the composer glyphs.
-				if shouldRetryClaudeSubmit(runnerID, promptText, opts.NoSubmit) {
-					go retryClaudeSubmitRemote(ctx, listenAddr, sessionID, promptText, configHome, opts.ClaudeSessionID)
+				if claudeSubmit != nil {
+					go claudetty.StartSubmitConfirm(ctx, *claudeSubmit)
 				}
 			}
 			sid := resolveOpenDetachRunnerSessionID(ctx, opts, runnerID, provider, configHome, runStart, listenAddr, sessionID)
@@ -552,6 +554,7 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 	usesGrokTTYHook := runnerID == "grok-tty" && strings.TrimSpace(os.Getenv(envGrokTTYCommand)) != ""
 	usesLLMMockGrokHook := runnerID == "grok-tty" && strings.TrimSpace(os.Getenv("LLM_MOCK_RUN_GROK_COMMAND")) != ""
 	submitBaselines := codexSubmitBaselinesIfRetry(runnerID, provider.BannerProvider, promptText, opts.NoSubmit, configHome, opts.Workspace)
+	claudeSubmit := prepareClaudeLaunchSubmit(runnerID, listenAddr, sessionID, promptText, configHome, opts.ClaudeSessionID, opts.NoSubmit)
 	if shouldInject {
 		if err := InjectMessage(listenAddr, sessionID, runnerID, promptText, !opts.NoSubmit); err != nil {
 			// Soft-skip when KeepAlive kept the HTTP serve up after the PTY
@@ -563,6 +566,7 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 				return "", terminalSessionID, err
 			}
 			fmt.Fprintf(opts.Stderr, "%s: inject skipped (pty gone under keep-alive): %v\n", runnerID, err)
+			claudeSubmit = nil
 		}
 	} else if !opts.KeepTerminalAlive || usesGrokTTYHook || usesLLMMockGrokHook {
 		// Soft kick: bare newline unblocks fake TUIs that `read` after the
@@ -583,8 +587,8 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 
 	// claude-tty headless: confirm the submit and retry a dropped Enter. Runs
 	// after the inject above, same as the Codex path.
-	if shouldRetryClaudeSubmit(runnerID, promptText, opts.NoSubmit) {
-		go retryClaudeSubmitRemote(ctx, listenAddr, sessionID, promptText, configHome, opts.ClaudeSessionID)
+	if claudeSubmit != nil {
+		go claudetty.StartSubmitConfirm(ctx, *claudeSubmit)
 	}
 
 	var autoExitCancel context.CancelFunc

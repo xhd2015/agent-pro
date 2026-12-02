@@ -5,15 +5,12 @@ import (
 	"strings"
 	"time"
 
+	claudetty "github.com/xhd2015/agent-pro/agent/claude/tty"
 	"github.com/xhd2015/agent-pro/pkgs/agenttty"
+	"github.com/xhd2015/tty-watch/pkgs/ttywatch"
 )
 
 const sessionDrainerIdlePoll = 150 * time.Millisecond
-
-// claudeSubmitSettle bounds how long a drain waits for the transcript to record
-// a just-injected prompt. It must cover a slow flush but stay well under the
-// caller's delivery timeout so a genuinely dropped message is reported.
-const claudeSubmitSettle = 12 * time.Second
 
 // StartDrainer launches a background loop that elects a drainer via flock and
 // delivers pending messages FIFO when the terminal becomes writable.
@@ -82,6 +79,14 @@ func drainStep(home string, sess Session, provider agenttty.Provider) bool {
 	}
 	release()
 
+	// An expired, transcript-backed head stays pending for the caller to
+	// time out or cancel. Don't probe its terminal on every idle drainer poll.
+	if sess.Runner == claudetty.RunnerID && !head.NoSubmit && !time.Now().Before(head.EnqueuedAt.Add(DefaultDeliveryTimeout)) {
+		if _, sessionID := agenttty.ClaudeSubmitPlace(sess.Home, sess.TerminalSessionID); sessionID != "" {
+			return false
+		}
+	}
+
 	// Bounded wait: infinite wait hung follow-up inject against fixture PTYs
 	// whose snapshot text lacked prompt glyphs (State "unknown"). After timeout:
 	//   - exited → skip inject, keep polling
@@ -99,11 +104,18 @@ func drainStep(home string, sess Session, provider agenttty.Provider) bool {
 		}
 	}
 
+	if sess.Runner == claudetty.RunnerID {
+		unlockDelivery, err := acquireDeliveryLock(home, sess.Runner, sess.TerminalSessionID)
+		if err != nil {
+			return false
+		}
+		defer unlockDelivery()
+	}
 	release, err = acquireLock(home, sess.Runner, sess.TerminalSessionID)
 	if err != nil {
 		return false
 	}
-	defer release()
+	defer func() { release() }()
 
 	current, err := loadHead(path)
 	if err != nil || current == nil {
@@ -122,7 +134,28 @@ func drainStep(home string, sess Session, provider agenttty.Provider) bool {
 	}
 	// Snapshot before inject so a rollout flushed by this Enter stays after the baseline.
 	confirm := codexSubmitConfirmOpts(sess, payload, submit)
-	claudeConfirm := claudeSubmitConfirmOpts(sess, payload, submit)
+	if claudeConfirm := claudeSubmitConfirmOpts(sess, payload, submit); claudeConfirm != nil {
+		// Keep an unconfirmed message at the head until its waiter times out
+		// (or it is cancelled). No drainer may paste it again after the deadline.
+		deadline := current.EnqueuedAt.Add(DefaultDeliveryTimeout)
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		injected := agenttty.InjectMessage(sess.ListenAddr, sess.TerminalSessionID, sess.Runner, payload, true) == nil
+		release()
+		release = func() {}
+		if !confirmClaudeFollowup(home, sess, provider, current.ID, injected, *claudeConfirm, deadline) {
+			return false
+		}
+		unlockQueue, err := acquireLock(home, sess.Runner, sess.TerminalSessionID)
+		if err != nil {
+			return false
+		}
+		defer unlockQueue()
+		// The user can cancel during confirmation; remove only our own id.
+		_, err = removeEntryByID(path, current.ID)
+		return err == nil && queueHasWork(home, sess)
+	}
 	// codex-tty: one-shot text+\r only types into the composer on real Codex TUI;
 	// InjectMessage types then sends a separate Enter.
 	if err := agenttty.InjectMessage(sess.ListenAddr, sess.TerminalSessionID, sess.Runner, payload, submit); err != nil {
@@ -131,22 +164,41 @@ func drainStep(home string, sess Session, provider agenttty.Provider) bool {
 	if confirm != nil {
 		armCodexSubmitConfirm(context.Background(), *confirm)
 	}
-	// claude-tty: prove the prompt reached the transcript before dequeuing.
-	// Dequeue is what WaitForDelivery reports as delivered, so dropping the
-	// entry on a merely-accepted HTTP write would report a modal-blocked or
-	// Enter-swallowed inject as a success.
-	//
-	// The check waits out a short settle: the transcript is flushed
-	// asynchronously after Enter, so an immediate check always fails and the
-	// retry would submit the same message again. Only a prompt that never
-	// appears within the whole window keeps the entry queued.
-	if claudeConfirm != nil && !agenttty.ConfirmClaudeSubmitWithin(*claudeConfirm, claudeSubmitSettle) {
-		return true
-	}
 	if err := dequeueHead(path); err != nil {
 		return true
 	}
 	return queueHasWork(home, sess)
+}
+
+// confirmClaudeFollowup runs with the delivery lock held, but not the queue
+// lock. A sender can time out or cancel without letting a second drainer write.
+func confirmClaudeFollowup(home string, sess Session, provider agenttty.Provider, id string, injected bool, opts claudetty.SubmitConfirmOpts, deadline time.Time) bool {
+	opts.Budget = time.Until(deadline)
+	if opts.Budget <= 0 {
+		return false
+	}
+	opts.Enter = func() error {
+		canRetry := injected && agenttty.CanRetryClaudeEnter(provider, sess.ListenAddr, sess.TerminalSessionID)
+		unlock, err := acquireLock(home, sess.Runner, sess.TerminalSessionID)
+		if err != nil {
+			return nil // Don't retry unless we can verify the head is still ours.
+		}
+		defer unlock()
+		head, err := loadHead(queuePath(home, sess.Runner, sess.TerminalSessionID))
+		if err != nil {
+			return nil
+		}
+		if head == nil || head.ID != id {
+			return context.Canceled
+		}
+		if canRetry && time.Now().Before(deadline) && !opts.Landed() {
+			// A transport error must not hand the same text back to the drainer
+			// for another paste. Keep observing until the attempt's deadline.
+			_ = ttywatch.SendMessage(sess.ListenAddr, sess.TerminalSessionID, "", true)
+		}
+		return nil
+	}
+	return claudetty.StartSubmitConfirm(context.Background(), opts)
 }
 
 // armCodexSubmitConfirm starts the rollout Enter retry. Tests replace it.
@@ -173,20 +225,12 @@ func codexSubmitConfirmOpts(sess Session, payload string, submit bool) *agenttty
 }
 
 // claudeSubmitConfirmOpts is nil unless this drain must prove a Claude submit.
-func claudeSubmitConfirmOpts(sess Session, payload string, submit bool) *agenttty.ClaudeSubmitConfirmOpts {
+func claudeSubmitConfirmOpts(sess Session, payload string, submit bool) *claudetty.SubmitConfirmOpts {
 	if !submit || sess.Runner != "claude-tty" {
 		return nil
 	}
-	sessionID := agenttty.ClaudeSessionIDForTerminal(sess.Home, sess.TerminalSessionID)
-	if sessionID == "" {
-		// No pinned id: nothing to confirm against, so do not block delivery.
-		return nil
-	}
-	return &agenttty.ClaudeSubmitConfirmOpts{
-		ConfigHome: agenttty.ClaudeConfigHomeForRunner(""),
-		SessionID:  sessionID,
-		Prompt:     payload,
-	}
+	configHome, sessionID := agenttty.ClaudeSubmitPlace(sess.Home, sess.TerminalSessionID)
+	return agenttty.PrepareClaudeSubmit(sess.ListenAddr, sess.TerminalSessionID, payload, configHome, sessionID)
 }
 
 func queueHasWork(home string, sess Session) bool {

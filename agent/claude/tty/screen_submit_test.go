@@ -1,11 +1,9 @@
 package tty
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 // Idle and busy chrome captured from a live Claude Code 2.1.198 TUI. Both must
@@ -191,76 +189,6 @@ func TestPromptLandedToleratesPartialTrailingLine(t *testing.T) {
 	}
 }
 
-func TestRunSubmitLoopRetriesUntilLanded(t *testing.T) {
-	landed := false
-	enters := 0
-	runSubmitLoop(context.Background(), submitLoop{
-		interval: time.Millisecond,
-		budget:   time.Second,
-		after:    func(time.Duration) <-chan time.Time { return immediate() },
-		landed:   func() bool { return landed },
-		enter: func() error {
-			enters++
-			if enters == 2 {
-				landed = true
-			}
-			return nil
-		},
-	})
-	if enters != 2 {
-		t.Fatalf("enters = %d, want 2", enters)
-	}
-}
-
-// If the prompt is already recorded, no Enter may be sent: a stray Enter would
-// submit whatever is in the composer next.
-func TestRunSubmitLoopNoEnterWhenAlreadyLanded(t *testing.T) {
-	enters := 0
-	runSubmitLoop(context.Background(), submitLoop{
-		interval: time.Millisecond,
-		budget:   time.Second,
-		after:    func(time.Duration) <-chan time.Time { return immediate() },
-		landed:   func() bool { return true },
-		enter:    func() error { enters++; return nil },
-	})
-	if enters != 0 {
-		t.Fatalf("enters = %d, want 0", enters)
-	}
-}
-
-func TestRunSubmitLoopStopsOnEnterError(t *testing.T) {
-	enters := 0
-	runSubmitLoop(context.Background(), submitLoop{
-		interval: time.Millisecond,
-		budget:   time.Second,
-		after:    func(time.Duration) <-chan time.Time { return immediate() },
-		landed:   func() bool { return false },
-		enter:    func() error { enters++; return context.Canceled },
-	})
-	if enters != 1 {
-		t.Fatalf("enters = %d, want 1", enters)
-	}
-}
-
-// The budget bounds a permanently stuck composer.
-func TestRunSubmitLoopRespectsBudget(t *testing.T) {
-	enters := 0
-	start := time.Now()
-	runSubmitLoop(context.Background(), submitLoop{
-		interval: time.Millisecond,
-		budget:   20 * time.Millisecond,
-		after:    func(time.Duration) <-chan time.Time { return afterMinute() },
-		landed:   func() bool { return false },
-		enter:    func() error { enters++; return nil },
-	})
-	if enters == 0 {
-		t.Fatal("never retried before the budget elapsed")
-	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Fatalf("budget did not bound the loop: %s", elapsed)
-	}
-}
-
 func TestTextOverlap(t *testing.T) {
 	if got := TextOverlap("hello world", "hello world"); got != 1 {
 		t.Fatalf("identical = %v", got)
@@ -271,21 +199,4 @@ func TestTextOverlap(t *testing.T) {
 	if got := TextOverlap("hello", "completely different"); got >= SubmitOverlapMin {
 		t.Fatalf("unrelated = %v", got)
 	}
-}
-
-// helpers ------------------------------------------------------------------
-
-// immediate yields a ready channel without sleeping, so the loop's interval
-// does not slow the test.
-func immediate() <-chan time.Time {
-	ch := make(chan time.Time, 1)
-	ch <- time.Now()
-	return ch
-}
-
-// afterMinute advances the clock by a minute per tick for budget tests.
-func afterMinute() <-chan time.Time {
-	ch := make(chan time.Time, 1)
-	ch <- time.Now().Add(time.Minute)
-	return ch
 }

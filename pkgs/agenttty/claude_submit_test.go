@@ -27,6 +27,8 @@ func TestShouldRetryClaudeSubmit(t *testing.T) {
 
 // Without a pinned session id there is no transcript to poll, so the retry must
 // be a no-op rather than spraying stray Enters.
-func TestRetryClaudeSubmitRemoteSkipsWithoutSessionID(t *testing.T) {
-	retryClaudeSubmitRemote(t.Context(), "127.0.0.1:1", "sess", "hello", "", "")
+func TestPrepareClaudeSubmitSkipsWithoutSessionID(t *testing.T) {
+	if got := PrepareClaudeSubmit("127.0.0.1:1", "sess", "hello", "", ""); got != nil {
+		t.Fatalf("without a pinned session, got %+v", got)
+	}
 }

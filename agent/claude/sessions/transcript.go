@@ -18,6 +18,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -129,13 +130,41 @@ type message struct {
 // prompt the user submitted, so including them would fabricate a "landed"
 // verdict for a message that never reached the composer.
 func UserPrompts(path string) ([]string, error) {
+	return UserPromptsAfter(path, 0)
+}
+
+// UserPromptsAfter reads only records starting at or after the byte offset.
+// An offset in the middle of a record skips the rest of that record.
+func UserPromptsAfter(path string, offset int64) ([]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
+	if offset > 0 {
+		if _, err := f.Seek(offset-1, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	reader := bufio.NewReader(f)
+	if offset > 0 {
+		prev, err := reader.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		if prev != '\n' {
+			for {
+				if _, err := reader.ReadSlice('\n'); err != bufio.ErrBufferFull {
+					if err != nil {
+						return nil, err
+					}
+					break
+				}
+			}
+		}
+	}
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 256*1024), maxLineBytes)
 	var out []string
 	for scanner.Scan() {

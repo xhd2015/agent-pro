@@ -60,10 +60,19 @@ func ensureQueueDir(home, runner string) error {
 }
 
 func acquireLock(home, runner, terminalSessionID string) (func(), error) {
+	return acquireQueueFileLock(home, runner, lockPath(home, runner, terminalSessionID))
+}
+
+// acquireDeliveryLock serializes terminal writes without preventing enqueue,
+// cancellation, or a waiter's shorter timeout while submit confirmation polls.
+func acquireDeliveryLock(home, runner, terminalSessionID string) (func(), error) {
+	return acquireQueueFileLock(home, runner, lockPath(home, runner, terminalSessionID)+".delivery")
+}
+
+func acquireQueueFileLock(home, runner, path string) (func(), error) {
 	if err := ensureQueueDir(home, runner); err != nil {
 		return nil, err
 	}
-	path := lockPath(home, runner, terminalSessionID)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0644)
 	if err != nil {
 		return nil, err

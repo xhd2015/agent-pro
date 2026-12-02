@@ -7,18 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 	"unicode/utf8"
 
+	"github.com/xhd2015/agent-pro/internal/submitconfirm"
 	"github.com/xhd2015/tty-watch/pkgs/ttywatch"
 )
 
 const (
-	// codexSubmitConfirmInterval is the pause before the first extra Enter and
-	// between later ones, so a slow rollout flush is not a second submit.
-	codexSubmitConfirmInterval = time.Second
-	// codexSubmitConfirmBudget caps how long a dropped Enter is retried.
-	codexSubmitConfirmBudget = 2 * time.Minute
 	// codexSubmitOverlapMin is the agreed "mostly the same" bar. Codex may
 	// store a slightly edited copy of the typed prompt.
 	codexSubmitOverlapMin = 0.80
@@ -50,9 +45,6 @@ type CodexSubmitConfirmOpts struct {
 // Until then it sends one bare Enter per interval. Call it in a goroutine.
 // NoSubmit callers must not start it.
 func StartCodexSubmitConfirm(ctx context.Context, opts CodexSubmitConfirmOpts) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	opts = opts.normalized()
 	if opts.Prompt == "" || strings.TrimSpace(opts.ListenAddr) == "" || strings.TrimSpace(opts.TerminalSessionID) == "" {
 		return
@@ -62,14 +54,11 @@ func StartCodexSubmitConfirm(ctx context.Context, opts CodexSubmitConfirmOpts) {
 	}
 	listenAddr := opts.ListenAddr
 	sessionID := opts.TerminalSessionID
-	runCodexSubmitConfirmLoop(ctx, codexSubmitLoop{
-		interval: codexSubmitConfirmInterval,
-		budget:   codexSubmitConfirmBudget,
-		after:    time.After,
-		landed: func() bool {
+	submitconfirm.Run(ctx, submitconfirm.Loop{
+		Landed: func() bool {
 			return codexPromptLanded(opts.CodexHome, opts.Workspace, opts.Prompt, opts.Baselines)
 		},
-		enter: func() error {
+		Enter: func() error {
 			return ttywatch.SendMessage(listenAddr, sessionID, "", true)
 		},
 	})
@@ -140,46 +129,6 @@ func (o CodexSubmitConfirmOpts) normalized() CodexSubmitConfirmOpts {
 		}
 	}
 	return o
-}
-
-type codexSubmitLoop struct {
-	interval time.Duration
-	budget   time.Duration
-	after    func(time.Duration) <-chan time.Time
-	landed   func() bool
-	enter    func() error
-}
-
-func runCodexSubmitConfirmLoop(ctx context.Context, loop codexSubmitLoop) {
-	if loop.interval <= 0 {
-		loop.interval = codexSubmitConfirmInterval
-	}
-	if loop.budget <= 0 {
-		loop.budget = codexSubmitConfirmBudget
-	}
-	if loop.after == nil {
-		loop.after = time.After
-	}
-	if loop.landed == nil || loop.enter == nil {
-		return
-	}
-	deadline := time.Now().Add(loop.budget)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-loop.after(loop.interval):
-		}
-		if loop.landed() {
-			return
-		}
-		if !time.Now().Before(deadline) {
-			return
-		}
-		if err := loop.enter(); err != nil {
-			return
-		}
-	}
 }
 
 func codexPromptLanded(codexHome, workspace, prompt string, baselines map[string]int64) bool {

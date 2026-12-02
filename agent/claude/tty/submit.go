@@ -2,10 +2,12 @@ package tty
 
 import (
 	"context"
+	"os"
 	"strings"
 	"time"
 
 	claudesessions "github.com/xhd2015/agent-pro/agent/claude/sessions"
+	"github.com/xhd2015/agent-pro/internal/submitconfirm"
 	"github.com/xhd2015/tty-watch/pkgs/ttywatch"
 )
 
@@ -17,9 +19,9 @@ import (
 const (
 	// SubmitConfirmInterval is the pause before the first extra Enter and
 	// between later ones.
-	SubmitConfirmInterval = time.Second
+	SubmitConfirmInterval = submitconfirm.Interval
 	// SubmitConfirmBudget caps how long a dropped Enter is retried.
-	SubmitConfirmBudget = 2 * time.Minute
+	SubmitConfirmBudget = submitconfirm.Budget
 	// SubmitOverlapMin is the agreed "mostly the same" bar. Claude Code stores
 	// the prompt verbatim today, but a slash-command or workspace wrapper can
 	// still decorate it, so the comparison stays tolerant.
@@ -39,6 +41,11 @@ type SubmitConfirmOpts struct {
 	// required: without it there is nothing to poll, so the check is skipped
 	// rather than guessing at the newest transcript.
 	SessionID string
+	// Baseline identifies the transcript suffix to check. Capture it before
+	// injecting so neither historical messages nor a fast flush are missed.
+	Baseline TranscriptBaseline
+	// Interval and Budget default to the shared retry policy.
+	Interval, Budget time.Duration
 	// Enter injects a bare Enter. nil uses ttywatch.SendMessage on the address
 	// above. Tests replace it.
 	Enter func() error
@@ -47,18 +54,40 @@ type SubmitConfirmOpts struct {
 // PromptLanded reports whether prompt already appears as a user record in the
 // session's transcript. A missing transcript is simply "not yet".
 func PromptLanded(configHome, sessionID, prompt string) bool {
+	return promptLanded(configHome, sessionID, prompt, TranscriptBaseline{})
+}
+
+// TranscriptBaseline is a pre-injection snapshot for one Claude conversation.
+type TranscriptBaseline struct {
+	path string
+	size int64
+}
+
+// CaptureTranscriptBaseline records the current end of this session's JSONL.
+func CaptureTranscriptBaseline(configHome, sessionID string) TranscriptBaseline {
+	if path, found := claudesessions.TranscriptPath(configHome, sessionID); found {
+		if info, err := os.Stat(path); err == nil {
+			return TranscriptBaseline{path: path, size: info.Size()}
+		}
+	}
+	return TranscriptBaseline{}
+}
+
+func promptLanded(configHome, sessionID, prompt string, baseline TranscriptBaseline) bool {
 	prompt = PreparedPrompt(prompt)
 	if prompt == "" {
 		return false
 	}
-	path, found := claudesessions.TranscriptPath(configHome, sessionID)
-	if !found {
-		return false
+	path := baseline.path
+	if path == "" {
+		var found bool
+		if path, found = claudesessions.TranscriptPath(configHome, sessionID); !found {
+			return false
+		}
 	}
-	prompts, err := claudesessions.UserPrompts(path)
+	prompts, _ := claudesessions.UserPromptsAfter(path, baseline.size)
 	// A partially written trailing line is not a failure: the records read so
 	// far are still valid evidence, and the next poll rereads the file.
-	_ = err
 	for _, have := range prompts {
 		if TextOverlap(prompt, have) >= SubmitOverlapMin {
 			return true
@@ -67,20 +96,21 @@ func PromptLanded(configHome, sessionID, prompt string) bool {
 	return false
 }
 
-// StartSubmitConfirm blocks until the prompt is recorded in the transcript, the
-// budget elapses, or ctx is done, sending one bare Enter per interval until
-// then. Call it in a goroutine.
+// Landed checks this attempt's transcript suffix, not older matching prompts.
+func (o SubmitConfirmOpts) Landed() bool {
+	return promptLanded(o.ConfigHome, o.SessionID, o.Prompt, o.Baseline)
+}
+
+// StartSubmitConfirm reports whether the prompt was recorded within the budget,
+// sending at most one bare Enter per interval until then.
 //
 // A NoSubmit caller must not start it: nothing was submitted, so there is
 // nothing to confirm.
-func StartSubmitConfirm(ctx context.Context, opts SubmitConfirmOpts) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func StartSubmitConfirm(ctx context.Context, opts SubmitConfirmOpts) bool {
 	opts.Prompt = PreparedPrompt(opts.Prompt)
 	if opts.Prompt == "" || strings.TrimSpace(opts.ListenAddr) == "" ||
 		strings.TrimSpace(opts.TerminalSessionID) == "" || strings.TrimSpace(opts.SessionID) == "" {
-		return
+		return false
 	}
 	enter := opts.Enter
 	if enter == nil {
@@ -88,59 +118,12 @@ func StartSubmitConfirm(ctx context.Context, opts SubmitConfirmOpts) {
 			return ttywatch.SendMessage(opts.ListenAddr, opts.TerminalSessionID, "", true)
 		}
 	}
-	runSubmitLoop(ctx, submitLoop{
-		interval: SubmitConfirmInterval,
-		budget:   SubmitConfirmBudget,
-		after:    time.After,
-		landed: func() bool {
-			return PromptLanded(opts.ConfigHome, opts.SessionID, opts.Prompt)
-		},
-		enter: enter,
+	return submitconfirm.Run(ctx, submitconfirm.Loop{
+		Interval: opts.Interval,
+		Budget:   opts.Budget,
+		Landed:   opts.Landed,
+		Enter:    enter,
 	})
-}
-
-// submitLoop is the injectable core, so tests drive it without a PTY.
-type submitLoop struct {
-	interval time.Duration
-	budget   time.Duration
-	after    func(time.Duration) <-chan time.Time
-	landed   func() bool
-	enter    func() error
-}
-
-// runSubmitLoop checks, then enters, in that order: a prompt that already
-// landed must not receive a stray Enter, because that would submit the next
-// (empty or half-typed) composer state.
-func runSubmitLoop(ctx context.Context, loop submitLoop) {
-	if loop.interval <= 0 {
-		loop.interval = SubmitConfirmInterval
-	}
-	if loop.budget <= 0 {
-		loop.budget = SubmitConfirmBudget
-	}
-	if loop.after == nil {
-		loop.after = time.After
-	}
-	if loop.landed == nil || loop.enter == nil {
-		return
-	}
-	deadline := time.Now().Add(loop.budget)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-loop.after(loop.interval):
-		}
-		if loop.landed() {
-			return
-		}
-		if !time.Now().Before(deadline) {
-			return
-		}
-		if err := loop.enter(); err != nil {
-			return
-		}
-	}
 }
 
 // TextOverlap is 1 for identical texts and 1-edits/max(len) otherwise. A saved

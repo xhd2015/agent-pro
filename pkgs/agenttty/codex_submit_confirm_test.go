@@ -1,13 +1,11 @@
 package agenttty
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestCodexSubmitOverlap(t *testing.T) {
@@ -115,52 +113,6 @@ func TestCodexPromptLanded_OtherCwdIgnored(t *testing.T) {
 	writeConfirmRollout(t, home, other, "rollout-other.jsonl", []string{"SeaTalk local-bot session open"})
 	if codexPromptLanded(home, ws, "SeaTalk local-bot session open", map[string]int64{}) {
 		t.Fatal("other cwd must not count")
-	}
-}
-
-func TestCodexSubmitConfirmLoop_OneEnterThenStop(t *testing.T) {
-	polls := 0
-	enters := 0
-	runCodexSubmitConfirmLoop(context.Background(), codexSubmitLoop{
-		interval: time.Millisecond,
-		budget:   time.Minute,
-		after: func(time.Duration) <-chan time.Time {
-			ch := make(chan time.Time, 1)
-			ch <- time.Now()
-			return ch
-		},
-		landed: func() bool {
-			polls++
-			return polls >= 2
-		},
-		enter: func() error {
-			enters++
-			return nil
-		},
-	})
-	if enters != 1 || polls != 2 {
-		t.Fatalf("enters=%d polls=%d, want 1 and 2", enters, polls)
-	}
-}
-
-func TestCodexSubmitConfirmLoop_AlreadyLandedNoEnter(t *testing.T) {
-	enters := 0
-	runCodexSubmitConfirmLoop(context.Background(), codexSubmitLoop{
-		interval: time.Millisecond,
-		budget:   time.Minute,
-		after: func(time.Duration) <-chan time.Time {
-			ch := make(chan time.Time, 1)
-			ch <- time.Now()
-			return ch
-		},
-		landed: func() bool { return true },
-		enter: func() error {
-			enters++
-			return nil
-		},
-	})
-	if enters != 0 {
-		t.Fatalf("enters=%d, want 0", enters)
 	}
 }
 

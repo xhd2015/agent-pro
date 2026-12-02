@@ -55,22 +55,28 @@ func WaitForDelivery(home string, sess Session, msgID string, opts WaitOptions) 
 	budget := timeout
 
 	for {
-		present, err := queueContains(home, sess.Runner, sess.TerminalSessionID, msgID)
+		release, err := acquireLock(home, sess.Runner, sess.TerminalSessionID)
 		if err != nil {
 			return err
 		}
+		present, err := queueContains(home, sess.Runner, sess.TerminalSessionID, msgID)
+		if err != nil {
+			release()
+			return err
+		}
 		if !present {
+			release()
 			return nil
 		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			release, err := acquireLock(home, sess.Runner, sess.TerminalSessionID)
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			_, err := removeEntryByID(queuePath(home, sess.Runner, sess.TerminalSessionID), msgID)
+			release()
 			if err != nil {
 				return err
 			}
-			_, _ = removeEntryByID(queuePath(home, sess.Runner, sess.TerminalSessionID), msgID)
-			release()
 			return fmt.Errorf("send: %s not delivered within %s", msgID, formatDuration(budget))
 		}
+		release()
 		time.Sleep(200 * time.Millisecond)
 	}
 }
