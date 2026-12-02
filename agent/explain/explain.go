@@ -367,7 +367,7 @@ func RunExplainWithRunner(rawArgs []string, runner Runner) error {
 	ctx := context.Background()
 
 	if model == "" {
-		_, preferredModel, listErr := models.ListFree()
+		_, preferredModel, listErr := models.ListFree("", "")
 		if listErr == nil && preferredModel != "" {
 			model = preferredModel
 		}

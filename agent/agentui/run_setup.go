@@ -56,7 +56,7 @@ func resolveRunSession(cfg Config, opts runOptions) (resolvedRunSession, error) 
 	}
 
 	if llmModel == "" {
-		_, preferred, err := models.ListFree()
+		_, preferred, err := models.ListFree("", "")
 		if err != nil {
 			return resolvedRunSession{}, fmt.Errorf("failed to list free models: %w", err)
 		}

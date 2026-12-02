@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/exec/tool_exec"
+	"github.com/xhd2015/agent-pro/agent/exec/tool_resolve"
 	"github.com/xhd2015/agent-pro/agent/git_runner"
 	"github.com/xhd2015/agent-pro/agent/opencode/models"
 	"github.com/xhd2015/agent-pro/agent/opencode/run"
@@ -279,22 +280,42 @@ Respond with ONLY a JSON object in this exact format (no other text):
 			return "", fmt.Errorf("failed to parse commit message from commandcode output")
 		}
 	case "opencode":
-		logger.Log("$ opencode models")
-		freeModels, preferredModel, err := models.ListFree()
-		if err != nil {
-			logger.Log(fmt.Sprintf("Warning: Could not get free models: %v", err))
+		// One resolution for both commands. Two OpenCode versions can coexist
+		// on one machine and they do not share a session store, so a probe that
+		// resolves "opencode" independently of the run can inspect one install
+		// and then execute another.
+		agentPath := options.AgentRunnerBinary
+		if agentPath != "" {
+			logger.Log("Agent: " + agentPath + " (explicit)")
+		} else if tool, resolveErr := tool_resolve.LookPathNewest("opencode"); resolveErr != nil {
+			logger.Log(fmt.Sprintf("Warning: could not pick an opencode install: %v", resolveErr))
 		} else {
-			logger.Log(fmt.Sprintf("Free models: %s", strings.Join(freeModels, ", ")))
-			if preferredModel != "" && optionModel == "" {
-				logger.Log(fmt.Sprintf("Free model suggestion: %s", preferredModel))
-			}
+			agentPath = tool.Path
+			logger.Log("Agent: " + tool_resolve.FormatNewest("opencode", tool))
 		}
 
-		actualModel := preferredModel
-		if optionModel != "" {
-			actualModel = optionModel
+		// An explicit model needs no suggestion, and the probe is the command
+		// most likely to fail on an install whose store it cannot read. Skipping
+		// it keeps that failure out of a run that would not have used its answer.
+		actualModel := optionModel
+		if actualModel == "" {
+			logger.Log("$ opencode models")
+			freeModels, preferredModel, listErr := models.ListFree(dir, agentPath)
+			if listErr != nil {
+				logger.Log(fmt.Sprintf("Warning: Could not get free models: %v", listErr))
+			} else {
+				logger.Log(fmt.Sprintf("Free models: %s", strings.Join(freeModels, ", ")))
+				if preferredModel != "" {
+					logger.Log(fmt.Sprintf("Free model suggestion: %s", preferredModel))
+				}
+				actualModel = preferredModel
+			}
 		}
-		logger.Log(fmt.Sprintf("Using model: %s", actualModel))
+		if actualModel == "" {
+			logger.Log("Using model: (runner default)")
+		} else {
+			logger.Log(fmt.Sprintf("Using model: %s", actualModel))
+		}
 
 		logger.Log(fmt.Sprintf("$ opencode run  [prompt: Generate brief git commit message for %d staged file(s), %d chars]", fileCount, len(stagedDiff)))
 		logger.Log("Running agent...")
@@ -305,7 +326,7 @@ Respond with ONLY a JSON object in this exact format (no other text):
 			Model:      actualModel,
 			PromptFile: promptPath,
 			Logger:     logger,
-			AgentPath:  options.AgentRunnerBinary,
+			AgentPath:  agentPath,
 			Env:        options.AgentEnv,
 		})
 		_ = sessionID
