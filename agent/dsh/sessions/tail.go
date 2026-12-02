@@ -145,7 +145,7 @@ func (t *Tail) advanceColdPlain(a artifact, size int64) error {
 		if window > size {
 			window = size
 		}
-		start, ok, err := suffixLineStart(a.path, size, window)
+		start, ok, err := lineDecoderFor(a).StartAtOrBefore(size, window)
 		if err != nil {
 			return err
 		}
@@ -176,13 +176,11 @@ func (t *Tail) advanceColdPlain(a artifact, size int64) error {
 				return nil
 			}
 		}
-		if window == size {
+		next, ok := widenWindow(window, coldTailMaxWindow, size)
+		if !ok {
 			break
 		}
-		if next := window * 2; next > coldTailMaxWindow && size > next {
-			break
-		}
-		window *= 2
+		window = next
 	}
 	// The cap was reached without a usable tail. Reading the whole log from here
 	// is exactly what the cap exists to avoid, so keep the widest suffix that
@@ -233,7 +231,7 @@ func (t *Tail) advanceColdZstd(a artifact, size int64) error {
 		if window > size {
 			window = size
 		}
-		start, ok, err := suffixFrameStart(a.path, size, window)
+		start, ok, err := lineDecoderFor(a).StartAtOrBefore(size, window)
 		if err != nil {
 			return err
 		}
@@ -260,13 +258,11 @@ func (t *Tail) advanceColdZstd(a artifact, size int64) error {
 				return nil
 			}
 		}
-		if window == size {
+		next, ok := widenWindow(window, coldTailMaxWindow, size)
+		if !ok {
 			break
 		}
-		if next := window * 2; next > coldTailMaxWindow && size > next {
-			break
-		}
-		window *= 2
+		window = next
 	}
 	TailFullFallbacks.Add(1)
 	t.Path = a.path

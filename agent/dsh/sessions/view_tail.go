@@ -231,7 +231,7 @@ func coldViewTail(a artifact, size int64, keep int, want func(*viewTailCursor) b
 	} else {
 		// Small zstd logs are decoded whole; the encoding still decides whether
 		// the bytes are framed or plain JSONL.
-		if err := cur.readRange(a, 0, size, a.encoding == "zstd"); err != nil {
+		if err := cur.readRange(a, 0, size); err != nil {
 			return nil, err
 		}
 		cur.truncated = false
@@ -268,7 +268,7 @@ func (c *viewTailCursor) coldZstd(a artifact, size int64, want func(*viewTailCur
 				resyncSeq: true,
 				truncated: true,
 			}
-			if err := probe.readRange(a, start, size, true); err != nil {
+			if err := probe.readRange(a, start, size); err != nil {
 				return err
 			}
 			// A suffix that decoded rows is a usable tail even when it does not
@@ -282,13 +282,11 @@ func (c *viewTailCursor) coldZstd(a artifact, size int64, want func(*viewTailCur
 				return nil
 			}
 		}
-		if window == size {
+		next, ok := widenWindow(window, coldTailMaxWindow, size)
+		if !ok {
 			break
 		}
-		if next := window * 2; next > coldTailMaxWindow && size > next {
-			break
-		}
-		window *= 2
+		window = next
 	}
 	ViewTailFullFallbacks.Add(1)
 	c.offset = 0
@@ -304,7 +302,7 @@ func (c *viewTailCursor) coldZstd(a artifact, size int64, want func(*viewTailCur
 	c.effort = ""
 	c.sawOutcome = false
 	c.nextSeq = 0
-	return c.readRange(a, 0, size, true)
+	return c.readRange(a, 0, size)
 }
 
 // growBackward widens the decoded suffix to an earlier frame boundary and
@@ -363,7 +361,7 @@ func (c *viewTailCursor) growBackward(a artifact, size int64, want func(*viewTai
 			probe.truncated = false
 		}
 		ViewTailReads.Add(1)
-		if err := probe.readRange(a, start, c.start, true); err != nil {
+		if err := probe.readRange(a, start, c.start); err != nil {
 			return false, err
 		}
 		c.prepend(probe)
@@ -452,7 +450,7 @@ func (c *viewTailCursor) appendTo(a artifact, size int64, keep int) error {
 		return nil
 	}
 	ViewTailReads.Add(1)
-	if err := c.readRange(a, c.offset, size, a.encoding == "zstd"); err != nil {
+	if err := c.readRange(a, c.offset, size); err != nil {
 		return err
 	}
 	c.size = size
@@ -561,7 +559,7 @@ func (c *viewTailCursor) olderRows(beforeSeq int64, eligible func(Message) bool)
 	return count
 }
 
-func (c *viewTailCursor) readRange(a artifact, from, size int64, zstdEnc bool) error {
+func (c *viewTailCursor) readRange(a artifact, from, size int64) error {
 	if size <= from {
 		c.offset = size
 		return nil
@@ -577,7 +575,9 @@ func (c *viewTailCursor) readRange(a artifact, from, size int64, zstdEnc bool) e
 		return err
 	}
 	buf = buf[:n]
-	if zstdEnc {
+	// The encoding is a property of the artifact, not of this call: passing it in
+	// let a caller disagree with the file it just opened.
+	if a.encoding == "zstd" {
 		return c.consumeZstd(buf)
 	}
 	consumed, err := c.consumeJSONL(buf, false)

@@ -12,8 +12,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/klauspost/compress/zstd"
 )
 
 const maxSafeInteger int64 = 9007199254740991
@@ -220,15 +218,11 @@ func artifactID(a artifact) (string, error) {
 	if !stat.Mode().IsRegular() {
 		return "", fmt.Errorf("selected artifact is not regular")
 	}
-	var input io.Reader = f
-	if a.encoding == "zstd" {
-		dec, err := zstdStream(f)
-		if err != nil {
-			return "", err
-		}
-		defer releaseZstdStream(dec)
-		input = dec
+	input, release, err := lineStream(a)
+	if err != nil {
+		return "", err
 	}
+	defer release()
 	line, err := bufio.NewReader(input).ReadBytes('\n')
 	if err != nil {
 		return "", err
@@ -261,21 +255,10 @@ func openArtifactReader(a artifact) (*bufio.Reader, int64, func(), error) {
 		f.Close()
 		return nil, 0, nil, fmt.Errorf("selected artifact is not a regular file")
 	}
-	var input io.Reader = f
-	var dec *zstd.Decoder
-	if a.encoding == "zstd" {
-		dec, err = zstdStream(f)
-		if err != nil {
-			f.Close()
-			return nil, 0, nil, err
-		}
-		input = dec
-	}
-	release := func() {
-		if dec != nil {
-			releaseZstdStream(dec)
-		}
+	input, release, err := lineStream(a)
+	if err != nil {
 		f.Close()
+		return nil, 0, nil, err
 	}
 	return bufio.NewReader(input), stat.Size(), release, nil
 }

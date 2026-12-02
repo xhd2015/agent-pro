@@ -146,10 +146,71 @@ func readLogWindow(f io.ReaderAt, a artifact, ref LogRef, opts ReadLogOptions, w
 			return batch, fmt.Errorf("session %s: event at byte %d exceeds the %d-byte read window",
 				a.path, from, maxWindow)
 		}
-		if next := window * 2; next > maxWindow {
-			window = maxWindow
-		} else {
-			window = next
+		next, ok := widenWindow(window, maxWindow, remaining)
+		if !ok {
+			return batch, fmt.Errorf("session %s: event at byte %d exceeds the %d-byte read window",
+				a.path, from, maxWindow)
 		}
+		if next > maxWindow {
+			next = maxWindow
+		}
+		window = next
 	}
+}
+
+// widenWindow returns the next window in a doubling suffix search, and whether one
+// is available.
+//
+// This predicate was copied into every cold read (a tail, a view cursor, a batch)
+// and is the piece that drifts: one copy of it asked for the compressed encoding
+// by name and the plain path lost the step entirely. One home, one rule: keep
+// doubling while the file is still larger than the next window, and stop once the
+// next window would pass the cap and the file would not fit anyway.
+func widenWindow(window, maxWindow, size int64) (int64, bool) {
+	if window >= size {
+		return 0, false
+	}
+	next := window * 2
+	if next > maxWindow && size > next {
+		return 0, false
+	}
+	return next, true
+}
+
+// lineStream opens one artifact as a stream of plain bytes: the file itself for
+// JSONL, a zstd decoder over the file for a compressed log. The caller reads lines
+// from the result and must call release when done.
+//
+// This is the third shape a reader needs (after "one window" and "one range"), and
+// it used to be hand-rolled at each call site with its own pool handling. Keeping
+// it here means a decorated reader -- a limit, a buffer -- wraps one thing, not one
+// per encoding.
+func lineStream(a artifact) (io.Reader, func(), error) {
+	f, err := openArtifact(a.path)
+	if err != nil {
+		return nil, nil, err
+	}
+	reader, releaseDecoder, err := streamReader(a, f)
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return reader, func() {
+		releaseDecoder()
+		f.Close()
+	}, nil
+}
+
+// streamReader decodes r according to the artifact's encoding, for a caller that
+// supplies its own reader -- a limited prefix, a buffered section -- instead of the
+// whole file. release returns the decoder to the pool and does not close r.
+func streamReader(a artifact, r io.Reader) (io.Reader, func(), error) {
+	if a.encoding != "zstd" {
+		return r, func() {}, nil
+	}
+	dec, err := zstdStream(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	return dec, func() { releaseZstdStream(dec) }, nil
 }
