@@ -60,6 +60,7 @@ func ResetInspectCache() {
 	resetArtifactIDs()
 	resetHeaderCache()
 	resetViewTails()
+	resetSummaryCursors()
 	inspectMemo.mu.Lock()
 	inspectMemo.index = nil
 	inspectMemo.mu.Unlock()

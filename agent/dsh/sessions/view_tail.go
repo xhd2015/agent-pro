@@ -9,10 +9,22 @@ import (
 	"sync/atomic"
 )
 
-// viewTailsMaxEntries bounds retained cursors. A cursor keeps the projected
-// rows of its suffix window, so this bounds the memory a burst of session
-// previews can pin (the map used to grow without limit).
-const viewTailsMaxEntries = 8
+// viewTailsMaxEntries bounds retained cursors, and viewTailsMaxBytes bounds what
+// they hold.
+//
+// A cursor keeps the projected rows of its suffix window, so entries alone do
+// not bound memory: measured over a real catalogue a cursor retains roughly 87KB
+// on average and 210KB at the top. Eight was reached by one open transcript, its
+// stream, a warm window and a verification page across a couple of threads, so
+// every further preview evicted one of them and paid a cold decode (measured
+// 20-60ms) to bring it back.
+//
+// Entries is how many previews a burst may pin; bytes is the memory they may
+// keep, so a few very large transcripts cannot spend the whole budget.
+const (
+	viewTailsMaxEntries = 64
+	viewTailsMaxBytes   = 32 << 20
+)
 
 // beforeSeqGrowSteps bounds how many window doublings one earlier-page request
 // may decode, so a click costs a bounded amount of work.
@@ -45,6 +57,10 @@ type viewTailCursor struct {
 	compact    *compactionFold
 	sawOutcome bool // this window holds a turn event, so its Outcome is final
 	pinned     bool // rows backing array is referenced by a published View
+	// retained is the payload this cursor keeps, in bytes. It is computed when
+	// the view is rebuilt and read by the cache's byte budget, so eviction does
+	// not have to walk every row on every insert.
+	retained int
 }
 
 type viewTailFlight struct {
@@ -199,22 +215,42 @@ func (s *Store) viewTail(id string, keep int, want func(*viewTailCursor) bool, w
 func storeViewTailLocked(key string, cur *viewTailCursor) {
 	cur.lastUsed = viewTailClock.Add(1)
 	viewTails.cache[key] = cur
-	for len(viewTails.cache) > viewTailsMaxEntries {
-		victim := ""
-		oldest := int64(0)
-		for other, cached := range viewTails.cache {
-			if other == key {
-				continue
-			}
-			if victim == "" || cached.lastUsed < oldest {
-				victim, oldest = other, cached.lastUsed
-			}
-		}
-		if victim == "" {
+	for len(viewTails.cache) > viewTailsMaxEntries || viewTailsBytesLocked() > viewTailsMaxBytes {
+		if !evictOldestViewTailLocked(key) {
 			return
 		}
-		delete(viewTails.cache, victim)
 	}
+}
+
+// evictOldestViewTailLocked drops the least recently used cursor, keeping key.
+// It reports whether anything was dropped.
+func evictOldestViewTailLocked(keep string) bool {
+	victim := ""
+	oldest := int64(0)
+	for other, cached := range viewTails.cache {
+		if other == keep {
+			continue
+		}
+		if victim == "" || cached.lastUsed < oldest {
+			victim, oldest = other, cached.lastUsed
+		}
+	}
+	if victim == "" {
+		return false
+	}
+	delete(viewTails.cache, victim)
+	return true
+}
+
+// viewTailsBytesLocked answers the payload the cache retains. It sums the
+// cursors' own accounting rather than their rows: the value is maintained when a
+// view is rebuilt, and a cache insert happens far more often than a rebuild.
+func viewTailsBytesLocked() int {
+	total := 0
+	for _, cached := range viewTails.cache {
+		total += cached.retained
+	}
+	return total
 }
 
 func coldViewTail(a artifact, size int64, keep int, want func(*viewTailCursor) bool) (*viewTailCursor, error) {
@@ -470,7 +506,24 @@ func (c *viewTailCursor) rebuild(keep int) {
 		Rows:            c.rows,
 		Truncated:       c.truncated,
 	}
+	c.retained = c.retainedBytes()
 	_ = keep
+}
+
+// retainedBytes is what this cursor keeps alive: the projected row text, which
+// is the only part that grows with the conversation. The fixed overhead per row
+// is a rough struct-and-slice cost, enough to keep the cache's budget honest
+// without importing an unsafe size calculation.
+func (c *viewTailCursor) retainedBytes() int {
+	total := 0
+	for i := range c.rows {
+		row := &c.rows[i]
+		total += len(row.Text) + len(row.Sum) + len(row.Tool) + len(row.Kind) + 120
+	}
+	for _, todo := range c.todos {
+		total += len(todo.Content) + len(todo.Status) + 40
+	}
+	return total
 }
 
 // applyEvent folds one decoded event into the cursor's display state.

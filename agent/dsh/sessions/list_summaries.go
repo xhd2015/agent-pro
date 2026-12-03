@@ -5,13 +5,23 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-// summaryCursorsMax bounds the cursors ListSummaries retains. A larger
-// $DSH_HOME drops the oldest state and re-reads those logs from their tail
-// window, so the process never grows with the number of sessions.
-const summaryCursorsMax = 1024
+// summaryCursorsMax bounds the cursors ListSummaries retains.
+//
+// It is a budget, not a switch: a catalogue larger than this keeps the cursors
+// it touched most recently and re-reads the rest from their tail window, so the
+// process never grows with the number of sessions. It has to exceed a realistic
+// catalogue, though, or the cache never holds a whole pass: the previous code
+// emptied the WHOLE map on reaching the cap, so a listing over 1894 logs (>1024)
+// discarded every cursor each round and re-decoded all of them -- 5.5x the
+// per-session cost of a catalogue that fits, on every single call.
+//
+// A summaryOnly cursor retains no transcript rows (only the folded Summary), so
+// the memory this bounds is roughly a kilobyte per session.
+const summaryCursorsMax = 4096
 
 // summaryCursor is one log's incremental read state. The lock is per path, so
 // concurrent listings decode different logs in parallel and never advance the
@@ -19,6 +29,9 @@ const summaryCursorsMax = 1024
 type summaryCursor struct {
 	mu   sync.Mutex
 	tail *Tail
+	// lastUsed orders eviction. It is a logical clock rather than a timestamp:
+	// two cursors touched in the same millisecond still order deterministically.
+	lastUsed int64
 }
 
 var summaryCursors = struct {
@@ -26,18 +39,65 @@ var summaryCursors = struct {
 	byPath map[string]*summaryCursor
 }{byPath: map[string]*summaryCursor{}}
 
+// summaryCursorClock orders cursor use for the cache's least-recently-used
+// eviction.
+var summaryCursorClock atomic.Int64
+
+// SummaryCursorBuilds counts cursors that had to be created from a log's
+// origin. A second listing over an unchanged catalogue builds none; tests use it
+// to prove a listing is incremental instead of inferring it from elapsed time.
+var SummaryCursorBuilds atomic.Int64
+
+func resetSummaryCursors() {
+	summaryCursors.Lock()
+	summaryCursors.byPath = map[string]*summaryCursor{}
+	summaryCursors.Unlock()
+	SummaryCursorBuilds.Store(0)
+}
+
 func summaryCursorFor(path string) *summaryCursor {
 	summaryCursors.Lock()
 	defer summaryCursors.Unlock()
 	if cursor, ok := summaryCursors.byPath[path]; ok {
+		cursor.lastUsed = summaryCursorClock.Add(1)
 		return cursor
 	}
-	if len(summaryCursors.byPath) >= summaryCursorsMax {
-		summaryCursors.byPath = map[string]*summaryCursor{}
-	}
-	cursor := &summaryCursor{}
+	cursor := &summaryCursor{lastUsed: summaryCursorClock.Add(1)}
 	summaryCursors.byPath[path] = cursor
+	evictSummaryCursorsLocked(path)
+	SummaryCursorBuilds.Add(1)
 	return cursor
+}
+
+// storeSummaryCursorLocked re-publishes a cursor after a decode, so a cursor
+// evicted while it was reading comes back rather than being decoded twice by the
+// next listing.
+func storeSummaryCursorLocked(path string, cursor *summaryCursor) {
+	cursor.lastUsed = summaryCursorClock.Add(1)
+	summaryCursors.byPath[path] = cursor
+	evictSummaryCursorsLocked(path)
+}
+
+// evictSummaryCursorsLocked drops least-recently-used cursors until the budget is
+// met. The caller holds the lock and passes the key it just stored, which is
+// never the victim.
+func evictSummaryCursorsLocked(keep string) {
+	for len(summaryCursors.byPath) > summaryCursorsMax {
+		victim := ""
+		oldest := int64(0)
+		for other, cached := range summaryCursors.byPath {
+			if other == keep {
+				continue
+			}
+			if victim == "" || cached.lastUsed < oldest {
+				victim, oldest = other, cached.lastUsed
+			}
+		}
+		if victim == "" {
+			return
+		}
+		delete(summaryCursors.byPath, victim)
+	}
 }
 
 // summary folds the log's header and tail window, reusing what an earlier call
@@ -66,6 +126,14 @@ func (c *summaryCursor) summary(a artifact, size int64, mod time.Time) (Summary,
 	}
 	c.tail = tail
 	return sum, nil
+}
+
+// SummaryCursorCount is how many cursors the summary cache holds. Tests use it
+// against summaryCursorsMax; production code has no reason to ask.
+func SummaryCursorCount() int {
+	summaryCursors.Lock()
+	defer summaryCursors.Unlock()
+	return len(summaryCursors.byPath)
 }
 
 // ListSummaries returns the newest-first summaries List returns, but it reads
