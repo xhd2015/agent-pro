@@ -541,6 +541,15 @@ func (c *viewTailCursor) applyEvent(event Event) {
 	if callID, answers := askResult(event); callID != "" && len(answers) > 0 {
 		c.applyAnswer(callID, answers)
 	}
+	// A withdrawal marks rows this cursor already folded: the edit event is the
+	// only carrier, and the named rows are re-read only for a cold window. The
+	// published View shares the row array, so the write happens on a copy.
+	if event.Type == "message/edit" {
+		if seqs := messageEditSeqs(event); len(seqs) > 0 {
+			c.copyRowsBeforeWrite()
+			applyWithdrawalTo(c.rows, seqs)
+		}
+	}
 	if c.compact == nil {
 		c.compact = &compactionFold{}
 	}

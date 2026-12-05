@@ -316,13 +316,25 @@ type EditResult struct {
 	Started bool
 }
 
+// EditOptions adjusts how an edit batch reaches an idle session.
+//
+// The zero value keeps the default: an edit is normally followed by the model
+// reading the corrected history, so an idle session is woken.
+type EditOptions struct {
+	// NoWake leaves an idle session untouched. Withdrawal is the reason: removing
+	// a message must not open a turn on what is left. A running session still
+	// reads the edit at its next step either way.
+	NoWake bool
+}
+
 // EditMessages rewrites or removes messages the session already produced.
 //
 // Unlike injection this targets existing history, so every change must name a
 // current message; the batch is one DSH transaction and an invalid change
 // rejects the whole batch. A running agent picks the change up at its next step
-// rather than mid-step, and an idle one is woken.
-func (c Client) EditMessages(ctx context.Context, sessionID, requestID string, changes []EditedMessageChange) (EditResult, error) {
+// rather than mid-step, and an idle one is woken unless the caller asks
+// otherwise through options.
+func (c Client) EditMessages(ctx context.Context, sessionID, requestID string, changes []EditedMessageChange, options ...EditOptions) (EditResult, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return EditResult{}, fmt.Errorf("DSH session is required")
 	}
@@ -347,6 +359,13 @@ func (c Client) EditMessages(ctx context.Context, sessionID, requestID string, c
 		wire = append(wire, map[string]any{"seq": change.Seq, "text": change.Text})
 	}
 	request := map[string]any{"sessionId": sessionID, "requestId": requestID, "edits": wire}
+	var opts EditOptions
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	if opts.NoWake {
+		request["wake"] = false
+	}
 	var value struct {
 		Seq     int64 `json:"seq"`
 		Started bool  `json:"started"`

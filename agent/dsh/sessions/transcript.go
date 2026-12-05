@@ -9,6 +9,10 @@ const (
 	TranscriptUser      = "user"
 	TranscriptAssistant = "assistant"
 	TranscriptTool      = "tool"
+	// TranscriptWithdrawn is the marker row one withdrawal leaves behind. It is
+	// not a message: its seq is the committed `message/edit` event's, and
+	// WithdrawnSeqs names the rows that left the model-visible history.
+	TranscriptWithdrawn = "withdrawn"
 )
 
 // TranscriptRow is one display line of a live session log.
@@ -18,9 +22,12 @@ type TranscriptRow struct {
 	Kind string `json:"kind"`
 	Text string `json:"text,omitempty"`
 	Tool string `json:"tool,omitempty"`
-	// Deleted marks a row an edit removed while folding. It never reaches a
-	// reader: the fold drops these before returning.
-	Deleted bool `json:"-"`
+	// Withdrawn marks a row a committed edit removed from the model-visible
+	// history. The row keeps its text because the log does: the reader draws it
+	// as a tombstone instead of pretending the message never existed.
+	Withdrawn bool `json:"withdrawn,omitempty"`
+	// WithdrawnSeqs is set on the marker row only: the seqs one edit removed.
+	WithdrawnSeqs []int64 `json:"withdrawnSeqs,omitempty"`
 }
 
 // Transcript projects committed user, assistant, and tool/call events.
@@ -61,6 +68,12 @@ func HasEdit(events []Event) bool {
 func TranscriptRows(events []Event) []TranscriptRow {
 	out := make([]TranscriptRow, 0, len(events))
 	for _, event := range events {
+		if event.Type == "message/edit" {
+			if marker, ok := withdrawnMarker(event); ok {
+				out = append(out, marker)
+			}
+			continue
+		}
 		row, ok := transcriptRow(event)
 		if !ok {
 			continue
@@ -76,9 +89,11 @@ func TranscriptRows(events []Event) []TranscriptRow {
 	return out
 }
 
-// applyMessageEdits rewrites or drops the rows one message/edit names.
+// applyMessageEdits rewrites or marks the rows one message/edit names.
 //
-// A target that is not in the current rows is skipped rather than reported: a
+// A removal is a withdrawal, not an erasure: the row stays at its seq with
+// Withdrawn set, so the transcript can show what left the model's context. A
+// target that is not in the current rows is skipped rather than reported: a
 // later compaction can shadow the node an older edit names, and refusing would
 // turn a committed log into an unreadable one.
 func applyMessageEdits(rows []TranscriptRow, event Event) []TranscriptRow {
@@ -102,19 +117,46 @@ func applyMessageEdits(rows []TranscriptRow, event Event) []TranscriptRow {
 			continue
 		}
 		if edit.Deleted {
-			// Mark for removal; the caller compacts below so indexes stay valid.
-			rows[index].Deleted = true
+			rows[index].Withdrawn = true
 			continue
 		}
 		rows[index].Text = edit.Text
 	}
-	kept := rows[:0]
-	for _, row := range rows {
-		if !row.Deleted {
-			kept = append(kept, row)
+	return rows
+}
+
+// withdrawnMarker reads one edit event as the row that records it.
+//
+// Only a removal leaves a marker: a rewrite changes a row that is still in the
+// context, so there is nothing to announce. The marker carries the removed seqs
+// so a client already holding the rows can mark them without re-reading the log.
+func withdrawnMarker(event Event) (TranscriptRow, bool) {
+	seqs := messageEditSeqs(event)
+	if len(seqs) == 0 {
+		return TranscriptRow{}, false
+	}
+	return TranscriptRow{Seq: event.Seq, Time: event.Time, Kind: TranscriptWithdrawn, WithdrawnSeqs: seqs}, true
+}
+
+// messageEditSeqs returns the seqs one edit event removed from model history.
+// Rewrites are not listed: only a removal leaves a marker row.
+func messageEditSeqs(event Event) []int64 {
+	var data struct {
+		Edits []struct {
+			Seq     int64 `json:"seq"`
+			Deleted bool  `json:"deleted"`
+		} `json:"edits"`
+	}
+	if json.Unmarshal(event.Data, &data) != nil || len(data.Edits) == 0 {
+		return nil
+	}
+	seqs := make([]int64, 0, len(data.Edits))
+	for _, edit := range data.Edits {
+		if edit.Deleted {
+			seqs = append(seqs, edit.Seq)
 		}
 	}
-	return kept
+	return seqs
 }
 
 // TranscriptFilter applies afterSeq (exclusive) and tail. afterSeq > 0

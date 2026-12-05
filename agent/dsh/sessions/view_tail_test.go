@@ -361,3 +361,108 @@ func TestViewTailSmallZstdLogIsDecodedWhole(t *testing.T) {
 		t.Fatalf("view=%+v", view)
 	}
 }
+
+// Withdrawal is applied to the rows a cursor already folded.
+//
+// The Messages pane reads ViewTail, not Project: the edit event arrives after
+// the turn it removes, so the live tail must retire the rows it already holds
+// and carry the removed seqs on the marker. A projection that only marks rows
+// while building a fresh window leaves a running pane painting "0 messages".
+func TestViewTailAppliesWithdrawalToFoldedRows(t *testing.T) {
+	ResetInspectCache()
+	root := t.TempDir()
+	id := "s-tail-withdraw"
+	path := put(t, root, id, "session.v3.jsonl", header(id)+
+		row("user/message", 0, `{"source":{"kind":"user"},"content":[{"type":"text","text":"withdraw me"}]}`)+
+		row("assistant/message", 1, `{"message":{"content":[{"type":"text","text":"answer"}]}}`)+
+		row("tool/call", 2, `{"name":"read","arguments":"{}"}`)+
+		row("tool/result", 3, `{"message":{"content":[{"type":"text","text":"output"}]}}`))
+	store := Store{Root: root}
+	first, err := store.ViewTail(id, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A tool result is not a row of its own; the card is the call.
+	if len(first.Rows) != 3 {
+		t.Fatalf("rows = %+v", first.Rows)
+	}
+
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(row("message/edit", 4, `{"edits":[{"seq":0,"deleted":true},{"seq":1,"deleted":true},{"seq":3,"deleted":true}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := store.ViewTail(id, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Rows) != 4 {
+		t.Fatalf("rows = %d, want the turn plus its marker: %+v", len(second.Rows), second.Rows)
+	}
+	bySeq := map[int64]Message{}
+	for _, row := range second.Rows {
+		bySeq[row.Seq] = row
+	}
+	for _, seq := range []int64{0, 1} {
+		if !bySeq[seq].Withdrawn {
+			t.Fatalf("seq %d not marked withdrawn: %+v", seq, bySeq[seq])
+		}
+	}
+	// The tool card is the call (seq 2), which no edit can name; the span retires it.
+	if !bySeq[2].Withdrawn {
+		t.Fatalf("tool card not retired: %+v", bySeq[2])
+	}
+	// The marker carries the removed seqs: without them a client cannot retire
+	// rows it was already holding.
+	marker := bySeq[4]
+	if marker.Kind != TranscriptWithdrawn || len(marker.WithdrawnSeqs) != 3 {
+		t.Fatalf("marker = %+v", marker)
+	}
+	for i, seq := range []int64{0, 1, 3} {
+		if marker.WithdrawnSeqs[i] != seq {
+			t.Fatalf("marker seqs = %v", marker.WithdrawnSeqs)
+		}
+	}
+	// A View already handed to a reader is not rewritten under it.
+	if first.Rows[0].Withdrawn || first.Rows[2].Withdrawn {
+		t.Fatalf("the published window was mutated in place: %+v", first.Rows)
+	}
+}
+
+// The cold path folds the same events in order, so a window that first loads
+// with the edit already in it paints the same retirement.
+func TestViewTailColdWindowAppliesWithdrawal(t *testing.T) {
+	ResetInspectCache()
+	root := t.TempDir()
+	id := "s-tail-withdraw-cold"
+	put(t, root, id, "session.v3.jsonl", header(id)+
+		row("user/message", 0, `{"source":{"kind":"user"},"content":[{"type":"text","text":"withdraw me"}]}`)+
+		row("user/message", 1, `{"source":{"kind":"runtime-context"},"content":[{"type":"text","text":"time"}]}`)+
+		row("assistant/message", 2, `{"message":{"content":[{"type":"text","text":"answer"}]}}`)+
+		row("message/edit", 3, `{"edits":[{"seq":0,"deleted":true},{"seq":2,"deleted":true}]}`))
+	store := Store{Root: root}
+	view, err := store.ViewTail(id, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bySeq := map[int64]Message{}
+	for _, row := range view.Rows {
+		bySeq[row.Seq] = row
+	}
+	if !bySeq[0].Withdrawn || !bySeq[2].Withdrawn {
+		t.Fatalf("rows = %+v", view.Rows)
+	}
+	// The injection was not in the batch and must stay live.
+	if bySeq[1].Withdrawn {
+		t.Fatalf("an injection was retired: %+v", bySeq[1])
+	}
+	if len(bySeq[3].WithdrawnSeqs) != 2 {
+		t.Fatalf("marker = %+v", bySeq[3])
+	}
+}

@@ -326,3 +326,75 @@ func TestProjectCompactionPruneIsInvisible(t *testing.T) {
 		t.Fatalf("rows=%+v", got)
 	}
 }
+
+// A withdrawal marks the rows it removed and adds the marker that records it.
+// The rows stay: the log keeps the text, and a reader must be able to see what
+// left the model's context rather than a gap.
+func TestProjectWithdrawalMarksRowsAndAddsMarker(t *testing.T) {
+	got := Project([]Event{
+		{Type: "user/message", Seq: 1, Time: 1, Data: json.RawMessage(`{"source":{"kind":"user"},"content":[{"type":"text","text":"withdraw me"}]}`)},
+		{Type: "assistant/message", Seq: 2, Time: 2, Data: json.RawMessage(`{"message":{"content":[{"type":"reasoning","text":"thinking"},{"type":"text","text":"answer"}]}}`)},
+		{Type: "message/edit", Seq: 3, Time: 3, Data: json.RawMessage(`{"edits":[{"seq":1,"deleted":true},{"seq":2,"deleted":true}]}`)},
+	})
+	want := []string{"user", "thinking", "assistant", "withdrawn"}
+	if len(got) != len(want) {
+		t.Fatalf("rows=%d kinds=%v want %v", len(got), kindsOf(got), want)
+	}
+	for _, row := range got[:3] {
+		if !row.Withdrawn {
+			t.Fatalf("row %d not marked withdrawn: %+v", row.Seq, row)
+		}
+	}
+	marker := got[len(got)-1]
+	if marker.Seq != 3 || marker.Kind != TranscriptWithdrawn || len(marker.WithdrawnSeqs) != 2 {
+		t.Fatalf("marker=%+v", marker)
+	}
+	if marker.WithdrawnSeqs[0] != 1 || marker.WithdrawnSeqs[1] != 2 {
+		t.Fatalf("marker seqs=%v", marker.WithdrawnSeqs)
+	}
+}
+
+// A rewrite is not a withdrawal: no marker row appears, and the row keeps its
+// place.
+func TestProjectRewriteAddsNoMarker(t *testing.T) {
+	got := Project([]Event{
+		{Type: "user/message", Seq: 1, Time: 1, Data: json.RawMessage(`{"source":{"kind":"user"},"content":[{"type":"text","text":"original"}]}`)},
+		{Type: "message/edit", Seq: 2, Time: 2, Data: json.RawMessage(`{"edits":[{"seq":1,"text":"corrected"}]}`)},
+	})
+	if len(got) != 1 || got[0].Kind != "user" || got[0].Withdrawn {
+		t.Fatalf("rows=%+v", got)
+	}
+}
+
+// A tool card is the call, and the call is not a surface node: the edit names
+// the result instead. The card is retired by the span its turn occupies, and a
+// later turn's card is not.
+func TestProjectWithdrawalRetiresTheTurnsToolCall(t *testing.T) {
+	got := Project([]Event{
+		{Type: "user/message", Seq: 1, Time: 1, Data: json.RawMessage(`{"source":{"kind":"user"},"content":[{"type":"text","text":"withdraw me"}]}`)},
+		{Type: "assistant/message", Seq: 2, Time: 2, Data: json.RawMessage(`{"message":{"content":[{"type":"text","text":"calling"}]}}`)},
+		{Type: "tool/call", Seq: 3, Time: 3, Data: json.RawMessage(`{"name":"read","arguments":"{}"}`)},
+		{Type: "tool/result", Seq: 4, Time: 4, Data: json.RawMessage(`{"message":{"content":[{"type":"text","text":"output"}]}}`)},
+		{Type: "user/message", Seq: 5, Time: 5, Data: json.RawMessage(`{"source":{"kind":"user"},"content":[{"type":"text","text":"keep me"}]}`)},
+		{Type: "tool/call", Seq: 6, Time: 6, Data: json.RawMessage(`{"name":"read","arguments":"{}"}`)},
+		{Type: "message/edit", Seq: 7, Time: 7, Data: json.RawMessage(`{"edits":[{"seq":1,"deleted":true},{"seq":2,"deleted":true},{"seq":4,"deleted":true}]}`)},
+	})
+	var tool1, tool2 *Message
+	for i := range got {
+		switch got[i].Seq {
+		case 3:
+			tool1 = &got[i]
+		case 6:
+			tool2 = &got[i]
+		}
+	}
+	if tool1 == nil || tool2 == nil {
+		t.Fatalf("tool cards missing: %+v", got)
+	}
+	if !tool1.Withdrawn {
+		t.Fatalf("the withdrawn turn's tool card was not retired: %+v", *tool1)
+	}
+	if tool2.Withdrawn {
+		t.Fatalf("a later turn's tool card was retired: %+v", *tool2)
+	}
+}

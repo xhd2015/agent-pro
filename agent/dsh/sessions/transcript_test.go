@@ -80,8 +80,8 @@ func TestTranscriptAppliesMessageEdits(t *testing.T) {
 	}
 }
 
-// A removal drops the row from the model-visible transcript but the fold must not
-// renumber anything: every other seq is what it was.
+// A removal marks the row withdrawn and leaves the marker that records it. The
+// fold must not renumber anything: every seq is what it was.
 func TestTranscriptAppliesMessageRemoval(t *testing.T) {
 	events := []Event{
 		ev("user/message", `{"content":[{"type":"text","text":"q"}],"source":{"kind":"user"}}`),
@@ -95,14 +95,20 @@ func TestTranscriptAppliesMessageRemoval(t *testing.T) {
 	events[3].Seq = 3
 
 	got := Transcript(events, 0, 24)
-	if len(got) != 2 {
-		t.Fatalf("rows = %d, want the middle one removed: %+v", len(got), got)
+	if len(got) != 4 {
+		t.Fatalf("rows = %d, want three messages plus the marker: %+v", len(got), got)
 	}
-	if got[0].Seq != 0 || got[1].Seq != 2 {
-		t.Fatalf("seqs = %d,%d; want 0 and 2 untouched", got[0].Seq, got[1].Seq)
+	// The withdrawn row keeps its seq and its text: the log still holds it, so a
+	// reader can show what left the context instead of a hole.
+	if got[1].Seq != 1 || !got[1].Withdrawn || got[1].Text != "a" {
+		t.Fatalf("withdrawn row = %+v, want seq 1 kept and marked", got[1])
 	}
-	if got[1].Text != "b" {
-		t.Fatalf("kept the wrong row: %+v", got[1])
+	if got[2].Seq != 2 || got[2].Withdrawn {
+		t.Fatalf("unrelated row changed: %+v", got[2])
+	}
+	// The marker is its own row, at the committed edit's seq.
+	if got[3].Seq != 3 || got[3].Kind != TranscriptWithdrawn || len(got[3].WithdrawnSeqs) != 1 || got[3].WithdrawnSeqs[0] != 1 {
+		t.Fatalf("marker = %+v, want the edit's seq and the removed seq", got[3])
 	}
 }
 

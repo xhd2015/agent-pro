@@ -51,6 +51,15 @@ func Project(events []Event) []Message {
 			} else {
 				out = append(out, commandDoneMessage(event))
 			}
+		case "message/edit":
+			// A withdrawal is a row of its own, at the edit event's seq, and it
+			// marks the rows it removed instead of deleting them: the log keeps
+			// every message, so the transcript can show what left the context.
+			seqs := messageEditSeqs(event)
+			if len(seqs) > 0 {
+				applyWithdrawalTo(out, seqs)
+				out = append(out, Message{Seq: event.Seq, Time: event.Time, Kind: TranscriptWithdrawn, WithdrawnSeqs: seqs})
+			}
 		default:
 			out = append(out, projectEvent(event)...)
 		}
@@ -71,6 +80,64 @@ func Project(events []Event) []Message {
 		}
 	}
 	return out
+}
+
+// applyWithdrawalTo marks the rows one withdrawal removed and reports whether
+// any row changed.
+//
+// A tool card names the call, not the result the edit removed, so the span
+// between the first and last removed message retires the card with its turn.
+// Every reader of a projection -- the full-log fold and the incremental tail
+// cursor alike -- goes through this, so the two cannot disagree about what a
+// withdrawal painted.
+func applyWithdrawalTo(rows []Message, seqs []int64) bool {
+	if len(seqs) == 0 {
+		return false
+	}
+	named := make(map[int64]bool, len(seqs))
+	for _, seq := range seqs {
+		named[seq] = true
+	}
+	span := withdrawnSpanOf(seqs)
+	changed := false
+	for i := range rows {
+		if rows[i].Withdrawn {
+			continue
+		}
+		if named[rows[i].Seq] || (rows[i].Kind == TranscriptTool && span.contains(rows[i].Seq)) {
+			rows[i].Withdrawn = true
+			changed = true
+		}
+	}
+	return changed
+}
+
+// withdrawnSpan is the seq range one edit removed.
+type withdrawnSpan struct {
+	from int64
+	to   int64
+}
+
+// withdrawnSpanOf bounds the messages one edit removed by their first and last
+// seq, so a row that sits between them but was never nameable (a tool call) can
+// be retired with its turn.
+func withdrawnSpanOf(seqs []int64) withdrawnSpan {
+	span := withdrawnSpan{from: seqs[0], to: seqs[0]}
+	for _, seq := range seqs[1:] {
+		if seq < span.from {
+			span.from = seq
+		}
+		if seq > span.to {
+			span.to = seq
+		}
+	}
+	return span
+}
+
+// contains reports whether seq falls strictly inside the removed turn; the
+// bound seqs are removed by name, not by span.
+func (s withdrawnSpan) contains(seq int64) bool {
+	return seq > s.from && seq < s.to
 }
 
 func projectEvent(event Event) []Message {
@@ -107,7 +174,10 @@ func projectEvent(event Event) []Message {
 		if event.Type == "tool/result" && row.Tool == "ask_user_question" {
 			continue
 		}
-		message := Message{Seq: row.Seq, Time: row.Time, Kind: row.Kind, Text: row.Text, Tool: row.Tool}
+		message := Message{
+			Seq: row.Seq, Time: row.Time, Kind: row.Kind, Text: row.Text, Tool: row.Tool,
+			Withdrawn: row.Withdrawn, WithdrawnSeqs: row.WithdrawnSeqs,
+		}
 		message.Present = messagePresent(event, row)
 		message.Ask = messageAsk(event, row)
 		message.Sum = toolSummary(event, row)

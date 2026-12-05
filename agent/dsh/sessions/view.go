@@ -15,7 +15,7 @@ type View struct {
 type Message struct {
 	Seq  int64  `json:"seq"`
 	Time int64  `json:"time"`
-	Kind string `json:"kind"` // user | assistant | tool | thinking | error | aborted | command | context
+	Kind string `json:"kind"` // user | assistant | tool | thinking | error | aborted | command | context | withdrawn
 	Text string `json:"text,omitempty"`
 	Sum  string `json:"sum,omitempty"`
 	Tool string `json:"tool,omitempty"`
@@ -34,6 +34,13 @@ type Message struct {
 	// ResumedAt is when a paused row was continued. Zero means the row is still
 	// the open pause; a later turn/start stamps it.
 	ResumedAt int64 `json:"resumedAt,omitempty"`
+	// Withdrawn marks a row an edit removed from the model-visible history. The
+	// text stays: the log keeps it, so the reader draws a tombstone rather than
+	// reporting the message as never sent.
+	Withdrawn bool `json:"withdrawn,omitempty"`
+	// WithdrawnSeqs is set on the marker row a withdrawal leaves behind: its seq
+	// is the committed edit event's, and these are the rows it removed.
+	WithdrawnSeqs []int64 `json:"withdrawnSeqs,omitempty"`
 }
 
 // Injection names the context a user-role request carried besides the human
