@@ -216,7 +216,7 @@ func TestRefreshModelCatalogRPC(t *testing.T) {
 		"groups":   []any{map[string]any{"id": "gw", "name": "gw", "models": []any{map[string]any{"id": "m", "name": "M"}}}},
 		"failures": []any{},
 	}
-	client := catalogClientFor(t, "session/refreshModelCatalog", value)
+	client := catalogClientFor(t, "models/refreshModelCatalog", value)
 	got, err := client.RefreshModelCatalog(context.Background())
 	if err != nil || got.Default.Model != "m" || len(got.Groups) != 1 {
 		t.Fatalf("%+v %v", got, err)
@@ -224,7 +224,51 @@ func TestRefreshModelCatalogRPC(t *testing.T) {
 }
 
 func catalogClient(t *testing.T, value any) Client {
-	return catalogClientFor(t, "session/modelCatalog", value)
+	return catalogClientFor(t, "models/catalog", value)
+}
+
+// TestModelCatalogFallsBackToTheSessionNamespace covers a Host released before
+// DSH 0.2.3-alpha.4, which only knows session/modelCatalog. The client must try
+// the models namespace first and fall back on the refusal, not on any error.
+func TestModelCatalogFallsBackToTheSessionNamespace(t *testing.T) {
+	t.Parallel()
+	value := map[string]any{
+		"default":  map[string]any{"provider": "gw", "model": "m"},
+		"groups":   []any{map[string]any{"id": "gw", "name": "gw", "models": []any{map[string]any{"id": "m", "name": "M"}}}},
+		"failures": []any{},
+	}
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			RPCID  string `json:"rpcId"`
+			Method string `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		asked = append(asked, request.Method)
+		if request.Method == "models/catalog" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"type": "server-response", "rpcId": request.RPCID, "result": map[string]any{
+				"ok":    false,
+				"error": map[string]any{"code": "unimplemented", "message": "endpoint is not implemented"},
+			}})
+			return
+		}
+		if request.Method != "session/modelCatalog" {
+			t.Errorf("unexpected catalog RPC: %s", request.Method)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "server-response", "rpcId": request.RPCID, "result": map[string]any{"ok": true, "value": value}})
+	}))
+	t.Cleanup(server.Close)
+	client := Client{ReadListen: func() (Listen, error) { return Listen{Origin: server.URL, Token: "tok"}, nil }}
+
+	got, err := client.ModelCatalog(context.Background())
+	if err != nil || got.Default.Model != "m" || len(got.Groups) != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if len(asked) != 2 || asked[0] != "models/catalog" || asked[1] != "session/modelCatalog" {
+		t.Fatalf("asked %v, want the models namespace then the session fallback", asked)
+	}
 }
 
 func catalogClientFor(t *testing.T, method string, value any) Client {

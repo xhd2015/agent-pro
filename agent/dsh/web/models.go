@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -57,11 +58,38 @@ type ModelCatalogFailure struct {
 	Message string `json:"message"`
 }
 
+// Model catalog calls in the order to try them: the `models` namespace DSH
+// 0.2.3-alpha.4 introduced, then the `session` namespace the release before it
+// served (docs/upgrade-guide/v0.2.3-alpha.3/models-remote/guide.md). A Host that
+// answers neither is a real failure.
+var (
+	catalogMethods        = []string{"models/catalog", "session/modelCatalog"}
+	refreshCatalogMethods = []string{"models/refreshModelCatalog", "session/refreshModelCatalog"}
+)
+
+// catalogRPC calls the first method the Host implements. The older name is only
+// tried when the Host reports the newer one unimplemented, so a current Host
+// pays one round trip and a Host released before the rename still works.
+func (c Client) catalogRPC(ctx context.Context, methods []string, out *ModelCatalog) error {
+	var err error
+	for index, method := range methods {
+		err = c.rpc(ctx, method, map[string]any{}, out)
+		if err == nil {
+			return nil
+		}
+		var rpcErr *RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != "unimplemented" || index == len(methods)-1 {
+			return err
+		}
+	}
+	return err
+}
+
 // ModelCatalog reads the live registry through the existing authenticated Web
 // API. Provider failures are data, not a reason to discard healthy groups.
 func (c Client) ModelCatalog(ctx context.Context) (ModelCatalog, error) {
 	var catalog ModelCatalog
-	if err := c.rpc(ctx, "session/modelCatalog", map[string]any{}, &catalog); err != nil {
+	if err := c.catalogRPC(ctx, catalogMethods, &catalog); err != nil {
 		return ModelCatalog{}, err
 	}
 	return validateModelCatalog(catalog)
@@ -71,7 +99,7 @@ func (c Client) ModelCatalog(ctx context.Context) (ModelCatalog, error) {
 // same catalog document as ModelCatalog.
 func (c Client) RefreshModelCatalog(ctx context.Context) (ModelCatalog, error) {
 	var catalog ModelCatalog
-	if err := c.rpc(ctx, "session/refreshModelCatalog", map[string]any{}, &catalog); err != nil {
+	if err := c.catalogRPC(ctx, refreshCatalogMethods, &catalog); err != nil {
 		return ModelCatalog{}, err
 	}
 	return validateModelCatalog(catalog)
