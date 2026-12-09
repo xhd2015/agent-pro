@@ -338,6 +338,11 @@ func (c *viewTailCursor) coldZstd(a artifact, size int64, want func(*viewTailCur
 	c.byCall = nil
 	c.byCallAt = nil
 	c.answers = nil
+	// The row indices this fold holds describe the window being thrown away.
+	// Re-reading the whole log rebuilds the rows from scratch, so the fold has to
+	// start over with them. rebuild() is deliberately not touched: it runs on
+	// every append and only re-wraps the rows that are already folded.
+	c.jobs = nil
 	c.todos = nil
 	c.effort = ""
 	c.sawOutcome = false
@@ -447,6 +452,11 @@ func (c *viewTailCursor) prepend(earlier *viewTailCursor) {
 		answers = merged
 	}
 	c.answers = answers
+	// The job fold indexes rows by number, so it moves with them. Merged, not
+	// shifted: the earlier segment's indices are already at their final position,
+	// and only this segment's are displaced by its length. A job present in both
+	// keeps the newer registration, the same rule the registration applies itself.
+	c.jobs = mergeJobFold(earlier.jobs, c.jobs, offset)
 	c.rows = rows
 	c.pinned = false
 	// The answer row sits in the newer segment while its question is now in the
@@ -746,4 +756,48 @@ func (c *viewTailCursor) consumeLine(line []byte) error {
 	}
 	c.applyEvent(event)
 	return nil
+}
+
+// mergeJobFold rebases two job folds onto one row array.
+//
+// `later` is the segment whose rows now start at `offset`; `earlier` is the one
+// prepended in front of it and keeps its own indices. A job known to both keeps
+// the later registration -- the same "latest registration wins" rule jobFold
+// applies when one call restarts a job -- because that registration is the one
+// whose row the newer window actually drew.
+func mergeJobFold(earlier, later *jobFold, offset int) *jobFold {
+	if earlier == nil && later == nil {
+		return nil
+	}
+	merged := &jobFold{
+		at:    make(map[string]int, len(indexAt(earlier))+len(indexAt(later))),
+		calls: make(map[string]int, len(indexCalls(earlier))+len(indexCalls(later))),
+	}
+	for id, i := range indexAt(earlier) {
+		merged.at[id] = i
+	}
+	for id, i := range indexAt(later) {
+		merged.at[id] = offset + i
+	}
+	for id, i := range indexCalls(earlier) {
+		merged.calls[id] = i
+	}
+	for id, i := range indexCalls(later) {
+		merged.calls[id] = offset + i
+	}
+	return merged
+}
+
+func indexAt(f *jobFold) map[string]int {
+	if f == nil {
+		return nil
+	}
+	return f.at
+}
+
+func indexCalls(f *jobFold) map[string]int {
+	if f == nil {
+		return nil
+	}
+	return f.calls
 }

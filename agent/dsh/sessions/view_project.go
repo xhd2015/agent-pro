@@ -950,7 +950,12 @@ func (f *jobFold) apply(out *[]Message, event Event) bool {
 		if json.Unmarshal(event.Data, &data) != nil {
 			return false
 		}
-		if i, ok := f.at[strings.TrimSpace(data.JobID)]; ok && i < len(*out) {
+		// The nil row guard is depth, not the fix: an index that no longer points
+		// at the registration is a bookkeeping bug (see prepend), and the repair
+		// belongs there. What this buys is that the next such slip costs one job
+		// subtitle instead of the whole process -- this dereference is reached
+		// from a background warm build, where a panic ends the server.
+		if i, ok := f.at[strings.TrimSpace(data.JobID)]; ok && i < len(*out) && (*out)[i].Job != nil {
 			(*out)[i].Job.SettledAt = event.Time
 		}
 		return true
