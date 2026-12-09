@@ -51,6 +51,13 @@ const (
 	MessageKindThinking = "thinking"
 	MessageKindTool     = "tool"
 	MessageKindResponse = "response"
+	// MessageKindCompaction is one fold of the history. A rollout records that it
+	// happened and not what it folded, so Text carries no count.
+	MessageKindCompaction = "compaction"
+	// MessageKindRollback is the reader taking turns back. It carries no content:
+	// the point is the boundary, which is what stops two retold turns from
+	// reading as one continuous conversation.
+	MessageKindRollback = "rollback"
 
 	messagesMissingTimestampMarker = "[—]"
 	messagesTimestampLayout        = "2006-01-02 15:04:05"
@@ -76,10 +83,22 @@ type MessagesOpts struct {
 
 // ChatMessage is one coalesced transcript entry after kind caps.
 type ChatMessage struct {
-	Kind      string    `json:"kind"`
-	Text      string    `json:"text"`
-	Truncated bool      `json:"truncated"`
-	Tool      string    `json:"tool,omitempty"`
+	Kind      string `json:"kind"`
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated"`
+	Tool      string `json:"tool,omitempty"`
+	// Encrypted marks a row whose event exists but whose content cannot be
+	// provided. It is not omitempty anywhere: a reader must be able to tell
+	// "not encrypted" from "this build did not fill the field".
+	Encrypted bool `json:"encrypted"`
+	// Turns is how many turns a rollback took back. Zero when the row is not a
+	// rollback, or when the producer did not say.
+	Turns int64 `json:"turns,omitempty"`
+	// Pending marks a row that has started and not finished. A rollout is a
+	// written log: every fold it records has already happened, so this is always
+	// false here. The field exists so the pane has one question to ask instead of
+	// inferring a state from a missing price.
+	Pending   bool      `json:"pending"`
 	Timestamp time.Time `json:"-"`
 }
 
@@ -91,6 +110,13 @@ type MessagesResult struct {
 	Limit         int
 	Messages      []ChatMessage
 	Text          string
+	// Provider and Model are the route this rollout recorded for itself, and CWD
+	// is the directory it ran in. All three come from the rollout's own rows: a
+	// reader that showed a Codex row without them had to ask the host, and the
+	// host's answer is not about this session.
+	Provider string
+	Model    string
+	CWD      string
 }
 
 type messagesJSON struct {
@@ -106,6 +132,9 @@ type chatMessageJSON struct {
 	Text      string `json:"text"`
 	Truncated bool   `json:"truncated"`
 	Tool      string `json:"tool,omitempty"`
+	Encrypted bool   `json:"encrypted"`
+	Turns     int64  `json:"turns,omitempty"`
+	Pending   bool   `json:"pending"`
 	Timestamp string `json:"timestamp,omitempty"`
 }
 
@@ -154,6 +183,7 @@ func Messages(codexHome, sessionID string, opts *MessagesOpts) (*MessagesResult,
 	if len(page) > 0 {
 		text = formatChatMessagesText(page, len(filtered), opts.OffsetFromEnd, loc)
 	}
+	env := rolloutEnvironment(path)
 	return &MessagesResult{
 		SessionID:     sessionID,
 		Total:         len(filtered),
@@ -161,6 +191,9 @@ func Messages(codexHome, sessionID string, opts *MessagesOpts) (*MessagesResult,
 		Limit:         limit,
 		Messages:      page,
 		Text:          text,
+		Provider:      env.provider,
+		Model:         env.model,
+		CWD:           env.cwd,
 	}, nil
 }
 
@@ -472,20 +505,23 @@ func chatMessageFromRolloutLine(line string) (ChatMessage, bool) {
 			}
 			body, trunc := capMessageBody(text, MessagesCapUser)
 			return ChatMessage{Kind: MessageKindUser, Text: body, Truncated: trunc, Timestamp: ts}, true
+		case "context_compacted":
+			// A fold happened. The rollout records that and nothing else -- no
+			// shadowed range, no token count -- so the row says exactly that.
+			return ChatMessage{Kind: MessageKindCompaction, Text: compactionRowText(""), Timestamp: ts}, true
+		case "thread_rolled_back":
+			// The reader took turns back and is about to retell them. Two turns
+			// that look adjacent here are not the same conversation.
+			return ChatMessage{Kind: MessageKindRollback, Turns: p.Turns, Timestamp: ts}, true
 		default:
 			return ChatMessage{}, false
 		}
+	case "compacted":
+		// The top-level form of the same event. A rollout may carry either; both
+		// mean one fold, so both produce one row.
+		return ChatMessage{Kind: MessageKindCompaction, Text: compactionRowText(""), Timestamp: ts}, true
 	case "response_item":
-		var p struct {
-			Type      string          `json:"type"`
-			Role      string          `json:"role"`
-			Name      string          `json:"name"`
-			Arguments string          `json:"arguments"`
-			Input     string          `json:"input"`
-			Text      string          `json:"text"`
-			Summary   string          `json:"summary"`
-			Content   json.RawMessage `json:"content"`
-		}
+		var p responseItemPayload
 		if err := json.Unmarshal(row.Payload, &p); err != nil {
 			return ChatMessage{}, false
 		}
@@ -513,15 +549,17 @@ func chatMessageFromRolloutLine(line string) (ChatMessage, bool) {
 			body, trunc := capMessageBody(text, MessagesCapResponse)
 			return ChatMessage{Kind: MessageKindResponse, Text: body, Truncated: trunc, Timestamp: ts}, true
 		case "reasoning":
-			text := strings.TrimSpace(p.Text)
-			if text == "" {
-				text = strings.TrimSpace(p.Summary)
+			// A reasoning block is either text or an event whose text is withheld.
+			// The second case still produces a row: the reader has to see that the
+			// model reasoned here, and `Encrypted` is what says why it is empty.
+			if text := reasoningText(p); text != "" {
+				body, trunc := capMessageBody(text, MessagesCapThinking)
+				return ChatMessage{Kind: MessageKindThinking, Text: body, Truncated: trunc, Timestamp: ts}, true
 			}
-			if text == "" {
+			if len(p.EncryptedContent) == 0 {
 				return ChatMessage{}, false
 			}
-			body, trunc := capMessageBody(text, MessagesCapThinking)
-			return ChatMessage{Kind: MessageKindThinking, Text: body, Truncated: trunc, Timestamp: ts}, true
+			return ChatMessage{Kind: MessageKindThinking, Encrypted: true, Timestamp: ts}, true
 		case "function_call":
 			name := strings.TrimSpace(p.Name)
 			if name == "" {
@@ -659,6 +697,9 @@ func chatMessagesToJSON(msgs []ChatMessage, loc *time.Location) []chatMessageJSO
 			Text:      m.Text,
 			Truncated: m.Truncated,
 			Tool:      m.Tool,
+			Encrypted: m.Encrypted,
+			Turns:     m.Turns,
+			Pending:   m.Pending,
 		}
 		if !m.Timestamp.IsZero() {
 			row.Timestamp = m.Timestamp.In(loc).Format(time.RFC3339)
@@ -697,4 +738,74 @@ func capMessageBody(body string, max int) (string, bool) {
 	}
 	runes := []rune(body)
 	return string(runes[:keep]) + "…", true
+}
+
+// compactionRowText is what a rollout's fold can say about itself.
+//
+// A count is an argument about how much moved, and this log keeps none: dsh
+// prices its own compaction from compaction/summary's metering, while a rollout
+// only records that the fold happened. An empty detail leaves the row with its
+// title alone, which is the honest shape.
+func compactionRowText(detail string) string {
+	return strings.TrimSpace(detail)
+}
+
+// rolloutEnvironment is what a rollout says about the run itself.
+//
+// Codex writes it in two places and the two answer different halves: session_meta
+// carries the provider and the working directory, while turn_context carries the
+// model each turn ran as. Reading only one of them is why a Codex row could show
+// a directory and no model, or a model and no directory.
+type rolloutEnv struct {
+	provider string
+	model    string
+	cwd      string
+}
+
+func rolloutEnvironment(path string) rolloutEnv {
+	lines, err := readLines(path)
+	if err != nil {
+		return rolloutEnv{}
+	}
+	var env rolloutEnv
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		var row struct {
+			Type    string          `json:"type"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if json.Unmarshal([]byte(trimmed), &row) != nil {
+			continue
+		}
+		switch row.Type {
+		case "session_meta":
+			var meta struct {
+				ModelProvider string `json:"model_provider"`
+				CWD           string `json:"cwd"`
+			}
+			if json.Unmarshal(row.Payload, &meta) == nil {
+				env.provider = strings.TrimSpace(meta.ModelProvider)
+				env.cwd = strings.TrimSpace(meta.CWD)
+			}
+		case "turn_context":
+			var ctx struct {
+				Model string `json:"model"`
+				CWD   string `json:"cwd"`
+			}
+			if json.Unmarshal(row.Payload, &ctx) == nil {
+				// The last turn_context wins: a session that switched models mid-run
+				// is described by the model it finished on.
+				if model := strings.TrimSpace(ctx.Model); model != "" {
+					env.model = model
+				}
+				if cwd := strings.TrimSpace(ctx.CWD); cwd != "" {
+					env.cwd = cwd
+				}
+			}
+		}
+	}
+	return env
 }

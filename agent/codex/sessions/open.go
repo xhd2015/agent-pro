@@ -74,7 +74,7 @@ type OpenOpts struct {
 	AncestorTTYs     func() []string
 
 	OpenInNewWindow func(dir, followUp string) error
-	CodexBin         string
+	CodexBin        string
 	LookPath        func(file string) (string, error)
 	Env             []string
 
@@ -126,7 +126,7 @@ func (f *OpenFake) OpenOpts() *OpenOpts {
 			f.Opened = append(f.Opened, dir+"|"+followUp)
 			return nil
 		},
-		CodexBin:     "/usr/local/bin/codex",
+		CodexBin:    "/usr/local/bin/codex",
 		AgentRunBin: "/usr/local/bin/agent-run",
 		LookPath: func(file string) (string, error) {
 			switch file {
@@ -294,7 +294,6 @@ func Open(codexHome, sessionID string, opts *OpenOpts) (*OpenResult, error) {
 		Command: cmdLine,
 	}, nil
 }
-
 
 func focusOpenCandidate(selected FocusCandidate, opts *OpenOpts) (*OpenResult, error) {
 	if opts.DryRun {
@@ -543,4 +542,3 @@ func resolveOpenCWD(info *SessionInfo, dirOverride string) (string, error) {
 	}
 	return abs, nil
 }
-

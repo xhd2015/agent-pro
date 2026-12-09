@@ -28,17 +28,23 @@ func TestConfigurePinsTheStoreHome(t *testing.T) {
 	if got := storeOptions().Home; got != home {
 		t.Fatalf("store home = %q, want %q", got, home)
 	}
-	if _, err := dshHeader(sessionID); err != nil {
+	if _, err := dshHeader("", sessionID); err != nil {
 		t.Fatalf("header under the configured home: %v", err)
 	}
 
 	// A tail cursor describes one home's file; a changed home must not keep it.
-	dshSessions.Store(sessionID, &dshSession{})
+	dshSessions.Store(dshCacheKey("", sessionID), &dshSession{})
 	Configure(Options{Home: t.TempDir()})
-	if _, ok := dshSessions.Load(sessionID); ok {
+	if _, ok := dshSessions.Load(dshCacheKey("", sessionID)); ok {
 		t.Fatal("the tail cache survived a home change")
 	}
-	if _, err := dshHeader(sessionID); err == nil {
+	if _, err := dshHeader("", sessionID); err == nil {
 		t.Fatal("the header resolved in a home that does not hold the session")
+	}
+
+	// A named directory is read from that directory, whether or not it is the
+	// pin: a second DSH home is exactly this case.
+	if _, err := dshHeader(home, sessionID); err != nil {
+		t.Fatalf("header under a named home: %v", err)
 	}
 }

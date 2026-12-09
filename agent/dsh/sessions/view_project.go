@@ -14,6 +14,10 @@ func Project(events []Event) []Message {
 	out := make([]Message, 0, len(events))
 	runAt := map[string]int{}
 	compact := &compactionFold{}
+	// One background job is not a second call: it is how the tool call that
+	// started it continued. Both events therefore land on the tool row the
+	// registration names, found by callId, and no row of their own is emitted.
+	jobs := &jobFold{at: map[string]int{}, calls: map[string]int{}}
 	for _, event := range events {
 		// Compaction owns its own rows: the checkpoint that carries the
 		// metering is an event the transcript projection rejects, and /compact
@@ -21,6 +25,9 @@ func Project(events []Event) []Message {
 		// afterSeq would never be handed the settled form.
 		if rows := compact.rows(event); len(rows) > 0 {
 			out = append(out, rows...)
+			continue
+		}
+		if jobs.apply(&out, event) {
 			continue
 		}
 		// A turn that opens after a pause continues it: the same row becomes
@@ -61,7 +68,20 @@ func Project(events []Event) []Message {
 				out = append(out, Message{Seq: event.Seq, Time: event.Time, Kind: TranscriptWithdrawn, WithdrawnSeqs: seqs})
 			}
 		default:
+			before := len(out)
 			out = append(out, projectEvent(event)...)
+			// Remember where each tool call landed, so a job/registered that names
+			// it can find it. The transcript row does not carry the callId, and
+			// adding one there would change a shape every reader shares for the
+			// benefit of one event.
+			if id := eventCallID(event); id != "" {
+				for i := before; i < len(out); i++ {
+					if out[i].Kind == TranscriptTool {
+						jobs.calls[id] = i
+						break
+					}
+				}
+			}
 		}
 	}
 	byCall := map[string]*Ask{}
@@ -865,4 +885,100 @@ func lastReasoningEffort(events []Event) string {
 		}
 	}
 	return effort
+}
+
+// jobFold attaches job lifecycle events to the tool row that started them.
+//
+// It keeps the row index by jobId rather than by callId: job/settled repeats the
+// jobId and nothing else, so the registration is what has to remember where the
+// row went. A settled event whose registration fell outside the window still
+// gets a row of its own -- losing the finish of a job is worse than a row that
+// only knows it ended.
+type jobFold struct {
+	// at is where each job landed on the tool row it belongs to, by jobId.
+	at map[string]int
+	// calls is where each tool call's row is, by callId: the registration knows
+	// the call, not the row.
+	calls map[string]int
+}
+
+const (
+	eventJobRegistered = "job/registered"
+	eventJobSettled    = "job/settled"
+)
+
+func (f *jobFold) apply(out *[]Message, event Event) bool {
+	switch event.Type {
+	case eventJobRegistered:
+		var data struct {
+			JobID     string `json:"jobId"`
+			Kind      string `json:"kind"`
+			Label     string `json:"label"`
+			StartedAt int64  `json:"startedAt"`
+			ToolCall  struct {
+				CallID string `json:"callId"`
+			} `json:"toolCall"`
+		}
+		if json.Unmarshal(event.Data, &data) != nil {
+			return false
+		}
+		job := &Job{
+			ID:        strings.TrimSpace(data.JobID),
+			Label:     strings.TrimSpace(data.Label),
+			Kind:      strings.TrimSpace(data.Kind),
+			StartedAt: data.StartedAt,
+		}
+		if job.StartedAt == 0 {
+			job.StartedAt = event.Time
+		}
+		if i, ok := f.calls[strings.TrimSpace(data.ToolCall.CallID)]; ok && i < len(*out) {
+			// Latest registration wins: a tool call that restarts a job should
+			// show the job it started last, not the first one.
+			(*out)[i].Job = job
+			if job.ID != "" {
+				f.at[job.ID] = i
+			}
+			return true
+		}
+		// An unclaimed registration is not a row: it names a call this window
+		// never saw, and inventing a row would put an orphan in the transcript.
+		return true
+	case eventJobSettled:
+		var data struct {
+			JobID string `json:"jobId"`
+		}
+		if json.Unmarshal(event.Data, &data) != nil {
+			return false
+		}
+		if i, ok := f.at[strings.TrimSpace(data.JobID)]; ok && i < len(*out) {
+			(*out)[i].Job.SettledAt = event.Time
+		}
+		return true
+	}
+	return false
+}
+
+// eventCallID reads the call identity a tool event carries, in either envelope
+// shape the log holds.
+func eventCallID(event Event) string {
+	if event.Type != "tool/call" && event.Type != "command/run" {
+		return ""
+	}
+	// callId is a sibling of the arguments, in the flat envelope; the v4 envelope
+	// carries it under data.message.source instead.
+	var data struct {
+		CallID  string `json:"callId"`
+		Message struct {
+			Source struct {
+				CallID string `json:"callId"`
+			} `json:"source"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(event.Data, &data) != nil {
+		return ""
+	}
+	if id := strings.TrimSpace(data.CallID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(data.Message.Source.CallID)
 }

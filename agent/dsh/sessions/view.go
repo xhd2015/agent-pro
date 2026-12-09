@@ -41,6 +41,35 @@ type Message struct {
 	// WithdrawnSeqs is set on the marker row a withdrawal leaves behind: its seq
 	// is the committed edit event's, and these are the rows it removed.
 	WithdrawnSeqs []int64 `json:"withdrawnSeqs,omitempty"`
+	// Encrypted marks a row whose event exists but whose content the provider
+	// withheld. Text is empty when it is set. It is never omitted from the
+	// payload: "not encrypted" and "the payload did not say" are different
+	// answers, and a reader that cannot tell them apart has to assume the unsafe
+	// one.
+	Encrypted bool `json:"encrypted"`
+	// Turns is how many turns a rollback took back; zero on every other kind.
+	Turns int64 `json:"turns,omitempty"`
+	// Pending marks a command row that has started and not finished. A finished
+	// fold with nothing to count is not pending -- it is settled and unpriced,
+	// which is a different thing and reads differently.
+	Pending bool `json:"pending"`
+	// Job is the background job a tool row started, when there is one. It rides
+	// on the tool row instead of taking a row of its own: a job is not a separate
+	// call, it is how that call continued, and a second row made readers count
+	// one execution twice.
+	Job *Job `json:"job,omitempty"`
+}
+
+// Job is what a tool row's background job contributes: which job it is, what it
+// runs, and how far it got. Label and ID come from job/registered; SettledAt is
+// stamped from job/settled, so a reader can tell a running job from a finished
+// one without a second lookup.
+type Job struct {
+	ID        string `json:"id,omitempty"`
+	Label     string `json:"label,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	StartedAt int64  `json:"startedAt,omitempty"`
+	SettledAt int64  `json:"settledAt,omitempty"`
 }
 
 // Injection names the context a user-role request carried besides the human

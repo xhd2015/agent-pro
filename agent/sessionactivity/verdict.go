@@ -1,6 +1,8 @@
 package sessionactivity
 
 import (
+	"strings"
+
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 )
@@ -45,6 +47,10 @@ func IsLivenessDetail(detail string) bool {
 // dshSources are the three independent observations a DSH verdict is composed
 // from, each injectable so a test can prove which one decided.
 type dshSources struct {
+	// home is the DSH data directory this verdict is about. Empty means the
+	// process pin. It is here rather than in each reader so one verdict cannot
+	// mix a tail from one home with liveness from another.
+	home string
 	// runStatus answers "is a turn running in the agent registry right now?".
 	runStatus RunStatus
 	// outcome answers "did the newest turn in the log close?".
@@ -54,7 +60,15 @@ type dshSources struct {
 }
 
 func dshSourcesOf(p Probe) dshSources {
+	return dshSourcesOfHome(p, "")
+}
+
+// dshSourcesOfHome is dshSourcesOf for one directory of DSH. The directory is a
+// parameter rather than a package setting because a process can read more than
+// one: a second DSH home is exactly what a Session sources row names.
+func dshSourcesOfHome(p Probe, home string) dshSources {
 	return dshSources{
+		home:      strings.TrimSpace(home),
 		runStatus: p.runStatusHook(),
 		outcome:   p.outcomeSource(),
 		writers:   p.writerSource(),
@@ -81,33 +95,34 @@ func dshPhase(sessionID string, src dshSources, look Lookup) (Snapshot, error) {
 		}, nil
 	}
 	if look.Running {
-		return dshTailSnapshot(sessionID, look)
+		return dshTailSnapshot(src.home, sessionID, look)
 	}
 	out := pickOutcome(sessionID, src.outcome)
 	if out.Known && out.Current {
 		if out.Running {
 			return openTurnSnapshot(sessionID, src, look, out), nil
 		}
-		return settledSnapshot(sessionID, out), nil
+		return settledSnapshot(src.home, sessionID, out), nil
 	}
 	// No usable fold: the tail still decides a session the daemon lists, and for
 	// one it does not list there is nothing left to decide with, so abstain
 	// rather than inherit "no daemon entry means idle".
 	if look.Present {
-		return dshTailSnapshot(sessionID, look)
+		return dshTailSnapshot(src.home, sessionID, look)
 	}
-	return pendingSnapshot(sessionID, DetailNotFolded), nil
+	return pendingSnapshot(src.home, sessionID, DetailNotFolded), nil
 }
 
 // dshTailSnapshot classifies one session's tail with the given liveness.
-func dshTailSnapshot(sessionID string, look Lookup) (Snapshot, error) {
-	cur, err := dshTailFn(sessionID)
+func dshTailSnapshot(home, sessionID string, look Lookup) (Snapshot, error) {
+	cur, err := dshTailFn(home, sessionID)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	snap := snapshotFromTail(cur, look)
 	snap.Runner = RunnerDSH
 	snap.SessionID = sessionID
+	snap.Home = home
 	return snap, nil
 }
 
@@ -118,39 +133,40 @@ func openTurnSnapshot(sessionID string, src dshSources, look Lookup, out Durable
 	// An answer sampled before the newest write cannot testify about the turn
 	// that write opened, so neither can a lease sample taken now.
 	if !look.At.IsZero() && out.Modified.After(look.At) {
-		return pendingSnapshot(sessionID, DetailLogAhead)
+		return pendingSnapshot(src.home, sessionID, DetailLogAhead)
 	}
 	held, known := pickWriter(sessionID, src.writers)
 	if !known {
-		return pendingSnapshot(sessionID, DetailWriterUnknown)
+		return pendingSnapshot(src.home, sessionID, DetailWriterUnknown)
 	}
 	if held {
 		// A live writer outside the registry: the turn runs, and the tail still
 		// carries its phase and tool name.
 		running := Lookup{Answered: true, Present: true, Running: true, At: look.At}
-		if snap, err := dshTailSnapshot(sessionID, running); err == nil {
+		if snap, err := dshTailSnapshot(src.home, sessionID, running); err == nil {
 			return snap
 		}
-		return pendingSnapshot(sessionID, DetailUnreadable)
+		return pendingSnapshot(src.home, sessionID, DetailUnreadable)
 	}
 	// Nobody is writing a turn that never ended: the process that ran it is gone
 	// and the turn will never close. That is a killed turn, not idle.
 	snap := Snapshot{
 		Runner:    RunnerDSH,
 		SessionID: sessionID,
+		Home:      src.home,
 		Kind:      ErrorKind,
 		Detail:    DetailInterrupted,
 		Outcome:   consumers.OutcomeInterrupted,
 	}
-	return withHeader(snap, sessionID)
+	return withHeader(snap, src.home, sessionID)
 }
 
 // settledSnapshot answers a session whose log is quiescent and whose newest
 // turn closed: the tail would only re-derive what the last turn/end already
 // says. The mapping mirrors the tail classifier, so a turn closed as
 // interrupted or aborted still reads as a failure after the process is gone.
-func settledSnapshot(sessionID string, out DurableOutcome) Snapshot {
-	snap := Snapshot{Runner: RunnerDSH, SessionID: sessionID, Outcome: out.Last}
+func settledSnapshot(home, sessionID string, out DurableOutcome) Snapshot {
+	snap := Snapshot{Runner: RunnerDSH, SessionID: sessionID, Home: home, Outcome: out.Last}
 	switch out.Last {
 	case "", consumers.OutcomeCompleted:
 		snap.Kind = Idle
@@ -161,21 +177,22 @@ func settledSnapshot(sessionID string, out DurableOutcome) Snapshot {
 		snap.Kind = ErrorKind
 		snap.Detail = out.Last
 	}
-	return withHeader(snap, sessionID)
+	return withHeader(snap, home, sessionID)
 }
 
 // pendingSnapshot answers a session whose phase could not be decided: the
 // metadata comes from the header, and the kind is an unknown placeholder so no
 // surface reports idle, finished or failed. A header that proves the log itself
 // is gone stays not_found.
-func pendingSnapshot(sessionID, detail string) Snapshot {
-	info, err := dshHeaderFn(sessionID)
+func pendingSnapshot(home, sessionID, detail string) Snapshot {
+	info, err := dshHeaderFn(home, sessionID)
 	if err != nil {
-		return Snapshot{Runner: RunnerDSH, SessionID: sessionID, Kind: NotFound, Detail: err.Error()}
+		return Snapshot{Runner: RunnerDSH, SessionID: sessionID, Home: home, Kind: NotFound, Detail: err.Error()}
 	}
 	snap := Snapshot{
 		Runner:     RunnerDSH,
 		SessionID:  sessionID,
+		Home:       home,
 		Kind:       ErrorKind,
 		Detail:     detail,
 		Unanswered: true,
@@ -186,11 +203,14 @@ func pendingSnapshot(sessionID, detail string) Snapshot {
 // withHeader fills a decided snapshot's metadata from the log header, which
 // costs one stat. A header it cannot read leaves the decision intact: the fold
 // just read that log, so a vanished header is not evidence about the turn.
-func withHeader(snap Snapshot, sessionID string) Snapshot {
+func withHeader(snap Snapshot, home, sessionID string) Snapshot {
 	if snap.SessionID == "" {
 		snap.SessionID = sessionID
 	}
-	info, err := dshHeaderFn(sessionID)
+	if snap.Home == "" {
+		snap.Home = home
+	}
+	info, err := dshHeaderFn(home, sessionID)
 	if err != nil {
 		return snap
 	}

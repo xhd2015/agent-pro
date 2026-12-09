@@ -159,7 +159,6 @@ type tabCodexHit struct {
 	OpenPath  string
 }
 
-
 func tabTTYs(refs []iterm2.SessionRef, windowID string, tabIndex int) []string {
 	seen := map[string]bool{}
 	var out []string

@@ -65,6 +65,9 @@ func (f *compactionFold) rows(event Event) []Message {
 		}
 		row := commandRunMessage(event)
 		row.Ref = id
+		// The run is the pending half: its done replaces it by Ref, and until then
+		// this is the only row, so it is the one that may spin.
+		row.Pending = true
 		return []Message{row}
 	case "command/done":
 		id := commandID(event)
@@ -158,4 +161,17 @@ func readCompactionCheckpoint(event Event) (compactionCheckpoint, bool) {
 		compactionID: strings.TrimSpace(data.Source.CompactionID),
 		commandID:    strings.TrimSpace(data.Source.SourceCommandID),
 	}, true
+}
+
+// rollbackText names the boundary a rollback leaves. It reuses the withdrawn
+// row's shape on purpose: both say "history changed here", and a reader who has
+// learned one should not have to learn a second.
+func rollbackText(turns int64) string {
+	if turns == 1 {
+		return "1 turn rolled back"
+	}
+	if turns > 1 {
+		return fmt.Sprintf("%d turns rolled back", turns)
+	}
+	return "turns rolled back"
 }

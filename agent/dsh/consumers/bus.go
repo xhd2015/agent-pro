@@ -16,7 +16,11 @@ import (
 
 // recordSchema versions the on-disk cache layout. A bump starts every session
 // from the stream origin without touching the session logs.
-const recordSchema = 1
+// 2 added LastEventUnixMilli. Without the bump, a record cached by the previous
+// build would answer every comparison with 0, which reads as "this session has
+// no events" -- and a caller comparing a human's ack against it would keep
+// honoring an ack that a newer turn has already outgrown.
+const recordSchema = 2
 
 // CacheSuffix is the directory under the user cache directory that holds the
 // per-session records. Deleting it only costs a re-read.
@@ -76,6 +80,14 @@ type Snapshot struct {
 	// last write moved afterwards. CaughtUp alone is not freshness, because a
 	// caught-up record can be behind rows appended since.
 	Fresh bool
+	// LastEvent is the newest event row's own time among the rows this fold has
+	// consumed. It is not the artifact's mtime and not the header's time: it is
+	// what the log itself says happened last.
+	//
+	// Zero means the fold has not seen a row yet. A caller must read that as
+	// "unknown", never as "the epoch" -- which is why it is a Time and not a bare
+	// int: the zero Time is the zero value, and `IsZero` is the test.
+	LastEvent time.Time
 	// Modified is the artifact's last write, as this call observed it. It is the
 	// one time an answer about freshness can be compared against.
 	Modified time.Time
@@ -97,6 +109,19 @@ func (s Snapshot) Value(consumer string, target any) bool {
 		return false
 	}
 	return json.Unmarshal(raw, target) == nil
+}
+
+// LastEventAt answers the newest folded row's own time in Unix milliseconds, and
+// whether the fold has seen a row at all.
+//
+// The second result is the point: zero is a real timestamp only for 1970, and a
+// caller that cannot tell "no rows yet" from "a row at the epoch" would treat a
+// cold record as infinitely old and drop every human decision against it.
+func (s Snapshot) LastEventAt() (int64, bool) {
+	if s.LastEvent.IsZero() {
+		return 0, false
+	}
+	return s.LastEvent.UnixMilli(), true
 }
 
 // Stats is a snapshot of bus counters.
@@ -130,7 +155,7 @@ type counters struct {
 // consumer. It is safe for concurrent use; concurrent Sync calls for the same
 // session serialize behind that session's stream.
 type Bus struct {
-	sessions  *sessions.Store
+	log       Log
 	cache     recordStore
 	consumers []Consumer
 	// types maps consumer ID to the event types it watches.
@@ -159,10 +184,13 @@ type Bus struct {
 	counters counters
 }
 
-// New builds a bus over a session store.
-func New(store *sessions.Store, opts Options) (*Bus, error) {
-	if store == nil {
-		return nil, fmt.Errorf("consumers: session store is required")
+// New builds a bus over a log stream.
+//
+// The log is the two calls the bus makes on a session store (see Log), so a
+// runner that is not DSH supplies its own reader instead of a store.
+func New(log Log, opts Options) (*Bus, error) {
+	if log == nil {
+		return nil, fmt.Errorf("consumers: log is required")
 	}
 	if err := validate(opts.Consumers); err != nil {
 		return nil, fmt.Errorf("consumers: %w", err)
@@ -176,7 +204,7 @@ func New(store *sessions.Store, opts Options) (*Bus, error) {
 		}
 	}
 	bus := &Bus{
-		sessions:   store,
+		log:        log,
 		cache:      recordStore{dir: dir},
 		consumers:  opts.Consumers,
 		types:      make(map[string]map[string]bool, len(opts.Consumers)),
@@ -303,7 +331,7 @@ func (b *Bus) Peek(id string) (Snapshot, bool) {
 		b.remember(id, rec)
 		snap = rec.snapshot(0, 0, 0)
 	}
-	ref, err := b.sessions.StatLog(id)
+	ref, err := b.log.StatLog(id)
 	if err != nil || ref.Path != snap.ArtifactPath || ref.FormatVersion != snap.FormatVersion {
 		return Snapshot{}, false
 	}
@@ -347,7 +375,7 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 		b.counters.errors.Add(1)
 		return Snapshot{}, err
 	}
-	ref, err := b.sessions.StatLog(id)
+	ref, err := b.log.StatLog(id)
 	if err != nil {
 		b.counters.errors.Add(1)
 		if rec != nil {
@@ -385,7 +413,7 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 			break
 		}
 		from := rec.Next
-		batch, err := b.sessions.ReadLog(id, sessions.ReadLogOptions{
+		batch, err := b.log.ReadLog(id, sessions.ReadLogOptions{
 			From:      from,
 			Window:    b.window,
 			MaxWindow: b.maxWindow,
@@ -481,7 +509,7 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 // size and last write.
 func (b *Bus) finishSnapshot(rec *record, readBytes, folded, skipped int64) Snapshot {
 	snap := rec.snapshot(readBytes, folded, skipped)
-	ref, err := b.sessions.StatLog(rec.SessionID)
+	ref, err := b.log.StatLog(rec.SessionID)
 	if err != nil {
 		return snap
 	}
@@ -557,6 +585,12 @@ func seqGap(expected int64, events []sessions.LogEvent) (got, want int64, bad bo
 func (b *Bus) apply(rec *record, events []sessions.LogEvent, size int64) (folded, skipped int64, err error) {
 	live := make(map[string]any, len(b.consumers))
 	for i := range events {
+		// The newest row's own time, recorded on the record rather than in a
+		// consumer: a consumer only receives the types it watches, so none of them
+		// can answer "when did anything last happen here".
+		if events[i].Time > rec.LastEventUnixMilli {
+			rec.LastEventUnixMilli = events[i].Time
+		}
 		event := Event{
 			Seq:  events[i].Seq,
 			Type: events[i].Type,

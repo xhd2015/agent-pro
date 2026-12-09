@@ -2,6 +2,7 @@ package sessionactivity
 
 import (
 	"os"
+	"strings"
 	"sync"
 
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
@@ -24,6 +25,13 @@ var (
 	dshHeaderFn = dshHeader
 )
 
+// dshCacheKey names one session's tail in one directory. The directory is in the
+// key because two DSH homes hold different sessions, and a tail read from one
+// must never answer for the other.
+func dshCacheKey(home, sessionID string) string {
+	return strings.TrimSpace(home) + "\x00" + sessionID
+}
+
 // dshHeaderInfo is one session log's header plus the log's last write time.
 type dshHeaderInfo struct {
 	Summary dshsessions.Summary
@@ -34,8 +42,8 @@ type dshHeaderInfo struct {
 // decoding a single event. ModTime is the log file's last write, the cheapest
 // honest stand-in for "when this session last did something": the header's own
 // updated_at is the creation time, not the last activity.
-func dshHeader(sessionID string) (dshHeaderInfo, error) {
-	store, err := dshsessions.NewStore(storeOptions())
+func dshHeader(home, sessionID string) (dshHeaderInfo, error) {
+	store, err := dshsessions.NewStore(storeOptionsFor(home))
 	if err != nil {
 		return dshHeaderInfo{}, err
 	}
@@ -52,12 +60,12 @@ func dshHeader(sessionID string) (dshHeaderInfo, error) {
 	return info, nil
 }
 
-func dshTail(sessionID string) (*dshsessions.Tail, error) {
-	raw, _ := dshSessions.LoadOrStore(sessionID, &dshSession{})
+func dshTail(home, sessionID string) (*dshsessions.Tail, error) {
+	raw, _ := dshSessions.LoadOrStore(dshCacheKey(home, sessionID), &dshSession{})
 	g := raw.(*dshSession)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	store, err := dshsessions.NewStore(storeOptions())
+	store, err := dshsessions.NewStore(storeOptionsFor(home))
 	if err != nil {
 		return nil, err
 	}

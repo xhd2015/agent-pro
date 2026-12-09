@@ -94,29 +94,13 @@ func Find(codexHome string, sessionID string) (string, error) {
 		return "", sessionNotFoundError(sessionID)
 	}
 
-	// Fast path: rollout files are named rollout-*-<sessionID>.jsonl under
-	// sessions/YYYY/MM/DD/. A successful empty Glob is a definitive miss —
-	// do not fall through to discoverSessions (full tree open+parse), which
-	// made kck codex wait lag seconds after new before readiness could run.
-	pattern := filepath.Join(codexHome, "sessions", "*", "*", "*", "rollout-*"+sessionID+".jsonl")
-	matches, gerr := filepath.Glob(pattern)
-	if gerr == nil {
-		if len(matches) == 0 {
-			return "", sessionNotFoundError(sessionID)
-		}
-		sort.Strings(matches)
-		return matches[len(matches)-1], nil
-	}
-
-	// Glob itself failed (rare); fall back to full discovery.
-	sessions, err := discoverSessions(codexHome)
-	if err != nil {
-		return "", err
-	}
-	for _, session := range sessions {
-		if session.ID == sessionID {
-			return session.Path, nil
-		}
+	// The catalogue's id index, which is the same one a listing builds. It used to
+	// glob sessions/*/*/*/rollout-*<id>.jsonl, and that glob enumerated every day
+	// directory on every call: a board that probes N sessions paid N tree scans.
+	// An id the catalogue does not hold is a definitive miss, so this does not fall
+	// through to full discovery either -- that reads every file end to end.
+	if path, ok := findRolloutPath(codexHome, sessionID); ok {
+		return path, nil
 	}
 	return "", sessionNotFoundError(sessionID)
 }

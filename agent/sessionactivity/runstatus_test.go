@@ -40,18 +40,23 @@ func TestPickLookup(t *testing.T) {
 type dshSeams struct {
 	tails   int
 	headers int
+	// lastHome is the directory the last stubbed read asked for, so a test can
+	// prove the source's home reached the reader.
+	lastHome string
 }
 
 func stubDSHSeams(t *testing.T, tail *dshsessions.Tail, tailErr error, hdr dshHeaderInfo, hdrErr error) *dshSeams {
 	t.Helper()
 	seams := &dshSeams{}
 	prevTail, prevHeader := dshTailFn, dshHeaderFn
-	dshTailFn = func(string) (*dshsessions.Tail, error) {
+	dshTailFn = func(home, sessionID string) (*dshsessions.Tail, error) {
 		seams.tails++
+		seams.lastHome = home
 		return tail, tailErr
 	}
-	dshHeaderFn = func(string) (dshHeaderInfo, error) {
+	dshHeaderFn = func(home, sessionID string) (dshHeaderInfo, error) {
 		seams.headers++
+		seams.lastHome = home
 		return hdr, hdrErr
 	}
 	t.Cleanup(func() { dshTailFn, dshHeaderFn = prevTail, prevHeader })

@@ -63,7 +63,7 @@ type ListLiveOpts struct {
 	// FindSession resolves workspace when pane cwd and path-derived summary cwd are empty.
 	// Title/cwd normally come from summary.json beside the lsof hard-hit session dir.
 	FindSession func(sessionID string) (cwd string, ok bool)
-	CodexHome    string
+	CodexHome   string
 }
 
 // LivePaneInfo is optional iTerm pane metadata keyed by normalized TTY.

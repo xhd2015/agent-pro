@@ -26,19 +26,27 @@ type eventMsgPayload struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`
 	Phase   string `json:"phase"`
+	// Turns is how many turns a thread_rolled_back took back.
+	Turns int64 `json:"num_turns"`
 }
 
 type responseItemPayload struct {
-	Type              string `json:"type"`
-	Name              string `json:"name"`
-	Arguments         string `json:"arguments"`
-	Input             string `json:"input"`
-	CallID            string `json:"call_id"`
-	Output            string `json:"output"`
-	EncryptedContent  string `json:"encrypted_content"`
-	Text              string `json:"text"`
-	Summary           string `json:"summary"`
-	Role              string `json:"role"`
+	Type             string `json:"type"`
+	Name             string `json:"name"`
+	Arguments        string `json:"arguments"`
+	Input            string `json:"input"`
+	CallID           string `json:"call_id"`
+	Output           string `json:"output"`
+	EncryptedContent string `json:"encrypted_content"`
+	Text             string `json:"text"`
+	// Summary and Content are arrays of content blocks, not strings: a reasoning
+	// row carries `summary: [{"type":"text","text":"..."}]` or `[]`, and every
+	// sampled rollout has the array shape. Declaring Summary as a string made
+	// json.Unmarshal fail for the whole payload, so the reasoning branch below
+	// could never read anything -- including the encrypted flag.
+	Summary json.RawMessage `json:"summary"`
+	Content json.RawMessage `json:"content"`
+	Role    string          `json:"role"`
 }
 
 func parseSessionMeta(line string) (sessionMetaPayload, bool) {
@@ -188,18 +196,6 @@ func responseItemToTraceLines(payload json.RawMessage) []string {
 	default:
 		return nil
 	}
-}
-
-func reasoningText(p responseItemPayload) string {
-	for _, candidate := range []string{p.Text, p.Summary} {
-		if s := strings.TrimSpace(candidate); s != "" {
-			return s
-		}
-	}
-	if strings.TrimSpace(p.EncryptedContent) != "" {
-		return "[Redacted]"
-	}
-	return ""
 }
 
 func extractExecCommand(arguments string) string {
@@ -417,16 +413,11 @@ func meaningfulTitle(text string) string {
 }
 
 func isTitlePreamble(text string) bool {
-	lower := strings.ToLower(text)
-	if strings.Contains(lower, "<skills_instructions>") {
+	if IsInjectedPreamble(text) {
 		return true
 	}
-	if strings.HasPrefix(text, "# AGENTS.md") {
-		return true
-	}
-	if strings.Contains(text, "<INSTRUCTIONS>") && strings.Contains(lower, "agents.md") {
-		return true
-	}
+	// A dump is not a name even when it is not recognisable as one of the known
+	// preambles: a 5 KB opening message is a document, not a title.
 	if len(text) > titlePreambleMaxLen {
 		return true
 	}

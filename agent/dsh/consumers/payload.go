@@ -21,6 +21,21 @@ func decodeObject(raw []byte) map[string]json.RawMessage {
 	return fields
 }
 
+// DecodeObject reads an event payload as a field map.
+//
+// It is the exported form of the reader every fold in this package uses, so a
+// consumer that lives outside this package -- a runner-specific title fold, say --
+// parses a payload the same way instead of writing a second, slightly different
+// decoder.
+func DecodeObject(raw []byte) map[string]json.RawMessage {
+	return decodeObject(raw)
+}
+
+// Text reads one string-valued field of a decoded payload.
+func Text(fields map[string]json.RawMessage, key string) string {
+	return text(fields, key)
+}
+
 // objectField reads one object-valued field.
 func objectField(fields map[string]json.RawMessage, key string) map[string]json.RawMessage {
 	raw, ok := fields[key]

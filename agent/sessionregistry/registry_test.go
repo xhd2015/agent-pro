@@ -1,0 +1,567 @@
+package sessionregistry
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
+	dshconsumers "github.com/xhd2015/agent-pro/agent/dsh/consumers"
+	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+)
+
+// codexHome lays one Codex session out where the adapter's Find expects it.
+func codexHome(t *testing.T, home, id, title, turnEnd string) string {
+	t.Helper()
+	dir := filepath.Join(home, "sessions", "2026", "01", "02")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := []map[string]any{
+		{"timestamp": "2026-01-02T03:04:05.000Z", "type": "session_meta",
+			"payload": map[string]any{"id": id, "timestamp": "2026-01-02T03:04:05.000Z", "cwd": "/tmp/" + id}},
+		{"timestamp": "2026-01-02T03:04:06.000Z", "type": "event_msg",
+			"payload": map[string]any{"type": "task_started", "turn_id": "t1"}},
+		{"timestamp": "2026-01-02T03:04:06.100Z", "type": "response_item",
+			"payload": map[string]any{"type": "message", "role": "user",
+				"content": []map[string]any{{"type": "input_text", "text": "hello"}}}},
+		{"timestamp": "2026-01-02T03:04:07.000Z", "type": "event_msg",
+			"payload": map[string]any{"type": "thread_name_updated", "thread_name": title}},
+		{"timestamp": "2026-01-02T03:04:08.000Z", "type": "event_msg",
+			"payload": map[string]any{"type": turnEnd, "turn_id": "t1"}},
+	}
+	var body strings.Builder
+	for _, row := range rows {
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body.Write(raw)
+		body.WriteString("\n")
+	}
+	path := filepath.Join(dir, "rollout-2026-01-02T03-04-05-"+id+".jsonl")
+	if err := os.WriteFile(path, []byte(body.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func TestRegistryListsCodexRowsThroughTheSharedFolds(t *testing.T) {
+	home := t.TempDir()
+	id := "019dce5b-74dd-7e81-9dff-a9715d58831f"
+	codexHome(t, home, id, "travel-map 项目用途", "task_complete")
+
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	rows, err := registry.List("codex", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	row := rows[0]
+	if row.Title != "travel-map 项目用途" {
+		t.Fatalf("title = %q", row.Title)
+	}
+	if row.Outcome != dshconsumers.OutcomeCompleted {
+		t.Fatalf("outcome = %q", row.Outcome)
+	}
+	if row.SourceID != "codex" || row.Runner != sessionactivity.RunnerCodex || row.Home != home {
+		t.Fatalf("row lost its source: %+v", row)
+	}
+}
+
+// Two Codex homes can hold the same uuid -- a copied rollout directory is the
+// ordinary way it happens. They must stay two sources, two cache directories and
+// two rows, or the board merges two physical sessions into one thread.
+func TestRegistryKeepsTwoHomesOfOneRunnerApart(t *testing.T) {
+	id := "019dce5b-74dd-7e81-9dff-a9715d58831f"
+	first := codexHome(t, t.TempDir(), id, "first home", "task_complete")
+	second := codexHome(t, t.TempDir(), id, "second home", "task_complete")
+	cacheRoot := t.TempDir()
+
+	registry := New(Options{
+		Sources: []Source{
+			{ID: "codex-a", Runner: sessionactivity.RunnerCodex, Home: first},
+			{ID: "codex-b", Runner: sessionactivity.RunnerCodex, Home: second},
+		},
+		CacheRoot: cacheRoot,
+	})
+	rowsA, err := registry.List("codex-a", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rowsB, err := registry.List("codex-b", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rowsA) != 1 || len(rowsB) != 1 {
+		t.Fatalf("rows a=%d b=%d", len(rowsA), len(rowsB))
+	}
+	if rowsA[0].Title == rowsB[0].Title {
+		t.Fatalf("both homes answered with %q: the fold records are shared", rowsA[0].Title)
+	}
+	dirA, dirB := registry.CacheDir("codex-a"), registry.CacheDir("codex-b")
+	if dirA == "" || dirA == dirB {
+		t.Fatalf("cache dirs a=%q b=%q", dirA, dirB)
+	}
+	for _, dir := range []string{dirA, dirB} {
+		if strings.HasPrefix(dir, first) || strings.HasPrefix(dir, second) {
+			t.Fatalf("fold cache %q was written into a foreign Codex home", dir)
+		}
+	}
+}
+
+// The pinned DSH home keeps the record directory it has always had; every other
+// source lives under the cache root.
+func TestCacheDirFollowsThePinnedHome(t *testing.T) {
+	pinned := t.TempDir()
+	got, err := CacheDirForSource(Source{Runner: sessionactivity.RunnerDSH, Home: pinned}, pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != filepath.Join(pinned, "consumers") {
+		t.Fatalf("pinned dsh cache = %q", got)
+	}
+
+	other := t.TempDir()
+	root := t.TempDir()
+	got, err = CacheDirForSourceIn(Source{Runner: sessionactivity.RunnerDSH, Home: other}, pinned, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got, root) {
+		t.Fatalf("a second dsh home wrote to %q", got)
+	}
+
+	codexHomeDir := t.TempDir()
+	got, err = CacheDirForSourceIn(Source{Runner: sessionactivity.RunnerCodex, Home: codexHomeDir}, pinned, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(got, codexHomeDir) {
+		t.Fatalf("codex cache = %q, inside the Codex home", got)
+	}
+
+	// Same runner, two homes: two directories.
+	one, _ := CacheDirForSourceIn(Source{Runner: sessionactivity.RunnerCodex, Home: "/a"}, pinned, root)
+	two, _ := CacheDirForSourceIn(Source{Runner: sessionactivity.RunnerCodex, Home: "/b"}, pinned, root)
+	if one == two {
+		t.Fatalf("two codex homes share %q", one)
+	}
+}
+
+// A runner with no adapter says so, and says it the same way every time.
+func TestRegistryRefusesARunnerWithoutAnAdapter(t *testing.T) {
+	registry := New(Options{
+		Sources:   []Source{{ID: "cmd", Runner: "commandcode", Home: "/tmp/nope"}},
+		CacheRoot: t.TempDir(),
+	})
+	if _, err := registry.List("cmd", 10); err == nil || !strings.Contains(err.Error(), ErrUnsupported.Error()) {
+		t.Fatalf("err = %v", err)
+	}
+	if caps := registry.Caps("cmd"); caps.List || caps.Send {
+		t.Fatalf("caps = %+v", caps)
+	}
+}
+
+// The capability table is the whole per-runner difference the UI sees.
+func TestCapabilitiesArePerRunner(t *testing.T) {
+	dsh := CapsForRunner(sessionactivity.RunnerDSH)
+	if !dsh.Send || !dsh.Command || !dsh.Swap || !dsh.Model || !dsh.List {
+		t.Fatalf("dsh caps = %+v", dsh)
+	}
+	codex := CapsForRunner(sessionactivity.RunnerCodex)
+	if !codex.List || !codex.Live || !codex.Transcript {
+		t.Fatalf("codex caps = %+v", codex)
+	}
+	if codex.Send || codex.Command || codex.Swap || codex.Model {
+		t.Fatalf("codex advertises a write this build cannot do: %+v", codex)
+	}
+	if unknown := CapsForRunner("execlaude"); unknown.List {
+		t.Fatalf("unknown runner advertises %+v", unknown)
+	}
+}
+
+// An interrupted Codex turn is aborted, not idle and not running.
+func TestRegistryReadsAnInterruptedTurnAsAborted(t *testing.T) {
+	home := t.TempDir()
+	id := "019dce5b-74dd-7e81-9dff-a9715d58831f"
+	codexHome(t, home, id, "interrupted", "turn_aborted")
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	rows, err := registry.List("codex", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Outcome != dshconsumers.OutcomeAborted {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+// A Codex session that was never renamed is named after its opening message:
+// the shared title fold watches only `session/title`, which Codex emits on a
+// rename and at no other time.
+func TestCodexTitleFallsBackToTheOpeningMessage(t *testing.T) {
+	home := t.TempDir()
+	id := "019dce5b-74dd-7e81-9dff-a9715d58831f"
+	codexHome(t, home, id, "", "task_complete")
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	rows, err := registry.List("codex", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Title != "hello" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+// A row is not named after an injected document: Codex opens many sessions with
+// an AGENTS.md or playbook dump, and a board of those reads as one repeated name.
+func TestCodexTitleSkipsTheInjectedPreamble(t *testing.T) {
+	home := t.TempDir()
+	id := "019dce5b-74dd-7e81-9dff-a9715d58831f"
+	dir := filepath.Join(home, "sessions", "2026", "01", "02")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	user := func(text string) map[string]any {
+		return map[string]any{"timestamp": "2026-01-02T03:04:06.100Z", "type": "response_item",
+			"payload": map[string]any{"type": "message", "role": "user",
+				"content": []map[string]any{{"type": "input_text", "text": text}}}}
+	}
+	rows := []map[string]any{
+		{"timestamp": "2026-01-02T03:04:05.000Z", "type": "session_meta",
+			"payload": map[string]any{"id": id, "timestamp": "2026-01-02T03:04:05.000Z", "cwd": "/tmp/" + id}},
+		user("# AGENTS.md instructions for /tmp/project\n\nread these rules"),
+		user("这个项目是做什么的？"),
+		{"timestamp": "2026-01-02T03:04:08.000Z", "type": "event_msg",
+			"payload": map[string]any{"type": "task_complete", "turn_id": "t1"}},
+	}
+	var body strings.Builder
+	for _, row := range rows {
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body.Write(raw)
+		body.WriteString("\n")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "rollout-2026-01-02T03-04-05-"+id+".jsonl"), []byte(body.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	got, err := registry.List("codex", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Title != "这个项目是做什么的？" {
+		t.Fatalf("rows = %+v", got)
+	}
+}
+
+// A launcher's page envelope is not the name: the question it wraps is.
+func TestCodexTitleUnwrapsThePageEnvelope(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{
+			"Playbook: /Users/x/.spl/ai-workshop/sessions/x/SYSTEM.md\n\nPage: https://dev-port-8425.xhd2015.xyz/ai-workshop/prds/922\n\nThe user said:\n生成 Coding Plan",
+			"生成 Coding Plan",
+		},
+		{
+			"Notice: the user switched page.\nFrom: https://a/x\nTo: http://b/x\n\nPage: http://b/x\n\nThe user said:\n排查报告刷新耗时问题",
+			"排查报告刷新耗时问题",
+		},
+		{"Notice: the user switched page.\nFrom: https://a/x\nTo: http://b/x", ""},
+		{"# AGENTS.md instructions for /tmp/project\n\n<INSTRUCTIONS>\nrules", ""},
+		{"这个项目是做什么的？", "这个项目是做什么的？"},
+	}
+	for _, tc := range cases {
+		if got := codexsessions.TitleFromUserText(tc.in); got != tc.want {
+			t.Fatalf("TitleFromUserText(%.40q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// A launcher envelope can also arrive as its own message before the question, so
+// a title fold that only strips the first one leaves the page URL in place.
+// Every skipped envelope lets the next user message name the thread.
+func TestCodexTitleKeepsLookingPastSeveralEnvelopes(t *testing.T) {
+	home := t.TempDir()
+	id := "019dce5b-74dd-7e81-9dff-a9715d58831f"
+	dir := filepath.Join(home, "sessions", "2026", "01", "02")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	user := func(text string) map[string]any {
+		return map[string]any{"timestamp": "2026-01-02T03:04:06.100Z", "type": "response_item",
+			"payload": map[string]any{"type": "message", "role": "user",
+				"content": []map[string]any{{"type": "input_text", "text": text}}}}
+	}
+	rows := []map[string]any{
+		{"timestamp": "2026-01-02T03:04:05.000Z", "type": "session_meta",
+			"payload": map[string]any{"id": id, "timestamp": "2026-01-02T03:04:05.000Z", "cwd": "/tmp/" + id}},
+		user("# AGENTS.md instructions for /tmp/project\n\n<INSTRUCTIONS>\nrules"),
+		user("Playbook: /Users/x/.spl/x/SYSTEM.md\n\nPage: https://dev/x\n\nThe user said:\n"),
+		user("Notice: the user switched page.\nFrom: https://a/x\nTo: http://b/x\n\nPage: http://b/x"),
+		user("排查报告刷新耗时问题"),
+		{"timestamp": "2026-01-02T03:04:09.000Z", "type": "event_msg",
+			"payload": map[string]any{"type": "task_complete", "turn_id": "t1"}},
+	}
+	var body strings.Builder
+	for _, row := range rows {
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body.Write(raw)
+		body.WriteString("\n")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "rollout-2026-01-02T03-04-05-"+id+".jsonl"), []byte(body.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	got, err := registry.List("codex", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Title != "排查报告刷新耗时问题" {
+		t.Fatalf("rows = %+v", got)
+	}
+}
+
+// A directory the process does not serve has no daemon to testify about it, so
+// the reader can only abstain. The fold over that directory's own log still
+// knows whether the newest turn closed, and a settled row must not be reported
+// as unknown forever.
+func TestRegistryReadsAForeignDSHHomeFromItsOwnFold(t *testing.T) {
+	home := t.TempDir()
+	const id = "session-foreign"
+	dir := filepath.Join(home, "sessions", "project", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A header, a turn that opened and then closed: settled, not unknown.
+	rows := []string{
+		`{"type":"session","version":4,"id":"` + id + `","createdAt":10,"cwd":"/workspace","isSeeded":false,"delegationDepth":0,"agentPreset":"std-no-subagent"}`,
+		`{"type":"session/title","seq":1,"time":11,"data":{"title":"foreign","source":{"kind":"user"}}}`,
+		`{"type":"turn/start","seq":2,"time":12,"data":{"turn":1}}`,
+		`{"type":"turn/end","seq":3,"time":13,"data":{"turn":1,"reason":{"kind":"completed"}}}`,
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session.v4.jsonl"), []byte(strings.Join(rows, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registry := New(Options{
+		Sources:   []Source{{ID: "dsh-foreign", Runner: sessionactivity.RunnerDSH, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	snap, err := registry.Read("dsh-foreign", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Unanswered {
+		t.Fatalf("a settled foreign session was reported unanswered: %+v", snap)
+	}
+	if snap.Kind != sessionactivity.Idle {
+		t.Fatalf("kind = %q, want idle", snap.Kind)
+	}
+	if snap.Home != home {
+		t.Fatalf("home = %q, want %q", snap.Home, home)
+	}
+	if snap.Live {
+		t.Fatal("a closed turn reported as live")
+	}
+}
+
+// An interrupted turn in a foreign home is a failure, not idle: the fold is the
+// only thing that can tell them apart there.
+func TestRegistryReadsAnInterruptedForeignTurnAsError(t *testing.T) {
+	home := t.TempDir()
+	const id = "session-foreign-abort"
+	dir := filepath.Join(home, "sessions", "project", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := []string{
+		`{"type":"session","version":4,"id":"` + id + `","createdAt":10,"cwd":"/workspace","isSeeded":false,"delegationDepth":0,"agentPreset":"std-no-subagent"}`,
+		`{"type":"turn/start","seq":1,"time":12,"data":{"turn":1}}`,
+		`{"type":"turn/end","seq":2,"time":13,"data":{"turn":1,"reason":{"kind":"aborted"}}}`,
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session.v4.jsonl"), []byte(strings.Join(rows, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registry := New(Options{
+		Sources:   []Source{{ID: "dsh-foreign", Runner: sessionactivity.RunnerDSH, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	snap, err := registry.Read("dsh-foreign", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind != sessionactivity.Aborted {
+		t.Fatalf("kind = %q, want aborted (%+v)", snap.Kind, snap)
+	}
+}
+
+// A Codex row and its detail card answer the same phase question through the same
+// function. They used to differ: the listing read the folded turn state, which can
+// tell an interrupted turn from a finished one, while the card read the last chat
+// message, which cannot.
+func TestCodexListAndReadAgreeOnAnInterruptedTurn(t *testing.T) {
+	home := t.TempDir()
+	id := "019dce5b-74dd-7e81-9dff-a9715d58831f"
+	// turn_aborted: the turn never completed, which the fold records and the last
+	// message does not.
+	codexHome(t, home, id, "interrupted one", "turn_aborted")
+
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	rows, err := registry.List("codex", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	listed := rows[0]
+	if listed.Phase == "" {
+		t.Fatalf("the listing reported no phase: %+v", listed)
+	}
+
+	read, err := registry.Read("codex", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(read.Kind) != listed.Phase {
+		t.Fatalf("card phase = %q, listing phase = %q", read.Kind, listed.Phase)
+	}
+	if read.Live != listed.Live {
+		t.Fatalf("card live = %v, listing live = %v", read.Live, listed.Live)
+	}
+	if read.Kind != sessionactivity.Aborted {
+		t.Fatalf("an interrupted turn read as %q, want aborted", read.Kind)
+	}
+}
+
+// The same agreement for a turn that completed.
+func TestCodexListAndReadAgreeOnASettledTurn(t *testing.T) {
+	home := t.TempDir()
+	id := "019dce5b-74dd-7e81-9dff-a9715d58831f"
+	codexHome(t, home, id, "finished one", "task_complete")
+
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	rows, err := registry.List("codex", 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows = %+v err=%v", rows, err)
+	}
+	read, err := registry.Read("codex", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(read.Kind) != rows[0].Phase {
+		t.Fatalf("card phase = %q, listing phase = %q", read.Kind, rows[0].Phase)
+	}
+	if read.Kind != sessionactivity.Idle {
+		t.Fatalf("a settled turn read as %q, want idle", read.Kind)
+	}
+}
+
+// The capability table must not claim a runner this build cannot enumerate. Grok
+// has a live reader and a transcript, but no Log adapter, so List says no.
+func TestGrokCapsDoNotClaimList(t *testing.T) {
+	caps := CapsForRunner(sessionactivity.RunnerGrok)
+	if caps.List {
+		t.Fatal("the table claims grok can be listed")
+	}
+	if !caps.Live || !caps.Transcript {
+		t.Fatalf("grok lost the capabilities it has: %+v", caps)
+	}
+	// And the registry agrees with the table rather than with a runner name.
+	registry := New(Options{Sources: []Source{
+		{ID: "grok", Runner: sessionactivity.RunnerGrok, Home: t.TempDir()},
+	}})
+	if _, err := registry.List("grok", 10); err == nil {
+		t.Fatal("List returned rows for a runner the table says cannot be listed")
+	}
+}
+
+// A source that arrives without an id is named by the one id rule, the same one
+// settings and the CLI use: three schemes is three ways for a stored row to reach
+// the index under a name nobody looks up.
+func TestRegistryNamesASourceWithTheSharedIDRule(t *testing.T) {
+	home := t.TempDir()
+	registry := New(Options{Sources: []Source{
+		{Runner: sessionactivity.RunnerDSH, Home: home},
+		{ID: "kept", Runner: sessionactivity.RunnerCodex, Home: t.TempDir()},
+	}})
+	sources := registry.Sources()
+	if len(sources) != 2 {
+		t.Fatalf("sources = %+v", sources)
+	}
+	if want := sessionactivity.SourceID(sessionactivity.RunnerDSH, home); sources[0].ID != want {
+		t.Fatalf("id = %q, want %q", sources[0].ID, want)
+	}
+	if sources[1].ID != "kept" {
+		t.Fatalf("an explicit id was replaced: %q", sources[1].ID)
+	}
+	// The rule is stable and directory-scoped: same directory, same id; another
+	// directory of the same runner, another id.
+	if sessionactivity.SourceID("dsh", home) != sessionactivity.SourceID("DSH", home+"") {
+		t.Fatal("the id is case-sensitive")
+	}
+	if sessionactivity.SourceID("codex", home) == sessionactivity.SourceID("codex", t.TempDir()) {
+		t.Fatal("two directories share one id")
+	}
+	if sessionactivity.SourceID("codex", "") != "codex" {
+		t.Fatal("a directory-less source is not its runner")
+	}
+}
+
+// The fold decides the phase; it does not know where a Codex session lives.
+//
+// Read() used to return the fold's snapshot outright, which threw away the
+// workspace and title the chat reader had just read from the rollout. That is why
+// a Codex row showed no directory while its own session_meta carried one.
+func TestRegistryReadKeepsTheWorkspaceTheFoldCannotKnow(t *testing.T) {
+	home := t.TempDir()
+	id := "019dce5b-74dd-7e81-9dff-a9715d58831f"
+	codexHome(t, home, id, "travel-map 项目用途", "task_complete")
+
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	snap, err := registry.Read("codex", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "/tmp/" + id
+	if snap.Workspace != want {
+		t.Fatalf("workspace = %q, want %q", snap.Workspace, want)
+	}
+	// The fixture's own chat reader answers the first user message here, not the
+	// thread name; what matters is that the fold did not blank it.
+	if snap.Title == "" {
+		t.Fatal("the fold blanked the title the chat reader supplied")
+	}
+}

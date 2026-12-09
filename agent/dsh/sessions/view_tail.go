@@ -54,7 +54,11 @@ type viewTailCursor struct {
 	// compact carries the compaction fold across events: a summary's metering
 	// arrives before the checkpoint that explains it, and a /compact run's name
 	// before the done event that settles it. nil until the window holds one.
-	compact    *compactionFold
+	compact *compactionFold
+	// jobs attaches each background job to the tool row that started it, the
+	// same fold the batch projection runs. Without it the window and the batch
+	// read disagreed about the same log: only one of them carried the job line.
+	jobs       *jobFold
 	sawOutcome bool // this window holds a turn event, so its Outcome is final
 	pinned     bool // rows backing array is referenced by a published View
 	// retained is the payload this cursor keeps, in bytes. It is computed when
@@ -550,6 +554,16 @@ func (c *viewTailCursor) applyEvent(event Event) {
 			applyWithdrawalTo(c.rows, seqs)
 		}
 	}
+	if c.jobs == nil {
+		c.jobs = &jobFold{at: map[string]int{}, calls: map[string]int{}}
+	}
+	// A job rides on the tool row it belongs to, so it writes into the rows this
+	// cursor already holds instead of appending. Skipping this fold here made the
+	// same log project two ways: the batch reader attached jobs, the incremental
+	// one the HTTP window uses dropped every one of them.
+	if c.jobs.apply(&c.rows, event) {
+		return
+	}
 	if c.compact == nil {
 		c.compact = &compactionFold{}
 	}
@@ -559,7 +573,13 @@ func (c *viewTailCursor) applyEvent(event Event) {
 		// they share a Ref so a reader replaces the first with the second.
 		c.rows = append(c.rows, rows...)
 	}
+	callID := eventCallID(event)
 	for _, row := range projectEvent(event) {
+		if callID != "" && row.Kind == TranscriptTool && c.jobs != nil {
+			if _, seen := c.jobs.calls[callID]; !seen {
+				c.jobs.calls[callID] = len(c.rows)
+			}
+		}
 		if row.Ask != nil && row.Ask.CallID != "" {
 			if answers, ok := c.answers[row.Ask.CallID]; ok {
 				clone := *row.Ask

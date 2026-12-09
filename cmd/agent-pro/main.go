@@ -45,6 +45,7 @@ Commands:
   proc              resolve agent session from a process id
   commandcode       read Command Code account data (usage/whoami/credits/...)
   usage             collect usage snapshots and serve a local dashboard
+  sessions          list sessions from every configured directory (multi-runner)
   consumers         drop cached fold state so the next read replays it
   skills            list available skills; skills update refreshes installs
   skill             show or install a skill (--show / --install)
@@ -109,6 +110,8 @@ func handle(args []string) error {
 		return handleCommandCode(args[1:])
 	case "usage":
 		return handleUsage(args[1:])
+	case "sessions":
+		return handleSessions(args[1:])
 	case "consumers":
 		return handleConsumers(args[1:])
 	case "traces":

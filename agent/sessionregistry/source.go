@@ -1,0 +1,150 @@
+// Package sessionregistry is the runner-neutral index over the session
+// directories a process has been told to read.
+//
+// One Registry holds every configured source, one fold bus per source, and one
+// adapter per runner. Everything above it -- a board, a CLI, a status bar --
+// asks the registry for rows instead of knowing which runner wrote them, and
+// everything a runner does differently (where its rollouts live, whether its log
+// carries sequence numbers) stays in the adapter underneath.
+package sessionregistry
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
+	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+)
+
+// ErrUnsupported reports a runner this build has no adapter for yet. It is a
+// permanent answer, not a transient failure: a caller must not retry it, and a
+// reader must not present it as the session being unreadable.
+var ErrUnsupported = fmt.Errorf("no session adapter for this runner")
+
+// Source is one directory to read, as configured by the caller.
+//
+// It is the activity layer's type, not a copy: a directory the registry lists is
+// the same value a caller hands to a reader, so a board row can say "where this
+// came from" without a conversion that could drift. None of the registry's
+// fields are its own -- a source is a directory and a runner, and the settings
+// row (with its switch) is the product's shape, not the index's.
+type Source = sessionactivity.Source
+
+// Signature is a comparable form of a source list, for deciding whether a
+// rebuilt index describes the same directories.
+//
+// It includes the pinned DSH home because that home is the built-in entry's
+// directory: moving the pin changes which sessions exist even when the
+// configured rows did not change.
+func Signature(sources []Source, pinnedDSHHome string) string {
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(pinnedDSHHome))
+	for _, src := range sources {
+		n := src.Normalize()
+		b.WriteString("\x00")
+		b.WriteString(n.ID)
+		b.WriteString("\x01")
+		b.WriteString(n.Runner)
+		b.WriteString("\x01")
+		b.WriteString(n.Home)
+	}
+	return b.String()
+}
+
+// Capabilities are what a runner's adapter can actually do.
+//
+// The board reads these instead of comparing a runner name to "dsh": an action
+// that is missing here is an action the UI does not render, and the endpoint
+// refuses it with 409. That is why adding a runner is a table entry and not a
+// hunt through call sites.
+type Capabilities struct {
+	// List reports whether sessions of this runner can be enumerated at all.
+	List bool
+	// Live reports whether liveness can be decided.
+	Live bool
+	// Transcript reports whether a session's rows can be projected.
+	Transcript bool
+	// Send reports whether a prompt can be delivered into a running session.
+	Send bool
+	// Command reports whether a slash command can be run in a session.
+	Command bool
+	// Swap reports whether a thread can be pointed at another session.
+	Swap bool
+	// Model reports whether a session's model can be changed.
+	Model bool
+	// Pause reports whether a suspended turn can be resumed.
+	Pause bool
+	// Web reports whether this runner has its own web application the preview can
+	// embed.
+	//
+	// It is a capability, not the address: a runner may have one and still have no
+	// address to hand out at this moment (the app is not serving, the port moved).
+	// Keeping the two apart is what lets a row stay previewable through a
+	// transcript while its embeddable view is temporarily absent, instead of
+	// answering both questions with one empty string.
+	Web bool
+}
+
+// capabilitiesFor is the whole per-runner difference the UI is allowed to see.
+func capabilitiesFor(runner string) Capabilities {
+	switch runner {
+	case sessionactivity.RunnerDSH:
+		return Capabilities{List: true, Live: true, Transcript: true, Send: true, Command: true, Swap: true, Model: true, Pause: true, Web: true}
+	case sessionactivity.RunnerCodex:
+		// Codex is readable end to end in this round: its rows and its phase.
+		// Writing into a Codex session is not wired yet, so the four write
+		// capabilities stay off and the UI has nothing to offer by mistake. It
+		// has no web application either: its interface is a terminal, so there
+		// is no address for a preview to frame.
+		return Capabilities{List: true, Live: true, Transcript: true}
+	case sessionactivity.RunnerGrok:
+		// Grok can be read live -- a status, a transcript -- but this build has no
+		// consumers.Log adapter for its store, so it cannot be enumerated. A table
+		// the UI trusts must not claim otherwise: buildEntry refuses grok, and a
+		// List that says yes and then answers ErrUnsupported is the table lying.
+		return Capabilities{Live: true, Transcript: true}
+	default:
+		return Capabilities{}
+	}
+}
+
+// CacheDirForSource is where one source's fold records live.
+//
+// The pinned DSH home keeps its records beside the sessions, which is where they
+// have always been and where the `consumers migrate` command looks. Any other
+// directory -- a second DSH home, a Codex home, a directory belonging to another
+// tool entirely -- gets its own place under the user cache, keyed by runner and
+// resolved home: writing into a foreign tool's tree is not ours to do, and two
+// Codex homes must not share records that are keyed by session id alone.
+func CacheDirForSource(src Source, pinnedDSHHome string) (string, error) {
+	return CacheDirForSourceIn(src, pinnedDSHHome, "")
+}
+
+// CacheDirForSourceIn is CacheDirForSource with the base of the user cache
+// replaced. An empty root means the platform's own user cache directory.
+func CacheDirForSourceIn(src Source, pinnedDSHHome, cacheRoot string) (string, error) {
+	n := src.Normalize()
+	if n.Runner == sessionactivity.RunnerDSH && n.Home != "" && sessionactivity.SameDir(n.Home, pinnedDSHHome) {
+		return filepath.Join(n.Home, "consumers"), nil
+	}
+	base := strings.TrimSpace(cacheRoot)
+	if base == "" {
+		var err error
+		base, err = os.UserCacheDir()
+		if err != nil {
+			return "", fmt.Errorf("sessionregistry: locate cache dir: %w", err)
+		}
+	}
+	return filepath.Join(base, filepath.FromSlash(consumers.CacheSuffix), n.Runner, homeDigest(n.Home)), nil
+}
+
+// homeDigest is a short stable hash of a home, so a path cannot be a directory
+// name and two homes never collide.
+func homeDigest(home string) string {
+	sum := sha256.Sum256([]byte(filepath.Clean(home)))
+	return hex.EncodeToString(sum[:6])
+}

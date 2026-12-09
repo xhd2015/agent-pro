@@ -13,6 +13,14 @@ const (
 	// not a message: its seq is the committed `message/edit` event's, and
 	// WithdrawnSeqs names the rows that left the model-visible history.
 	TranscriptWithdrawn = "withdrawn"
+	// TranscriptThinking is one reasoning block. A provider that encrypts its
+	// reasoning still emits the row, with Encrypted set and no text.
+	TranscriptThinking = "thinking"
+	// TranscriptRollback is the reader taking turns back. It is drawn with the
+	// withdrawn row's shape -- both say "history changed here" -- but it keeps its
+	// own kind, because "this message was edited out" and "the last turns are
+	// being retold" are different statements about the session.
+	TranscriptRollback = "rollback"
 )
 
 // TranscriptRow is one display line of a live session log.
@@ -26,6 +34,27 @@ type TranscriptRow struct {
 	// history. The row keeps its text because the log does: the reader draws it
 	// as a tombstone instead of pretending the message never existed.
 	Withdrawn bool `json:"withdrawn,omitempty"`
+	// Encrypted marks a row whose event exists but whose content cannot be
+	// provided. Text is always empty when this is set, and a reader must draw the
+	// row rather than drop it: an event that vanished from the transcript reads as
+	// a gap in the model's reasoning, not as "the provider withheld it".
+	//
+	// Deliberately not omitempty: "not encrypted" and "this payload did not say"
+	// are different answers, and only one of them is safe to render as text.
+	Encrypted bool `json:"encrypted"`
+	// Turns is how many turns a rollback took back; zero on every other kind. The
+	// sentence is the reader's, so the row carries the number and not a phrase.
+	Turns int64 `json:"turns,omitempty"`
+	// Pending marks a command row whose event has not finished: a /compact that
+	// was started and whose done has not arrived.
+	//
+	// It is a state, not a price. A surface used to infer "still running" from
+	// "no outcome and no text", which is also true of a fold that finished with
+	// nothing to count -- so a settled Codex compaction spun forever. The two are
+	// different facts and the row has to say which one it is.
+	//
+	// Always present: absent would put a reader back to guessing.
+	Pending bool `json:"pending"`
 	// WithdrawnSeqs is set on the marker row only: the seqs one edit removed.
 	WithdrawnSeqs []int64 `json:"withdrawnSeqs,omitempty"`
 }
@@ -204,6 +233,50 @@ func transcriptRow(event Event) (TranscriptRow, bool) {
 			return TranscriptRow{}, false
 		}
 		return TranscriptRow{Seq: event.Seq, Time: event.Time, Kind: TranscriptAssistant, Text: text}, true
+	case "compaction/summary":
+		// A summary that names its compaction belongs to dsh's own fold, which
+		// prices it from the checkpoint and owns the row. Answering here too would
+		// put an unpriced row beside the priced one for a single compaction.
+		//
+		// A summary with no compactionId is codex's: a rollout records that a fold
+		// happened but not what it folded, so the row says so and no more.
+		var data struct {
+			CompactionID string `json:"compactionId"`
+		}
+		if json.Unmarshal(event.Data, &data) != nil || strings.TrimSpace(data.CompactionID) != "" {
+			return TranscriptRow{}, false
+		}
+		// A rollout records that the fold happened and stops there. The row is
+		// finished and has no price: Pending stays false, and Text stays empty
+		// rather than borrowing a count from nowhere.
+		return TranscriptRow{Seq: event.Seq, Time: event.Time, Kind: TranscriptCommand}, true
+	case "turn/rollback":
+		var data struct {
+			Turns int64 `json:"turns"`
+		}
+		if json.Unmarshal(event.Data, &data) != nil {
+			return TranscriptRow{}, false
+		}
+		// The text is left to the reader: this row names a count, and the sentence
+		// that count belongs in is a UI string, not a log line.
+		return TranscriptRow{Seq: event.Seq, Time: event.Time, Kind: TranscriptRollback,
+			Turns: data.Turns}, true
+	case "reasoning/message":
+		// A reasoning event, plain or withheld. Empty text with the flag set is the
+		// withheld form; an empty row with no flag is not an event worth a line.
+		var data struct {
+			Text      string `json:"text"`
+			Encrypted bool   `json:"encrypted"`
+		}
+		if json.Unmarshal(event.Data, &data) != nil {
+			return TranscriptRow{}, false
+		}
+		text := strings.TrimSpace(data.Text)
+		if text == "" && !data.Encrypted {
+			return TranscriptRow{}, false
+		}
+		return TranscriptRow{Seq: event.Seq, Time: event.Time, Kind: TranscriptThinking,
+			Text: text, Encrypted: data.Encrypted}, true
 	case "tool/call", "command/run":
 		name, text := toolCallPreview(event)
 		if name == "" && text == "" {

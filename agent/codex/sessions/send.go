@@ -99,7 +99,7 @@ type SendOpts struct {
 	SendText func(sessionID, text string, opts iterm2.SendTextOptions, cfg *iterm2.SendTextConfig) error
 
 	OpenInNewWindow func(dir, followUp string) error
-	CodexBin         string
+	CodexBin        string
 	LookPath        func(file string) (string, error)
 	Env             []string
 
@@ -189,7 +189,7 @@ func (f *SendFake) SendOpts() *SendOpts {
 			}
 			return nil
 		},
-		CodexBin:     "/usr/local/bin/codex",
+		CodexBin:    "/usr/local/bin/codex",
 		AgentRunBin: "/usr/local/bin/agent-run",
 		LookPath: func(file string) (string, error) {
 			switch file {

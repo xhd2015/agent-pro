@@ -22,6 +22,14 @@ type record struct {
 	Next int64 `json:"next"`
 	// LastSeq is the last row read from the stream, so a gap is detectable.
 	LastSeq int64 `json:"lastSeq"`
+	// LastEventUnixMilli is the newest event row's own timestamp among the rows
+	// this fold has consumed.
+	//
+	// It is the one clock a human decision can be compared against, and it is
+	// deliberately not either of the two nearby times: the artifact's mtime moves
+	// when the file is rewritten or merely touched, and the header row's time is
+	// when the session was created. Zero means no row has been folded yet.
+	LastEventUnixMilli int64 `json:"lastEventUnixMilli,omitempty"`
 	// CaughtUp reports that the last read reached a clean end of file.
 	CaughtUp  bool                      `json:"caughtUp,omitempty"`
 	Consumers map[string]consumerRecord `json:"consumers,omitempty"`
@@ -150,6 +158,7 @@ func (r *record) snapshot(readBytes, folded, skipped int64) Snapshot {
 		Size:          r.Size,
 		LastSeq:       r.LastSeq,
 		CaughtUp:      r.CaughtUp,
+		LastEvent:     time.UnixMilli(r.LastEventUnixMilli),
 		Modified:      time.Unix(0, r.ModTimeUnixNano),
 		ReadBytes:     readBytes,
 		Folded:        folded,

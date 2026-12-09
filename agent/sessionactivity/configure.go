@@ -7,12 +7,19 @@ import (
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 )
 
-// Options pin the DSH home the activity folds read. The zero value keeps the
-// default resolution ($DSH_HOME, then ~/.dsh), which is what a process that owns
-// the default backend wants.
+// Options pin the homes the activity folds read. The zero value keeps every
+// runner's own default resolution ($DSH_HOME then ~/.dsh, $GROK_HOME then
+// ~/.grok, $CODEX_HOME then ~/.codex), which is what a process that owns the
+// default backends wants.
 type Options struct {
 	// Home is the DSH data directory. Empty means the default home.
 	Home string
+	// Sources lists every directory a caller may ask about. One entry per
+	// (runner, home) pair: a machine can hold two Codex data directories, and a
+	// single global home per runner cannot name both. Read and Follow answer for
+	// a runner's own default; ReadSource and FollowSource answer for an entry
+	// here.
+	Sources []Source
 }
 
 var (
@@ -35,8 +42,9 @@ var (
 // not coordinated with them.
 func Configure(next Options) {
 	next.Home = strings.TrimSpace(next.Home)
+	next.Sources = normalizeSources(next.Sources)
 	optionsMu.Lock()
-	changed := options.Home != next.Home
+	changed := options.Home != next.Home || !sameSources(options.Sources, next.Sources)
 	options = next
 	optionsMu.Unlock()
 	if !changed {
@@ -48,9 +56,60 @@ func Configure(next Options) {
 	})
 }
 
-// storeOptions is the DSH home the folds read, as one value.
+// storeOptions is the DSH home the folds read when no source names one, as one
+// value.
 func storeOptions() dshsessions.Options {
+	return storeOptionsFor("")
+}
+
+// storeOptionsFor is the store options for one directory of a runner. An empty
+// home is the process pin, which is what a caller with one directory means; a
+// named home is a directory the caller configured, and it must win, or a second
+// DSH home could never be read.
+func storeOptionsFor(home string) dshsessions.Options {
+	if home = strings.TrimSpace(home); home != "" {
+		return dshsessions.Options{Home: home}
+	}
 	optionsMu.RLock()
 	defer optionsMu.RUnlock()
 	return dshsessions.Options{Home: options.Home}
+}
+
+// normalizeSources trims every entry and drops the ones that name nothing.
+func normalizeSources(in []Source) []Source {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Source, 0, len(in))
+	for _, src := range in {
+		normalized := src.Normalize()
+		if normalized.Runner == "" {
+			continue
+		}
+		out = append(out, normalized)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// sameSources reports whether two source lists describe the same directories.
+func sameSources(a, b []Source) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// sourcesOption is the installed source list.
+func sourcesOption() []Source {
+	optionsMu.RLock()
+	defer optionsMu.RUnlock()
+	return options.Sources
 }

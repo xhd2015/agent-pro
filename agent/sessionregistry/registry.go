@@ -1,0 +1,682 @@
+package sessionregistry
+
+import (
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+
+	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
+	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
+	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
+	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+)
+
+// Session is one row a caller can render: a session in a source, described
+// without saying which runner wrote the file.
+type Session struct {
+	// SourceID is the configured entry this row came from.
+	SourceID string
+	Runner   string
+	Home     string
+	ID       string
+	Title    string
+	// Workspace is the directory the agent worked in, when the log records one.
+	Workspace string
+	// UpdatedAt is the log's last write, in milliseconds.
+	UpdatedAt int64
+	Live      bool
+	// Phase is the live phase word from sessionactivity.
+	Phase  string
+	Detail string
+	// Outcome is the last durable turn verdict, when the log carries one.
+	Outcome string
+}
+
+// Options configure a Registry.
+type Options struct {
+	// Sources are the directories to read, in the caller's order.
+	Sources []Source
+	// PinnedDSHHome is the DSH home this process writes to. Its fold records stay
+	// beside its sessions; every other source gets a record directory under the
+	// user cache. Empty means no source is the pinned one.
+	PinnedDSHHome string
+	// CacheRoot replaces the base of the user cache directory for sources that
+	// are not the pinned DSH home. Empty uses the platform default; a caller with
+	// a data dir of its own passes it here.
+	CacheRoot string
+	// Consumers extends the default fold set. Per-runner folds a caller owns --
+	// eluc's context, goal and presence folds -- go here, so the shared set stays
+	// the shared set.
+	Consumers []consumers.Consumer
+	// Parallelism is the worker count for a multi-session fold. Zero uses the
+	// bus default.
+	Parallelism int
+	// DSHRecent reads one DSH home's newest headers. Empty reads the store
+	// directly, which is what a process with no opinion wants; a caller that
+	// already owns a cheaper header index (eluc has one, with a test seam over
+	// it) passes it here so the pinned home is listed by the same function as
+	// every other directory instead of by a second one beside it.
+	DSHRecent func(home string, limit int) ([]dshsessions.Summary, error)
+	// OpenDSH opens one DSH home's store. Empty opens it directly; a caller with
+	// a store factory of its own (eluc reports a boot error through its own
+	// entry point) passes it here so the pinned home is opened the same way it
+	// is opened everywhere else in that process.
+	OpenDSH func(home string) (*dshsessions.Store, error)
+	// DSHLive reports which sessions of one DSH home hold a write lease. Empty
+	// scans the home directly.
+	DSHLive func(home string) (map[string]bool, error)
+}
+
+// Registry is the process-wide index over the configured sources.
+type Registry struct {
+	sources     []Source
+	pinned      string
+	cacheRoot   string
+	extra       []consumers.Consumer
+	parallel    int
+	dshRecentFn func(home string, limit int) ([]dshsessions.Summary, error)
+	openDSH     func(home string) (*dshsessions.Store, error)
+	dshLive     func(home string) (map[string]bool, error)
+
+	mu      sync.Mutex
+	entries map[string]*entry
+}
+
+// entry is one source with its adapter and its fold bus.
+type entry struct {
+	source Source
+	caps   Capabilities
+	log    consumers.Log
+	bus    *consumers.Bus
+	cache  string
+}
+
+// New builds a registry over the sources.
+//
+// One entry per source, and an entry that cannot be built is kept with its error
+// rather than dropped: a caller must be able to say "this directory is broken"
+// instead of silently showing fewer sessions than the operator configured.
+func New(opts Options) *Registry {
+	registry := &Registry{
+		sources:     make([]Source, 0, len(opts.Sources)),
+		pinned:      strings.TrimSpace(opts.PinnedDSHHome),
+		cacheRoot:   strings.TrimSpace(opts.CacheRoot),
+		extra:       opts.Consumers,
+		parallel:    opts.Parallelism,
+		dshRecentFn: opts.DSHRecent,
+		openDSH:     opts.OpenDSH,
+		dshLive:     opts.DSHLive,
+		entries:     map[string]*entry{},
+	}
+	seen := map[string]bool{}
+	for _, src := range opts.Sources {
+		normalized := src.Normalize()
+		if normalized.Runner == "" {
+			continue
+		}
+		if normalized.ID == "" {
+			normalized.ID = sessionactivity.SourceID(normalized.Runner, normalized.Home)
+		}
+		if seen[normalized.ID] {
+			continue
+		}
+		seen[normalized.ID] = true
+		registry.sources = append(registry.sources, normalized)
+	}
+	return registry
+}
+
+// Sources lists the configured entries, in order.
+func (r *Registry) Sources() []Source {
+	if r == nil {
+		return nil
+	}
+	out := make([]Source, len(r.sources))
+	copy(out, r.sources)
+	return out
+}
+
+// Source resolves one configured entry.
+func (r *Registry) Source(id string) (Source, bool) {
+	if r == nil {
+		return Source{}, false
+	}
+	id = strings.TrimSpace(id)
+	for _, src := range r.sources {
+		if src.ID == id {
+			return src, true
+		}
+	}
+	return Source{}, false
+}
+
+// Caps answers what one source's runner can do.
+func (r *Registry) Caps(sourceID string) Capabilities {
+	src, ok := r.Source(sourceID)
+	if !ok {
+		return Capabilities{}
+	}
+	return capabilitiesFor(src.Runner)
+}
+
+// CapsForRunner answers what a runner can do, whoever configured it.
+func CapsForRunner(runner string) Capabilities {
+	return capabilitiesFor(strings.ToLower(strings.TrimSpace(runner)))
+}
+
+// Read answers one session's activity, in the source it was found in.
+func (r *Registry) Read(sourceID, sessionID string) (sessionactivity.Snapshot, error) {
+	src, ok := r.Source(sourceID)
+	if !ok {
+		return sessionactivity.Snapshot{}, fmt.Errorf("unknown session source: %s", sourceID)
+	}
+	if !capabilitiesFor(src.Runner).Live {
+		return sessionactivity.Snapshot{}, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
+	}
+	snap, err := sessionactivity.ReadSource(sessionactivitySource(src), sessionID)
+	if err != nil {
+		return snap, err
+	}
+	if snap.Home == "" {
+		snap.Home = src.Home
+	}
+	// One phase function, two readers.
+	//
+	// A runner with a daemon (DSH) answers liveness better than any log can: the
+	// registry knows a turn is running, and the tail knows whether it is
+	// thinking, responding or calling a tool. That answer wins, and the fold is
+	// consulted only when it abstains.
+	//
+	// A runner with no daemon has no such answer to give: the last-message
+	// classifier it falls back on cannot tell an interrupted turn from a finished
+	// one. There the fold decides whenever it is fresh, and the classifier is the
+	// cold-cache answer.
+	preferFold := src.Runner != sessionactivity.RunnerDSH
+	if preferFold || snap.Unanswered {
+		if folded, ok := r.phaseOf(src, sessionID); ok {
+			// The fold decides the phase; it does not know where the session
+			// lives or what it is called. Returning it alone threw away the
+			// workspace and title the chat reader had just read, which is why a
+			// Codex row showed neither while its rollout carried both.
+			if folded.Workspace == "" {
+				folded.Workspace = snap.Workspace
+			}
+			if folded.Title == "" {
+				folded.Title = snap.Title
+			}
+			if folded.UpdatedAt == 0 {
+				folded.UpdatedAt = snap.UpdatedAt
+			}
+			if folded.Provider == "" {
+				folded.Provider = snap.Provider
+			}
+			if folded.Model == "" {
+				folded.Model = snap.Model
+			}
+			return folded, nil
+		}
+	}
+	// The phase came from the tail, but the clock is the fold's: a caller
+	// comparing a human decision against "when did anything last happen" must get
+	// the same answer whichever reader decided the word.
+	if snap.LastEventAt == 0 {
+		if at, ok := r.lastEventAt(src, sessionID); ok {
+			snap.LastEventAt = at
+		}
+	}
+	return snap, nil
+}
+
+// phaseOf answers a session's phase from its own directory's fold.
+//
+// It is the middle layer doing its job: one fold set over one log, mapped onto
+// the same phase words. It reports false when the fold is not fresh, because an
+// answer that has not caught up is not a phase.
+func (r *Registry) phaseOf(src Source, sessionID string) (sessionactivity.Snapshot, bool) {
+	entry, err := r.entryFor(src.ID)
+	if err != nil {
+		return sessionactivity.Snapshot{}, false
+	}
+	snap, syncErr := entry.bus.Sync(sessionID)
+	if syncErr != nil || !snap.Fresh {
+		return sessionactivity.Snapshot{}, false
+	}
+	return phaseOfSnapshot(src, sessionID, snap)
+}
+
+// lastEventAt answers one session's folded clock without deciding its phase.
+//
+// It is the same fold the phase uses, so the two cannot disagree, and it answers
+// for a session the tail classifier settled -- the tail says what the last row
+// means, not when it arrived.
+func (r *Registry) lastEventAt(src Source, sessionID string) (int64, bool) {
+	if !capabilitiesFor(src.Runner).List {
+		return 0, false
+	}
+	entry, err := r.entryFor(src.ID)
+	if err != nil {
+		return 0, false
+	}
+	snap, syncErr := entry.bus.Sync(sessionID)
+	if syncErr != nil {
+		return 0, false
+	}
+	return snap.LastEventAt()
+}
+
+// phaseOfSnapshot is phaseOf for a fold this caller already synced, which is what
+// a listing has: one pass over the newest sessions answers every row.
+func phaseOfSnapshot(src Source, sessionID string, snap consumers.Snapshot) (sessionactivity.Snapshot, bool) {
+	phase, detail, live, decided := phaseFromOutcome(snap)
+	if !decided {
+		return sessionactivity.Snapshot{}, false
+	}
+	out := sessionactivity.Snapshot{
+		Runner:    src.Runner,
+		SessionID: sessionID,
+		Home:      src.Home,
+		Kind:      phase,
+		Detail:    detail,
+		Live:      live,
+		Outcome:   outcomeOf(snap),
+	}
+	if at, ok := snap.LastEventAt(); ok {
+		out.LastEventAt = at
+	}
+	return out, true
+}
+
+// ReadByHome answers one session's activity for a directory the caller was
+// configured with, addressed by runner and path.
+//
+// It is the reader a caller that keys its own cache by (runner, home) uses: the
+// source id is an internal detail, and resolving it here keeps the "configured
+// directory" rule in one place. A directory that is not configured is still
+// answerable -- the runner's own home always is -- but then there is no fold to
+// fall back on, so the answer is whatever the runner's reader says.
+func (r *Registry) ReadByHome(runner, home, sessionID string) (sessionactivity.Snapshot, error) {
+	runner = strings.ToLower(strings.TrimSpace(runner))
+	home = strings.TrimSpace(home)
+	if r != nil {
+		for _, src := range r.Sources() {
+			if src.Runner != runner {
+				continue
+			}
+			if sessionactivity.SameDir(src.Home, home) {
+				return r.Read(src.ID, sessionID)
+			}
+		}
+	}
+	return sessionactivity.ReadSource(sessionactivity.Source{Runner: runner, Home: home}, sessionID)
+}
+
+// LastEventAt answers when the newest event row of one session happened, in Unix
+// milliseconds, and whether the fold has read a row at all.
+//
+// It is the registry's own clock, not the artifact's: a caller comparing a human
+// decision against "when did anything last happen here" must get the fold's
+// answer, and the activity reader it already calls may have decided the phase
+// from the tail instead. Asking here keeps one answer for one log.
+func (r *Registry) LastEventAt(runner, home, sessionID string) (int64, bool) {
+	runner = strings.ToLower(strings.TrimSpace(runner))
+	home = strings.TrimSpace(home)
+	if r == nil || sessionID == "" {
+		return 0, false
+	}
+	for _, src := range r.Sources() {
+		if src.Runner != runner {
+			continue
+		}
+		if home == "" || sessionactivity.SameDir(src.Home, home) {
+			return r.lastEventAt(src, sessionID)
+		}
+	}
+	return 0, false
+}
+
+// Bus returns the fold bus of one source. There is one per directory, so a
+// caller that wants the pinned DSH home's folds gets the same bus the registry
+// lists that home with -- not a second copy over the same logs.
+func (r *Registry) Bus(sourceID string) (*consumers.Bus, error) {
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return nil, err
+	}
+	return entry.bus, nil
+}
+
+// Peek answers from a fold this process already caught up, and never reads the
+// log. It is Registry.Fold for one session, and the answer is the same one
+// every other caller of that directory sees.
+func (r *Registry) Peek(sourceID, sessionID string) (consumers.Snapshot, bool) {
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return consumers.Snapshot{}, false
+	}
+	return entry.bus.Peek(sessionID)
+}
+
+// Built reports whether the entry of a source already exists, without building
+// it: a caller asking a cheap question must not pay for the store and the fold
+// cache on a request that only wanted a count.
+func (r *Registry) Built(sourceID string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.entries[sourceID]
+	return ok
+}
+
+// Fold syncs the shared folds for one source's sessions and returns the raw
+// snapshots. A caller that owns a fold reads its state from here.
+func (r *Registry) Fold(sourceID string, sessionIDs []string) map[string]consumers.Snapshot {
+	if len(sessionIDs) == 0 {
+		return nil
+	}
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return nil
+	}
+	return entry.bus.SyncAll(sessionIDs)
+}
+
+// EntryErrors reports, per source id, why it could not be opened. Sources that
+// opened fine are absent.
+func (r *Registry) EntryErrors() map[string]string {
+	out := map[string]string{}
+	for _, src := range r.Sources() {
+		if _, err := r.entryFor(src.ID); err != nil {
+			out[src.ID] = err.Error()
+		}
+	}
+	return out
+}
+
+// List returns the newest sessions of one source, with the folded facts a board
+// row needs.
+func (r *Registry) List(sourceID string, limit int) ([]Session, error) {
+	src, ok := r.Source(sourceID)
+	if !ok {
+		return nil, fmt.Errorf("unknown session source: %s", sourceID)
+	}
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return nil, err
+	}
+	if !entry.caps.List {
+		return nil, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
+	}
+	// A source is a directory. One that is not there answers nothing, and saying
+	// so is the difference between "this directory is gone" and "it holds no
+	// sessions" -- two states a reader must not confuse.
+	if src.Home != "" {
+		info, statErr := os.Stat(src.Home)
+		if statErr != nil {
+			return nil, fmt.Errorf("session source %s: %w", src.ID, statErr)
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("session source %s: %s is not a directory", src.ID, src.Home)
+		}
+	}
+	switch src.Runner {
+	case sessionactivity.RunnerDSH:
+		return r.listDSH(src, entry, limit)
+	case sessionactivity.RunnerCodex:
+		return r.listCodex(src, entry, limit)
+	default:
+		return nil, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
+	}
+}
+
+func (r *Registry) listDSH(src Source, entry *entry, limit int) ([]Session, error) {
+	summaries, err := r.dshRecent(src.Home, limit)
+	if err != nil {
+		return nil, err
+	}
+	live, liveErr := r.dshLiveIDs(src.Home)
+	if liveErr != nil {
+		live = map[string]bool{}
+	}
+	ids := make([]string, 0, len(summaries))
+	for _, item := range summaries {
+		ids = append(ids, item.ID)
+	}
+	snapshots := entry.bus.SyncAll(ids)
+	out := make([]Session, 0, len(summaries))
+	for _, item := range summaries {
+		row := Session{
+			SourceID:  src.ID,
+			Runner:    src.Runner,
+			Home:      src.Home,
+			ID:        item.ID,
+			Title:     item.Title,
+			Workspace: item.Cwd,
+			UpdatedAt: item.UpdatedAt,
+			Live:      live[item.ID],
+		}
+		if snap, ok := snapshots[item.ID]; ok {
+			if title := snap.Title(); title != "" {
+				row.Title = title
+			}
+			row.Outcome = outcomeOf(snap)
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+func (r *Registry) listCodex(src Source, entry *entry, limit int) ([]Session, error) {
+	rollouts, err := codexsessions.ScanRollouts(src.Home)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(rollouts, func(i, j int) bool { return rollouts[i].UpdatedAt > rollouts[j].UpdatedAt })
+	if limit > 0 && len(rollouts) > limit {
+		rollouts = rollouts[:limit]
+	}
+	ids := make([]string, 0, len(rollouts))
+	for _, rollout := range rollouts {
+		ids = append(ids, rollout.ID)
+	}
+	// One pass over the newest sessions: the title, the turn state and the token
+	// figures all come from the same rows, folded once.
+	snapshots := entry.bus.SyncAll(ids)
+	out := make([]Session, 0, len(rollouts))
+	for _, rollout := range rollouts {
+		row := Session{
+			SourceID:  src.ID,
+			Runner:    src.Runner,
+			Home:      src.Home,
+			ID:        rollout.ID,
+			Workspace: rollout.CWD,
+			UpdatedAt: rollout.UpdatedAt,
+		}
+		if snap, ok := snapshots[rollout.ID]; ok {
+			if title := snap.Title(); title != "" {
+				row.Title = title
+			} else if title := CodexTitle(snap); title != "" {
+				row.Title = title
+			}
+			row.Outcome = outcomeOf(snap)
+			// The same phase function the card reads: a row and its detail must
+			// not be able to disagree about the same session.
+			if phase, ok := phaseOfSnapshot(src, rollout.ID, snap); ok {
+				row.Phase, row.Detail, row.Live = string(phase.Kind), phase.Detail, phase.Live
+			}
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// phaseFromOutcome maps the folded turn state onto a phase word.
+//
+// It is shared by every runner whose phase comes from its own log rather than
+// from a daemon: a running turn is live, a closed one is settled, and an
+// interrupted one is neither running nor idle. A fold that has not caught up
+// answers nothing, because a stale turn is not a phase.
+func phaseFromOutcome(snap consumers.Snapshot) (kind sessionactivity.Kind, detail string, live bool, ok bool) {
+	var outcome consumers.OutcomeState
+	hasOutcome := snap.Value(consumers.OutcomeID, &outcome)
+	if hasOutcome && outcome.Running {
+		return sessionactivity.Thinking, "", true, true
+	}
+	if !snap.Fresh {
+		return "", "", false, false
+	}
+	if !hasOutcome {
+		return sessionactivity.Idle, "", false, true
+	}
+	switch outcome.Last {
+	case consumers.OutcomeAborted:
+		return sessionactivity.Aborted, "", false, true
+	case consumers.OutcomeInterrupted:
+		return sessionactivity.ErrorKind, consumers.OutcomeInterrupted, false, true
+	case consumers.OutcomeError:
+		detail = ""
+		if outcome.Error != nil {
+			detail = outcome.Error.Message
+		}
+		return sessionactivity.ErrorKind, detail, false, true
+	default:
+		return sessionactivity.Idle, "", false, true
+	}
+}
+
+// outcomeOf renders the last durable turn verdict of a fold.
+func outcomeOf(snap consumers.Snapshot) string {
+	var outcome consumers.OutcomeState
+	if !snap.Value(consumers.OutcomeID, &outcome) {
+		return ""
+	}
+	if outcome.Running {
+		return "running"
+	}
+	return outcome.Last
+}
+
+// entryFor builds (once) the adapter and bus of one source.
+func (r *Registry) entryFor(sourceID string) (*entry, error) {
+	src, ok := r.Source(sourceID)
+	if !ok {
+		return nil, fmt.Errorf("unknown session source: %s", sourceID)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cached, ok := r.entries[src.ID]; ok {
+		if cached == failedEntry {
+			return nil, fmt.Errorf("session source %s failed to open", src.ID)
+		}
+		return cached, nil
+	}
+	built, err := r.buildEntry(src)
+	if err != nil {
+		r.entries[src.ID] = failedEntry
+		return nil, err
+	}
+	r.entries[src.ID] = built
+	return built, nil
+}
+
+// failedEntry marks a source whose adapter could not be built, so the failure is
+// reported once per source instead of retried on every row.
+var failedEntry = &entry{}
+
+func (r *Registry) buildEntry(src Source) (*entry, error) {
+	caps := capabilitiesFor(src.Runner)
+	if !caps.List {
+		return nil, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
+	}
+	cache, err := CacheDirForSourceIn(src, r.pinned, r.cacheRoot)
+	if err != nil {
+		return nil, err
+	}
+	var log consumers.Log
+	switch src.Runner {
+	case sessionactivity.RunnerDSH:
+		store, storeErr := r.openDSHStore(src.Home)
+		if storeErr != nil {
+			return nil, storeErr
+		}
+		log = store
+	case sessionactivity.RunnerCodex:
+		log = codexsessions.NewLog(src.Home, cache)
+	default:
+		return nil, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
+	}
+	// The default folds plus this layer's own per-runner ones, then whatever the
+	// caller registered. A runner-specific fold belongs here rather than in the
+	// caller because it describes a gap in that runner's vocabulary.
+	registered := append(consumers.Defaults(), r.extra...)
+	if src.Runner == sessionactivity.RunnerCodex {
+		registered = append(registered, codexTitle())
+	}
+	bus, err := consumers.New(log, consumers.Options{
+		Dir:         cache,
+		Consumers:   registered,
+		Home:        src.Home,
+		Parallelism: r.parallel,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &entry{source: src, caps: caps, log: log, bus: bus, cache: cache}, nil
+}
+
+// dshRecent is the recent-header read of one DSH home.
+func (r *Registry) dshRecent(home string, limit int) ([]dshsessions.Summary, error) {
+	if r.dshRecentFn != nil {
+		return r.dshRecentFn(home, limit)
+	}
+	store, err := r.openDSHStore(home)
+	if err != nil {
+		return nil, err
+	}
+	items, _, err := store.ListRecent(limit)
+	return items, err
+}
+
+// dshLiveIDs reports the sessions of one DSH home that hold a write lease.
+func (r *Registry) dshLiveIDs(home string) (map[string]bool, error) {
+	if r.dshLive != nil {
+		return r.dshLive(home)
+	}
+	rows, err := dshsessions.ListLive(&dshsessions.ListLiveOpts{Root: home})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if row.ID != "" {
+			out[row.ID] = true
+		}
+	}
+	return out, nil
+}
+
+// openDSHStore opens one DSH home, through the caller's factory when it has one.
+func (r *Registry) openDSHStore(home string) (*dshsessions.Store, error) {
+	if r.openDSH != nil {
+		return r.openDSH(home)
+	}
+	return dshsessions.NewStore(dshsessions.Options{Home: home})
+}
+
+// CacheDir reports one source's fold record directory, for diagnostics.
+func (r *Registry) CacheDir(sourceID string) string {
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return ""
+	}
+	return entry.cache
+}
+
+// sessionactivitySource is the source as the activity reader takes it. The two
+// types are the same type, so this only names the intent at the call site.
+func sessionactivitySource(src Source) Source {
+	return src
+}
