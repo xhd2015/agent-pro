@@ -52,7 +52,28 @@ type Message struct {
 	// Pending marks a command row that has started and not finished. A finished
 	// fold with nothing to count is not pending -- it is settled and unpriced,
 	// which is a different thing and reads differently.
+	//
+	// It carries the same meaning on a tool row: the call is in the log and its
+	// result is not. Without it a reader has to guess from "no outcome and no
+	// text", which also describes a call that settled with nothing to show.
 	Pending bool `json:"pending"`
+	// Error marks a tool row whose result said isError. It is the log's answer,
+	// not something inferred from the result text.
+	Error bool `json:"error,omitempty"`
+	// Interrupted marks a tool row whose turn settled without a result: the call
+	// is in the log and the answer never arrived. It is not a failure -- nothing
+	// reported one -- and it is not running any more.
+	Interrupted bool `json:"interrupted,omitempty"`
+	// DurationMs is how long a settled tool call took, from the two events'
+	// times. Zero while running, and zero on rows that are not tool calls.
+	DurationMs int64 `json:"durationMs,omitempty"`
+	// FilePath is the file a tool call named, when it names one (read, read_image,
+	// write, edit). It is the argument as written, not resolved against the
+	// checkout: the reader anchors it the same way it anchors a present link.
+	FilePath string `json:"filePath,omitempty"`
+	// ToolImage is the image a read_image result carries, so a reader can show
+	// the picture it read instead of only the path.
+	ToolImage *ToolImage `json:"toolImage,omitempty"`
 	// Job is the background job a tool row started, when there is one. It rides
 	// on the tool row instead of taking a row of its own: a job is not a separate
 	// call, it is how that call continued, and a second row made readers count
@@ -70,6 +91,18 @@ type Job struct {
 	Kind      string `json:"kind,omitempty"`
 	StartedAt int64  `json:"startedAt,omitempty"`
 	SettledAt int64  `json:"settledAt,omitempty"`
+}
+
+// ToolImage is the picture a read_image result produced. AttachmentID is the
+// content address the attachment store already keeps, so a reader serves the
+// bytes from there instead of decoding the log again.
+type ToolImage struct {
+	AttachmentID string `json:"attachmentId,omitempty"`
+	MimeType     string `json:"mimeType,omitempty"`
+	Bytes        int64  `json:"bytes,omitempty"`
+	Width        int64  `json:"width,omitempty"`
+	Height       int64  `json:"height,omitempty"`
+	Name         string `json:"name,omitempty"`
 }
 
 // Injection names the context a user-role request carried besides the human

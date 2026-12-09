@@ -58,9 +58,16 @@ type viewTailCursor struct {
 	// jobs attaches each background job to the tool row that started it, the
 	// same fold the batch projection runs. Without it the window and the batch
 	// read disagreed about the same log: only one of them carried the job line.
-	jobs       *jobFold
-	sawOutcome bool // this window holds a turn event, so its Outcome is final
-	pinned     bool // rows backing array is referenced by a published View
+	jobs *jobFold
+	// toolResults is what each answer said, by callId. A window can be split
+	// between a call and its answer, and the answer arrives first; keeping it
+	// here is what lets the prepended call stop saying "running".
+	toolResults map[string]toolFact
+	// lastTurnEnd is the newest turn/end this cursor has folded. A call that
+	// started before it and never got an answer was abandoned by that turn.
+	lastTurnEnd int64
+	sawOutcome  bool // this window holds a turn event, so its Outcome is final
+	pinned      bool // rows backing array is referenced by a published View
 	// retained is the payload this cursor keeps, in bytes. It is computed when
 	// the view is rebuilt and read by the cache's byte budget, so eviction does
 	// not have to walk every row on every insert.
@@ -492,6 +499,23 @@ func (c *viewTailCursor) prepend(earlier *viewTailCursor) {
 	c.jobs = mergeJobFold(earlier.jobs, c.jobs, offset)
 	c.rows = rows
 	c.pinned = false
+	// The two segments met at a frame boundary, and that boundary may have
+	// fallen between a call and its answer. Answers seen on either side are
+	// reapplied now that the rows and their call identity are in one place --
+	// the same repair the ask fold does above for a question and its answer.
+	if earlier.toolResults != nil {
+		if c.toolResults == nil {
+			c.toolResults = map[string]toolFact{}
+		}
+		for callID, fact := range earlier.toolResults {
+			c.toolResults[callID] = fact
+		}
+	}
+	if earlier.lastTurnEnd > c.lastTurnEnd {
+		c.lastTurnEnd = earlier.lastTurnEnd
+	}
+	applyToolFacts(rows, c.jobs.calls, c.toolResults)
+	settleToolsBeforeTurnEnd(rows, c.lastTurnEnd)
 	// The answer row sits in the newer segment while its question is now in the
 	// earlier one, so the prepended ask rows need the known answers reapplied.
 	for callID, list := range answers {
@@ -607,6 +631,23 @@ func (c *viewTailCursor) applyEvent(event Event) {
 	if c.jobs.apply(&c.rows, event) {
 		return
 	}
+	// A result writes into the call's row instead of taking one, so the row's
+	// state and duration come from the same fold that already knows where that
+	// row is. The rows are shared with the published View, so the write is on a
+	// copy -- the same rule a withdrawal follows.
+	if isToolResultEvent(event) {
+		// Keep the answer even when its call is not here yet: a later page can
+		// bring that call in, and the pane must not then call it running.
+		if callID, fact := factFor(event); callID != "" {
+			if c.toolResults == nil {
+				c.toolResults = map[string]toolFact{}
+			}
+			c.toolResults[callID] = fact
+		}
+		c.copyRowsBeforeWrite()
+		applyToolResult(c.rows, c.jobs.calls, event)
+		return
+	}
 	if c.compact == nil {
 		c.compact = &compactionFold{}
 	}
@@ -636,7 +677,15 @@ func (c *viewTailCursor) applyEvent(event Event) {
 			c.byCall[row.Ask.CallID] = row.Ask
 			c.byCallAt[row.Ask.CallID] = len(c.rows)
 		}
+		markToolRowPending(&row, event)
 		c.rows = append(c.rows, row)
+	}
+	if event.Type == "turn/end" {
+		if event.Time > c.lastTurnEnd {
+			c.lastTurnEnd = event.Time
+		}
+		c.copyRowsBeforeWrite()
+		settleInterruptedTools(c.rows, c.jobs.calls)
 	}
 }
 

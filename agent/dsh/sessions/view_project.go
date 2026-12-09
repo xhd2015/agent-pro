@@ -30,6 +30,11 @@ func Project(events []Event) []Message {
 		if jobs.apply(&out, event) {
 			continue
 		}
+		// A result answers a call that is already a row. It is not a row of its
+		// own, so it writes into that row and stops here.
+		if applyToolResult(out, jobs.calls, event) {
+			continue
+		}
 		// A turn that opens after a pause continues it: the same row becomes
 		// Resumed instead of leaving a second, separate record.
 		if event.Type == "turn/start" {
@@ -70,18 +75,30 @@ func Project(events []Event) []Message {
 		default:
 			before := len(out)
 			out = append(out, projectEvent(event)...)
-			// Remember where each tool call landed, so a job/registered that names
-			// it can find it. The transcript row does not carry the callId, and
-			// adding one there would change a shape every reader shares for the
+			// Every tool row starts out as "started, no answer yet": a row without
+			// an id is still a call the turn has to answer or abandon. Separately,
+			// remember where each call landed, so a job/registered or a result that
+			// names it can find it. The transcript row does not carry the callId,
+			// and adding one there would change a shape every reader shares for the
 			// benefit of one event.
-			if id := eventCallID(event); id != "" {
-				for i := before; i < len(out); i++ {
-					if out[i].Kind == TranscriptTool {
+			id := eventCallID(event)
+			for i := before; i < len(out); i++ {
+				if out[i].Kind != TranscriptTool {
+					continue
+				}
+				markToolRowPending(&out[i], event)
+				if id != "" {
+					if _, seen := jobs.calls[id]; !seen {
 						jobs.calls[id] = i
-						break
 					}
 				}
 			}
+		}
+		// A turn that ends leaves no answer for the calls it never finished. The
+		// rows said "running" because that was all the log said; now the log says
+		// the turn is over, so they say the answer never came.
+		if event.Type == "turn/end" {
+			settleInterruptedTools(out, jobs.calls)
 		}
 	}
 	byCall := map[string]*Ask{}
