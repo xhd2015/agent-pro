@@ -2,11 +2,13 @@ package sessions
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -464,5 +466,121 @@ func TestViewTailColdWindowAppliesWithdrawal(t *testing.T) {
 	}
 	if len(bySeq[3].WithdrawnSeqs) != 2 {
 		t.Fatalf("marker = %+v", bySeq[3])
+	}
+}
+
+// An abandoned load must not block every later reader of that log.
+//
+// viewTail records an in-flight load in viewTails.inflight and waiters block on
+// its `done` channel. When the loader panics, the panic is recovered far above
+// -- net/http does it for a handler -- so an epilogue written inline at the end
+// never runs: the entry stayed, its channel never closed, and every later request
+// for that one log parked on `<-flight.done` until its own client gave up. Other
+// sessions kept working, which is what made it look like a broken session rather
+// than a broken reader. The window is per-log, so the damage was too.
+//
+// This drives the panic directly, since the missing release is only observable
+// on the path that used to skip it.
+func TestViewTailReleasesTheFlightAfterAPanic(t *testing.T) {
+	ResetInspectCache()
+	root := t.TempDir()
+	id := "s-tail-panic-flight"
+	// A zstd log past coldTailMin, because only the windowed reader consults
+	// `want` -- and `want` is the one callback the load runs while it holds the
+	// flight, which is where the panic has to happen to be on the real path.
+	var blob []byte
+	blob = append(blob, zstdFrameTB(t, header(id))...)
+	chunk := ""
+	for seq := 0; seq < 4000; seq++ {
+		words := make([]string, 32)
+		for i := range words {
+			words[i] = fmt.Sprintf("%08x", (uint64(seq)*2654435761+uint64(i)*40503)&0xffffffff)
+		}
+		chunk += row("user/message", seq, fmt.Sprintf(`{"source":{"kind":"user"},"content":[{"type":"text","text":"%s-%d"}]}`, strings.Join(words, " "), seq))
+		if seq%100 == 0 {
+			blob = append(blob, zstdFrameTB(t, chunk)...)
+			chunk = ""
+		}
+	}
+	if chunk != "" {
+		blob = append(blob, zstdFrameTB(t, chunk)...)
+	}
+	put(t, root, id, "session.v3.jsonl.zstd", string(blob))
+	if int64(len(blob)) <= coldTailMin {
+		t.Fatalf("log=%d bytes should exceed the cold tail window", len(blob))
+	}
+	store := Store{Root: root}
+	key := viewTailKeyForTest(t, root, id)
+
+	panicked := func() (did bool) {
+		defer func() { did = recover() != nil }()
+		_, _ = store.viewTail(id, 50, func(*viewTailCursor) bool {
+			panic("the load died holding its flight")
+		}, false)
+		return false
+	}()
+	if !panicked {
+		t.Fatal("the fixture did not reach the panicking load")
+	}
+
+	// Whatever the panic left behind, the entry has to be gone and its channel
+	// closed, or the next reader of this log parks on it forever.
+	viewTails.mu.Lock()
+	leftover := viewTails.inflight[key]
+	viewTails.mu.Unlock()
+	if leftover != nil {
+		select {
+		case <-leftover.done:
+			t.Fatal("a panicking load left its flight in the in-flight map")
+		default:
+			t.Fatal("a panicking load left a flight whose done channel is still open")
+		}
+	}
+
+	// And the proof that matters: the next reader answers instead of hanging.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := store.ViewTail(id, 50); err != nil {
+			t.Errorf("the log did not recover after the panic: %v", err)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a later reader blocked on the flight the panic abandoned")
+	}
+}
+
+// viewTailKeyForTest is the cache key viewTail uses for one session's log.
+func viewTailKeyForTest(t *testing.T, root, id string) string {
+	t.Helper()
+	store := Store{Root: root}
+	selected, err := store.lookupArtifact(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return selected.path
+}
+
+// settle is idempotent, which is what lets the epilogue be deferred: the normal
+// return publishes and the deferred release publishes again, and closing `done`
+// twice would panic.
+func TestViewTailFlightSettleIsIdempotent(t *testing.T) {
+	flight := &viewTailFlight{done: make(chan struct{})}
+	first := &View{Summary: Summary{Title: "first"}}
+	flight.settle(first, nil)
+	// A second call must be a no-op, including past the first's outcome.
+	flight.settle(&View{Summary: Summary{Title: "second"}}, errors.New("late"))
+	if flight.view != first {
+		t.Fatalf("a second settle overwrote the outcome: %q", flight.view.Summary.Title)
+	}
+	if flight.err != nil {
+		t.Fatalf("a second settle set an error: %v", flight.err)
+	}
+	select {
+	case <-flight.done:
+	default:
+		t.Fatal("settle did not close done")
 	}
 }

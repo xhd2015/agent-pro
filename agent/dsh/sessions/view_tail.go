@@ -67,10 +67,29 @@ type viewTailCursor struct {
 	retained int
 }
 
+// viewTailFlight is one in-flight load of one log, and the waiters parked on it.
+//
+// `done` is closed through `once`, never directly. A load can leave without
+// reaching its own epilogue -- a panic in the decoder is recovered far above, by
+// net/http, and no deferred code of ours runs if the close is written inline
+// there -- and a `done` that is never closed parks every later reader of this log
+// forever. `once` makes the close idempotent so the epilogue can be deferred
+// without risking a double close.
 type viewTailFlight struct {
 	done chan struct{}
+	once sync.Once
 	view *View
 	err  error
+}
+
+// settle publishes the outcome and wakes the waiters. Safe to call more than
+// once; the first call wins.
+func (f *viewTailFlight) settle(view *View, err error) {
+	f.once.Do(func() {
+		f.view = view
+		f.err = err
+		close(f.done)
+	})
 }
 
 var viewTails = struct {
@@ -173,6 +192,20 @@ func (s *Store) viewTail(id string, keep int, want func(*viewTailCursor) bool, w
 		flight := &viewTailFlight{done: make(chan struct{})}
 		viewTails.inflight[key] = flight
 		viewTails.mu.Unlock()
+		// Every way out of this load releases the flight, including a panic.
+		// Writing the release at the end instead is what let a recovered panic
+		// leave the entry behind with its `done` unclosed, and every later reader
+		// of this one log then waited on that channel until its client gave up.
+		// A panicking load publishes no view: the waiters retry and build it
+		// themselves, which is the same answer the error path gives.
+		defer func() {
+			viewTails.mu.Lock()
+			if viewTails.inflight[key] == flight {
+				delete(viewTails.inflight, key)
+			}
+			viewTails.mu.Unlock()
+			flight.settle(flight.view, flight.err)
+		}()
 
 		var built *viewTailCursor
 		var loadErr error
@@ -206,11 +239,11 @@ func (s *Store) viewTail(id string, keep int, want func(*viewTailCursor) bool, w
 			}
 			viewTails.mu.Unlock()
 		}
+		// Publish the outcome and leave the release to the deferred epilogue, so
+		// this return and the panic path release the flight the same way.
 		viewTails.mu.Lock()
 		flight.view = view
 		flight.err = loadErr
-		delete(viewTails.inflight, key)
-		close(flight.done)
 		viewTails.mu.Unlock()
 		return view, loadErr
 	}
