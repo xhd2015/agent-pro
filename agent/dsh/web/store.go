@@ -3,13 +3,11 @@ package web
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -77,11 +75,11 @@ func (s FileStore) WithSession(ctx context.Context, key string, fn func(Record) 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
+		locked, err := tryLockFile(lock)
+		if locked {
 			break
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+		if err != nil {
 			return err
 		}
 		timer := time.NewTimer(10 * time.Millisecond)
@@ -92,7 +90,7 @@ func (s FileStore) WithSession(ctx context.Context, key string, fn func(Record) 
 		case <-timer.C:
 		}
 	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlockFile(lock)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

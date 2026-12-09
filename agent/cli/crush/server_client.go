@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -127,7 +126,7 @@ func (c *CrushServerClient) KillExistingServer() {
 	if err != nil {
 		return
 	}
-	syscall.Kill(pid, syscall.SIGTERM)
+	terminateProcess(pid)
 	time.Sleep(200 * time.Millisecond)
 	os.Remove(c.socketPath)
 }

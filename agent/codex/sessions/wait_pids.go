@@ -4,17 +4,13 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/xhd2015/agent-pro/pkgs/procresolve"
+	"github.com/xhd2015/dot-pkgs/go-pkgs/proc"
 )
 
 func pidAlive(pid int) bool {
-	if pid <= 1 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || err == syscall.EPERM
+	return proc.Alive(pid, proc.Options{})
 }
 
 func allPIDsDead(pids []int) bool {

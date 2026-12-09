@@ -6,8 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/xhd2015/agent-pro/pkgs/oslock"
 )
 
 // Entry is one pending send-queue message.
@@ -77,12 +78,12 @@ func acquireQueueFileLock(home, runner, path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := oslock.LockExclusive(f); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
 	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		oslock.Unlock(f)
 		_ = f.Close()
 	}, nil
 }

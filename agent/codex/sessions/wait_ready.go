@@ -6,11 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/xhd2015/agent-pro/pkgs/procresolve"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/logs"
+
+	"github.com/xhd2015/agent-pro/pkgs/oslock"
 )
 
 // waitRolloutReady blocks until the Codex rollout JSONL exists for sessionID,
@@ -178,10 +179,14 @@ func tryExclusiveLockNB(lockPath string) error {
 		return err
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	locked, err := oslock.TryLockExclusive(f)
+	if err != nil {
 		return err
 	}
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	if !locked {
+		return fmt.Errorf("lock %s is held", lockPath)
+	}
+	oslock.Unlock(f)
 	return nil
 }
 
@@ -193,7 +198,7 @@ func waitExclusiveLock(ctx context.Context, lockPath string) error {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		done <- oslock.LockExclusive(f)
 	}()
 
 	select {
@@ -206,7 +211,7 @@ func waitExclusiveLock(ctx context.Context, lockPath string) error {
 		return ctx.Err()
 	case err := <-done:
 		if err == nil {
-			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			oslock.Unlock(f)
 		}
 		_ = f.Close()
 		return err

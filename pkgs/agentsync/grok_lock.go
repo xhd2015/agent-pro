@@ -5,7 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
+
+	"github.com/xhd2015/agent-pro/pkgs/oslock"
 )
 
 const grokSyncLockFile = "grok-sync.lock"
@@ -25,15 +26,17 @@ func tryAcquireSessionLock(sessionDir string) (release func(), acquired bool, er
 	if err != nil {
 		return nil, false, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	locked, err := oslock.TryLockExclusive(f)
+	if err != nil {
 		_ = f.Close()
-		if err == syscall.EWOULDBLOCK {
-			return nil, false, nil
-		}
 		return nil, false, err
 	}
+	if !locked {
+		_ = f.Close()
+		return nil, false, nil
+	}
 	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		oslock.Unlock(f)
 		_ = f.Close()
 	}, true, nil
 }
