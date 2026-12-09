@@ -27,16 +27,20 @@ const Runner = "dsh-web"
 // session creation and prompt delivery. It is a persisted browser preference.
 const BrowserNone = "none"
 
-// Listen contains discovery credentials. Never persist or log Token in a
-// consumer's session binding; read the current record on each operation.
+// Listen contains discovery credentials. Origin always names the daemon; Token
+// is optional, because `dsh web --no-auth` serves every loopback request
+// without one. Never persist or log Token in a consumer's session binding; read
+// the current record on each operation.
 type Listen struct {
 	Origin string `json:"origin"`
 	Token  string `json:"token,omitempty"`
 }
 
-// Client has injectable transport/discovery/opener boundaries for in-process tests.
-// Its zero value uses DSH_HOME (or ~/.dsh), an HTTP client that puts no deadline
-// on the call, and the OS opener.
+// Client has injectable transport/opener boundaries for in-process tests.
+// Its zero value discovers `dsh web` on DefaultPort (falling back to a
+// non-default port that the daemon itself recorded), reads an optional token
+// from DSH_HOME (or ~/.dsh), uses an HTTP client that puts no deadline on the
+// call, and opens sessions with the OS opener.
 //
 // Timeouts belong to the caller. The zero value never gives up on a slow answer:
 // the Host may take minutes to reply to a create or a prompt, and cancelling that
@@ -44,7 +48,25 @@ type Listen struct {
 // bound passes Timeout (which bounds this call only) or a deadline on the ctx it
 // already hands to every method.
 type Client struct {
-	Home        string
+	// Home is the DSH home holding the optional listen record (the token). Empty
+	// means DSH_HOME, then ~/.dsh.
+	Home string
+	// Origin pins the endpoint (a remote daemon, or a launch override). A pinned
+	// origin is trusted as given: discovery does not dial it first.
+	Origin string
+	// Port is the loopback port to dial when Origin is empty.
+	//
+	// Two values are contracts, not defaults:
+	//   - Port: DefaultPort (or any explicit port) means "this port and no
+	//     other"; a silent port is a failure.
+	//   - Port: 0 means "no preference": the daemon is looked for on
+	//     DefaultPort first, and — only then — at the origin the daemon itself
+	//     recorded. That record is probed, never trusted, so a stale file cannot
+	//     turn a stopped daemon into a working one.
+	Port int
+	// ReadListen replaces discovery with a caller's own answer. It exists for
+	// tests; production callers express their policy with Origin, Port and Home
+	// so they run the same mechanism.
 	ReadListen  func() (Listen, error)
 	HTTPClient  *http.Client
 	OpenBrowser func(rawURL, browser string) error
@@ -65,36 +87,45 @@ func NormalizeBrowser(raw string) (string, error) {
 	}
 }
 
-func (c Client) listen() (Listen, error) {
-	var rec Listen
+// Discover answers where `dsh web` is and which token it wants, without
+// sending a request. It is the one place the discovery rule lives; consumers
+// express their policy (a pinned origin, a configured port, a data directory)
+// through the Client fields rather than re-implementing the rule.
+func (c Client) Discover() (Listen, error) {
 	if c.ReadListen != nil {
-		var err error
-		rec, err = c.ReadListen()
+		rec, err := c.ReadListen()
 		if err != nil {
 			return Listen{}, err
 		}
-	} else {
-		home := c.Home
-		if home == "" {
-			home = os.Getenv("DSH_HOME")
-		}
-		if home == "" {
-			userHome, err := os.UserHomeDir()
-			if err != nil {
-				return Listen{}, err
-			}
-			home = filepath.Join(userHome, ".dsh")
-		}
-		data, err := os.ReadFile(filepath.Join(home, "web-listen.json"))
-		if err != nil {
-			return Listen{}, fmt.Errorf("DSH web is not serving; start it with: dsh web")
-		}
-		if err := json.Unmarshal(data, &rec); err != nil {
-			return Listen{}, fmt.Errorf("invalid DSH web listen record; restart with: dsh web")
-		}
+		return c.validate(rec)
 	}
-	u, err := url.Parse(rec.Origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+	home, err := resolveHome(c.Home)
+	if err != nil {
+		return Listen{}, err
+	}
+	if pinned := strings.TrimSpace(c.Origin); pinned != "" {
+		// A pinned endpoint is the operator's statement about where the daemon
+		// is, including one behind a proxy; dialling it first would turn their
+		// connection into our failure.
+		return c.validate(Listen{Origin: pinned, Token: ListenToken(home)})
+	}
+	primary := OriginForPort(c.Port)
+	if ProbeOrigin(primary) {
+		return c.validate(Listen{Origin: primary, Token: ListenToken(home)})
+	}
+	// No port preference: the daemon may have been started with --port. Its own
+	// record is a candidate, and the same probe decides whether the candidate
+	// answers — a record left behind by a stopped daemon does not.
+	rec, _ := ReadRecord(home)
+	if next := nextCandidate(c.Port, primary, rec.Origin); next != "" && ProbeOrigin(next) {
+		return c.validate(Listen{Origin: next, Token: ListenToken(home)})
+	}
+	return Listen{}, &NotServingError{Origin: primary}
+}
+
+// validate rejects an origin no request could use.
+func (c Client) validate(rec Listen) (Listen, error) {
+	if !validOrigin(rec.Origin) {
 		return Listen{}, fmt.Errorf("DSH web has no valid listen origin; start it with: dsh web")
 	}
 	return rec, nil
@@ -443,7 +474,7 @@ func (c Client) Open(sessionID, browser string) error {
 	if browser == BrowserNone {
 		return nil
 	}
-	rec, err := c.listen()
+	rec, err := c.Discover()
 	if err != nil {
 		return err
 	}
@@ -587,7 +618,7 @@ func (c Client) rpc(ctx context.Context, method string, args any, result any) er
 		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
 		defer cancel()
 	}
-	rec, err := c.listen()
+	rec, err := c.Discover()
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -134,7 +135,10 @@ func TestBrowserValidationAndRedaction(t *testing.T) {
 	}
 	c.Home = t.TempDir()
 	c.ReadListen = nil
-	if err := c.Send(context.Background(), "s", "r", "text", false); err == nil || !strings.Contains(err.Error(), "dsh web") {
+	// Discovery is a port question now: an explicit closed port is the case
+	// that used to be "no listen file", and it must still say what to run.
+	c.Port = 1
+	if err := c.Send(context.Background(), "s", "r", "text", false); err == nil || !errors.Is(err, ErrNotServing) || !strings.Contains(err.Error(), "dsh web") {
 		t.Fatalf("missing listen: %v", err)
 	}
 }
