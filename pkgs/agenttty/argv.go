@@ -82,7 +82,10 @@ func ApplyCodexReasoningEffort(args []string, effort string) []string {
 }
 
 // ApplyCodexTrustedProject marks workspace as trusted via
-// -c projects."<abs>".trust_level=trusted so the directory-trust modal is skipped.
+// -c projects={"<abs>"={trust_level="trusted"}} so the directory-trust modal is
+// skipped. The trust level travels inside a table value because Codex splits
+// dotted -c keys on every '.' and never unquotes quoted segments
+// (openai/codex#66554); a dotted key would abort startup on paths with dots.
 // Empty workspace is a no-op. Relative paths are resolved with filepath.Abs.
 func ApplyCodexTrustedProject(args []string, workspace string) []string {
 	workspace = strings.TrimSpace(workspace)

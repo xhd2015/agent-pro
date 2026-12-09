@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	codexcfg "github.com/xhd2015/agent-pro/agent/codex/config"
+	"github.com/xhd2015/agent-pro/agent/codex/tomlval"
 )
 
 // Options configures a Codex process argv.
@@ -31,11 +32,15 @@ type Options struct {
 	DisableFeatures []string
 
 	// Projects is a typed overlay of config.toml [projects."<path>"].
-	// Emitted as -c projects."<path>".trust_level=<level>. Wins over ExtraConfig
-	// for the same dotted keys.
+	// Emitted as one -c projects={"<path>"={trust_level=<level>}} table value:
+	// Codex splits -c keys on every '.' and never unquotes quoted segments, so a
+	// dotted projects."<path>".trust_level key breaks on paths containing dots
+	// (openai/codex#66554). Wins over ExtraConfig for the same config keys.
 	Projects map[string]codexcfg.Project
 
 	// ExtraConfig is an escape hatch for arbitrary -c key=value (dotted paths).
+	// Map-valued settings must pass the whole table as key={"..."={...}}: Codex
+	// splits dotted keys on every '.' and never unquotes quoted segments.
 	ExtraConfig map[string]string
 	ExtraBool   []string
 
@@ -116,6 +121,9 @@ func applyKnobs(args []string, opts Options) []string {
 		args = EnsureBoolFlag(args, "--dangerously-bypass-hook-trust")
 	}
 	if opts.EmptyMCPServers {
+		// Kept for historical parity only: an empty table never clears the
+		// lower-layer mcp_servers map (Codex deep-merges config layers), so this
+		// override is a no-op on every Codex version checked (0.146-0.175).
 		args = EnsureConfigFlag(args, "mcp_servers", "{}")
 	}
 	for _, feat := range opts.DisableFeatures {
@@ -131,8 +139,8 @@ func applyKnobs(args []string, opts Options) []string {
 	typedKeys := map[string]struct{}{}
 	args = appendProjectsConfig(args, opts.Projects, typedKeys)
 	for _, key := range sortedKeys(opts.ExtraConfig) {
-		if _, taken := typedKeys[key]; taken {
-			continue // typed Projects (etc.) win on conflict
+		if ownedConfigKey(typedKeys, key) {
+			continue // typed Projects (etc.) own this key and everything under it
 		}
 		args = EnsureConfigFlag(args, key, opts.ExtraConfig[key])
 	}
@@ -142,41 +150,56 @@ func applyKnobs(args []string, opts Options) []string {
 	return args
 }
 
-// appendProjectsConfig emits -c projects."<path>".trust_level=<level> for each entry.
+// appendProjectsConfig emits one
+// -c projects={"<path>"={trust_level=<level>},…} table value.
+//
+// The table value keeps absolute paths out of the dotted -c key, which Codex
+// splits on every '.' and uses verbatim (quotes included). The old
+// projects."<path>".trust_level form aborted startup when the path contained a
+// dot and never applied trust on any version (openai/codex#66554).
 func appendProjectsConfig(args []string, projects map[string]codexcfg.Project, typedKeys map[string]struct{}) []string {
 	if len(projects) == 0 {
 		return args
 	}
+	levels := make(map[string]string, len(projects))
 	paths := make([]string, 0, len(projects))
-	for p := range projects {
-		if strings.TrimSpace(p) == "" {
+	for p, proj := range projects {
+		p = strings.TrimSpace(p)
+		level := strings.TrimSpace(string(proj.TrustLevel))
+		if p == "" || level == "" {
 			continue
 		}
-		paths = append(paths, p)
+		if _, seen := levels[p]; !seen {
+			paths = append(paths, p)
+		}
+		levels[p] = level
+	}
+	if len(paths) == 0 {
+		return args
 	}
 	sort.Strings(paths)
+	entries := make([]tomlval.Entry, 0, len(paths))
 	for _, path := range paths {
-		proj := projects[path]
-		level := strings.TrimSpace(string(proj.TrustLevel))
-		if level == "" {
-			continue
-		}
-		key := projectTrustConfigKey(path)
-		if typedKeys != nil {
-			typedKeys[key] = struct{}{}
-		}
-		args = EnsureConfigFlag(args, key, level)
+		entries = append(entries, tomlval.Entry{
+			Key:   path,
+			Value: `{trust_level=` + tomlval.String(levels[path]) + `}`,
+		})
 	}
-	return args
+	if typedKeys != nil {
+		typedKeys["projects"] = struct{}{}
+	}
+	return EnsureConfigFlag(args, "projects", tomlval.Table(entries))
 }
 
-// projectTrustConfigKey builds the dotted -c key for a project trust_level.
-// Paths are quoted so absolute paths with dots/slashes parse as one map key.
-func projectTrustConfigKey(path string) string {
-	path = strings.TrimSpace(path)
-	escaped := strings.ReplaceAll(path, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-	return `projects."` + escaped + `".trust_level`
+// ownedConfigKey reports whether key is, or lives under, a config key already
+// emitted as a typed table value (e.g. "projects" owns "projects.<path>").
+func ownedConfigKey(typed map[string]struct{}, key string) bool {
+	for owned := range typed {
+		if key == owned || strings.HasPrefix(key, owned+".") || strings.HasPrefix(key, owned+"[") {
+			return true
+		}
+	}
+	return false
 }
 
 // TrustProject returns a Projects map that marks absPath as trusted.
@@ -190,8 +213,8 @@ func TrustProject(absPath string) map[string]codexcfg.Project {
 	}
 }
 
-// EnsureTrustedProject appends -c projects."<absPath>".trust_level=trusted when
-// absPath is non-empty. Idempotent for the same key.
+// EnsureTrustedProject appends -c projects={"<absPath>"={trust_level="trusted"}}
+// when absPath is non-empty. Idempotent for the same key.
 func EnsureTrustedProject(args []string, absPath string) []string {
 	return appendProjectsConfig(args, TrustProject(absPath), nil)
 }

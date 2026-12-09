@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/xhd2015/agent-pro/agent/codex/tomlval"
 )
 
 const Version = 1
@@ -159,7 +161,10 @@ func (c Connection) Apply(argv []string, interactive bool) ([]string, error) {
 		provider += `,env_key=` + quoted(TokenEnv)
 	}
 	provider += `}`
-	owned := map[string]string{"model_provider": quoted(id), "model_providers." + id: provider}
+	// One table value keeps the generated provider id out of the dotted -c key:
+	// Codex splits that key on every '.' and never unquotes quoted segments.
+	providers := tomlval.Table([]tomlval.Entry{{Key: id, Value: provider}})
+	owned := map[string]string{"model_provider": quoted(id), "model_providers": providers}
 	if c.Reasoning.Effort != "" {
 		owned["model_reasoning_effort"] = quoted(c.Reasoning.Effort)
 	}
@@ -182,12 +187,12 @@ func (c Connection) Apply(argv []string, interactive bool) ([]string, error) {
 		if want, ok := owned[key]; ok && value != want {
 			return nil, fmt.Errorf("Codex config %s conflicts with the bound connection", key)
 		}
-		if strings.HasPrefix(key, "model_providers."+id+".") {
+		if key == "model_providers."+id || strings.HasPrefix(key, "model_providers."+id+".") {
 			return nil, errors.New("Codex provider subkey conflicts with the bound connection")
 		}
 	}
 	// Stable order is useful for diagnostics and wire-test fixtures.
-	for _, k := range []string{"model_provider", "model_providers." + id, "model_reasoning_effort"} {
+	for _, k := range []string{"model_provider", "model_providers", "model_reasoning_effort"} {
 		if v, ok := owned[k]; ok {
 			args = append(args, "-c", k+"="+v)
 		}

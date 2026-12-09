@@ -44,7 +44,7 @@ func TestEnsureCodexBoolFlag_NoDup(t *testing.T) {
 }
 
 func TestFormatArgvLineAndVerboseNotice(t *testing.T) {
-	line := FormatArgvLine([]string{"/tmp/codex", "--model", "gpt-5.5", "-c", `projects."/hub".trust_level=trusted`})
+	line := FormatArgvLine([]string{"/tmp/codex", "--model", "gpt-5.5", "-c", `projects={"/hub"={trust_level="trusted"}}`})
 	if !strings.Contains(line, "/tmp/codex") || !strings.Contains(line, "trust_level") {
 		t.Fatalf("FormatArgvLine = %q", line)
 	}
@@ -60,7 +60,7 @@ func TestApplyCodexTrustedProject(t *testing.T) {
 	in := []string{"/tmp/fake-codex"}
 	out := ApplyCodexTrustedProject(in, "/Users/me/seatalk-local-bot/knowledge-base-hub")
 	joined := strings.Join(out, "\x00")
-	want := `projects."/Users/me/seatalk-local-bot/knowledge-base-hub".trust_level=trusted`
+	want := `projects={"/Users/me/seatalk-local-bot/knowledge-base-hub"={trust_level="trusted"}}`
 	if !strings.Contains(joined, want) {
 		t.Fatalf("missing trust override %q in %#v", want, out)
 	}

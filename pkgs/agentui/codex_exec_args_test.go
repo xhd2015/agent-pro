@@ -25,7 +25,7 @@ func TestBuildCodexExecArgs_Parity(t *testing.T) {
 		"--model",
 		"gpt-5.6-luna",
 		"model_reasoning_effort=max",
-		`projects."` + abs + `".trust_level=trusted`,
+		`projects={"` + abs + `"={trust_level="trusted"}}`,
 		"do the thing",
 	} {
 		if !strings.Contains(joined, want) {

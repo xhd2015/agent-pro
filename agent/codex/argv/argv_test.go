@@ -109,30 +109,28 @@ func TestArgv_ProjectsTrustLevel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantKey := `projects."/Users/me/hub".trust_level`
-	wantVal := "trusted"
-	found := false
-	for i := 0; i+1 < len(got); i++ {
-		if got[i] == "-c" && got[i+1] == wantKey+"="+wantVal {
-			found = true
-			break
-		}
+	want := []string{
+		"/tmp/codex",
+		"--dangerously-bypass-approvals-and-sandbox",
+		"-c", "check_for_update_on_startup=false",
+		"--dangerously-bypass-hook-trust",
+		"-c", `projects={"/Users/me/hub"={trust_level="trusted"}}`,
 	}
-	if !found {
-		t.Fatalf("missing %s=%s in %#v", wantKey, wantVal, got)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("argv\n got: %#v\nwant: %#v", got, want)
 	}
 }
 
 func TestArgv_ProjectsWinOverExtraConfig(t *testing.T) {
 	path := "/tmp/ws"
-	key := projectTrustConfigKey(path)
 	opts := Options{
 		Bin: "/tmp/codex",
 		Projects: map[string]codexcfg.Project{
 			path: {TrustLevel: codexcfg.TrustTrusted},
 		},
 		ExtraConfig: map[string]string{
-			key: "untrusted",
+			"projects":                     `{"/tmp/ws"={trust_level="untrusted"}}`,
+			"projects./tmp/ws.trust_level": `"untrusted"`,
 		},
 	}
 	got, err := Argv(opts)
@@ -141,23 +139,21 @@ func TestArgv_ProjectsWinOverExtraConfig(t *testing.T) {
 	}
 	var values []string
 	for i := 0; i+1 < len(got); i++ {
-		if got[i] != "-c" {
-			continue
-		}
-		if strings.HasPrefix(got[i+1], key+"=") {
-			values = append(values, strings.TrimPrefix(got[i+1], key+"="))
+		if got[i] == "-c" && strings.HasPrefix(got[i+1], "projects=") {
+			values = append(values, strings.TrimPrefix(got[i+1], "projects="))
 		}
 	}
-	if len(values) != 1 || values[0] != "trusted" {
-		t.Fatalf("want single trusted override, got %v in %#v", values, got)
+	want := `{"/tmp/ws"={trust_level="trusted"}}`
+	if len(values) != 1 || values[0] != want {
+		t.Fatalf("want single %s, got %v in %#v", want, values, got)
 	}
 }
 
-func TestProjectTrustConfigKeyEscapesQuotes(t *testing.T) {
-	got := projectTrustConfigKey(`/tmp/odd"path`)
-	want := `projects."/tmp/odd\"path".trust_level`
-	if got != want {
-		t.Fatalf("got %q want %q", got, want)
+func TestProjectsTableEscapesPath(t *testing.T) {
+	got := EnsureTrustedProject([]string{"/tmp/codex"}, `/tmp/odd"path`)
+	want := []string{"/tmp/codex", "-c", `projects={"/tmp/odd\"path"={trust_level="trusted"}}`}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v want %#v", got, want)
 	}
 }
 
@@ -169,7 +165,7 @@ func TestTrustProjectEmpty(t *testing.T) {
 
 func TestEnsureTrustedProject(t *testing.T) {
 	got := EnsureTrustedProject([]string{"/tmp/codex"}, "/hub")
-	want := []string{"/tmp/codex", "-c", `projects."/hub".trust_level=trusted`}
+	want := []string{"/tmp/codex", "-c", `projects={"/hub"={trust_level="trusted"}}`}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v want %#v", got, want)
 	}
@@ -181,6 +177,36 @@ func TestEnsureTrustedProject(t *testing.T) {
 	got3 := EnsureTrustedProject(got, "  ")
 	if !reflect.DeepEqual(got3, got) {
 		t.Fatalf("empty path should leave argv unchanged: %#v", got3)
+	}
+}
+
+func TestArgv_ProjectsTableSortedAndDottedPath(t *testing.T) {
+	opts := Options{
+		Bin: "/tmp/codex",
+		Projects: map[string]codexcfg.Project{
+			"/Users/me.dot/hub": {TrustLevel: codexcfg.TrustTrusted},
+			"/Users/aaa":        {TrustLevel: codexcfg.TrustUntrusted},
+		},
+	}
+	got, err := Argv(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := ""
+	for i := 0; i+1 < len(got); i++ {
+		if got[i] != "-c" {
+			continue
+		}
+		if strings.HasPrefix(got[i+1], "projects.") {
+			t.Fatalf("dotted projects key must not be emitted: %q", got[i+1])
+		}
+		if strings.HasPrefix(got[i+1], "projects=") {
+			found = strings.TrimPrefix(got[i+1], "projects=")
+		}
+	}
+	want := `{"/Users/aaa"={trust_level="untrusted"},"/Users/me.dot/hub"={trust_level="trusted"}}`
+	if found != want {
+		t.Fatalf("projects table = %q, want %q (argv=%#v)", found, want, got)
 	}
 }
 

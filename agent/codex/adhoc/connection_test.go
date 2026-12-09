@@ -56,6 +56,35 @@ func TestCompileAdhocConnectionPreservesWireIdentityAndIsolatesProvider(t *testi
 	}
 }
 
+func TestCompileEmitsProviderAsOneTableValue(t *testing.T) {
+	c := target()
+	argv, err := c.Apply([]string{"codex"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := c.ProviderID()
+	providerKey := "model_providers." + id
+	foundProvider, foundProviderTable := false, false
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] != "-c" {
+			continue
+		}
+		raw := argv[i+1]
+		if strings.HasPrefix(raw, providerKey+"=") || strings.HasPrefix(raw, providerKey+".") {
+			t.Fatalf("dotted provider key must not be emitted: %q", raw)
+		}
+		if raw == "model_provider="+`"`+id+`"` {
+			foundProvider = true
+		}
+		if strings.HasPrefix(raw, `model_providers={"`+id+`"={`) {
+			foundProviderTable = true
+		}
+	}
+	if !foundProvider || !foundProviderTable {
+		t.Fatalf("argv missing provider/table overrides: provider=%v table=%v %#v", foundProvider, foundProviderTable, argv)
+	}
+}
+
 func TestCompileRejectsWrongTargetsAndConflictingOverrides(t *testing.T) {
 	for name, modify := range map[string]func(*adhoc.Connection){
 		"version":                  func(c *adhoc.Connection) { c.Version = 99 },
