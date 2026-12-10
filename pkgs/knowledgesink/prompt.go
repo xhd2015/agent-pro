@@ -32,9 +32,12 @@ type PromptInput struct {
 	RunnerSessionID  string
 	RunnerSessionDir string // absolute primary source
 	Since            string // sunk cursor (last_sink_max_message_timestamp), optional
-	SinkIndex        int
-	ProposalPath     string // absolute path for proposal.md
-	Prior            PriorSinkContext
+	// Scope is the append-position range handed to the agent (codex). When set
+	// it replaces Since: positions, not wall-clock time, bound the content.
+	Scope        *ContentScope
+	SinkIndex    int
+	ProposalPath string // absolute path for proposal.md
+	Prior        PriorSinkContext
 
 	// CreateMR mode: agent applies hub writes and emits result.json for host git.
 	CreateMR       bool
@@ -77,7 +80,7 @@ Write your proposal markdown to this absolute path (outside the hub worktree):
   %s
 
 Task:
-1. Inspect the primary source (and only the new slice if a since/cursor is given).
+1. Inspect the primary source (read only the new slice when a scope/cursor is given).
 2. Conclusion gate: if the session has no clear conclusion / decision / durable
    takeaway yet, write a short proposal noting that and stop — do not invent
    hub leaves from incomplete work.
@@ -116,7 +119,7 @@ Write a short proposal markdown (audit) to this absolute path (outside the hub):
   %s
 
 Task:
-1. Inspect the primary source (and only the new slice if a since/cursor is given).
+1. Inspect the primary source (read only the new slice when a scope/cursor is given).
 2. If the session has no clear conclusion or durable takeaway, do NOT write hub
    files. Write result.json with has_new_knowledges=false and
    skip_reason="inconclusive", plus a short proposal.md explaining why. Stop.
@@ -169,10 +172,34 @@ func writeSourceBlock(b *strings.Builder, in PromptInput) {
 	fmt.Fprintf(b, "  runner: %s\n", firstNonEmpty(in.Runner, "unknown"))
 	fmt.Fprintf(b, "  session_id: %s\n", in.RunnerSessionID)
 	fmt.Fprintf(b, "  session_dir: %s\n", in.RunnerSessionDir)
-	if strings.TrimSpace(in.Since) != "" {
+	if in.Scope != nil {
+		writeScopeBlock(b, in.Scope)
+	} else if strings.TrimSpace(in.Since) != "" {
 		fmt.Fprintf(b, "  since: %s\n", in.Since)
 	}
 	fmt.Fprintf(b, "\nMarcus/agent-run id (bookkeeping): %s\n", firstNonEmpty(in.MarcusSessionID, "—"))
+}
+
+// writeScopeBlock states the delivered range in append positions. A timestamp
+// may appear only as a reference: appends can carry an earlier clock than the
+// previous record, so it must never read as a filter.
+func writeScopeBlock(b *strings.Builder, sc *ContentScope) {
+	if sc == nil {
+		return
+	}
+	switch {
+	case sc.FullReplay && sc.Reason == "no-new-records":
+		b.WriteString("  scope: no new source records after the last shipped position — manual re-run\n")
+	case sc.FullReplay:
+		b.WriteString("  scope: full source — no trusted prior position; prior sinks may overlap, do not skip content\n")
+	default:
+		fmt.Fprintf(b, "  scope: records %d..%d (1-based, inclusive) · bytes %d..%d\n",
+			sc.FromRecord, sc.ToRecord, sc.FromBytes, sc.ToBytes)
+		b.WriteString("    read only that slice; everything before it was already shipped\n")
+	}
+	if at := strings.TrimSpace(sc.ReferenceAt); at != "" {
+		fmt.Fprintf(b, "  reference time: %s (not a filter — records are ordered by file position)\n", at)
+	}
 }
 
 func writePriorBlock(b *strings.Builder, in PromptInput) {
@@ -262,7 +289,16 @@ func formatProposalMarkdown(in PromptInput, proposals []proposalItem) string {
 	fmt.Fprintf(&b, "- runner: %s\n", in.Runner)
 	fmt.Fprintf(&b, "- runner_session_id: %s\n", in.RunnerSessionID)
 	fmt.Fprintf(&b, "- runner_session_dir: %s\n", in.RunnerSessionDir)
-	if in.Since != "" {
+	if in.Scope != nil {
+		if in.Scope.FullReplay {
+			fmt.Fprintf(&b, "- scope: full source (reason: %s)\n", firstNonEmpty(in.Scope.Reason, "no-trusted-position"))
+		} else {
+			fmt.Fprintf(&b, "- scope: records %d..%d · bytes %d..%d\n", in.Scope.FromRecord, in.Scope.ToRecord, in.Scope.FromBytes, in.Scope.ToBytes)
+		}
+		if at := strings.TrimSpace(in.Scope.ReferenceAt); at != "" {
+			fmt.Fprintf(&b, "- reference time: %s (not a filter)\n", at)
+		}
+	} else if in.Since != "" {
 		fmt.Fprintf(&b, "- since: %s\n", in.Since)
 	}
 	if in.CreateMR {

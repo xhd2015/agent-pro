@@ -125,8 +125,11 @@ type Opts struct {
 	AgentFn             AgentFunc
 	ResolveFn           ResolveRunnerFunc
 	ResolveSessionDirFn ResolveSessionDirFunc
-	GitFn               GitRunner
-	NowFn               func() time.Time
+	// SourceSnapshotFn reads the append position of an append-only source
+	// (codex rollout). Nil → the codex library.
+	SourceSnapshotFn func(runner, runnerSessionID string) (*SourceSnapshot, error)
+	GitFn            GitRunner
+	NowFn            func() time.Time
 }
 
 // StatusResult is Status output.
@@ -174,19 +177,22 @@ type RunResult struct {
 	Ignored []string `json:"ignored,omitempty"`
 	Foreign int      `json:"foreign,omitempty"`
 	// Tip is the commit both the feature branch and the target were published from.
-	Tip              string `json:"tip,omitempty"`
-	Branch           string `json:"branch,omitempty"`
-	Commit           string `json:"commit,omitempty"`
-	MRURL            string `json:"mr_url,omitempty"`
-	Merged           bool   `json:"merged,omitempty"`
-	MergedAt         string `json:"merged_at,omitempty"`
-	Warning          string `json:"warning,omitempty"`
-	LastSinkAt       string `json:"last_sink_at,omitempty"`
-	CursorTimestamp  string `json:"cursor_timestamp,omitempty"`
-	CursorAdvanced   bool   `json:"cursor_advanced,omitempty"`
-	HasNewKnowledges *bool  `json:"has_new_knowledges,omitempty"`
-	SkipReason       string `json:"skip_reason,omitempty"`
-	Error            string `json:"error,omitempty"`
+	Tip              string        `json:"tip,omitempty"`
+	Branch           string        `json:"branch,omitempty"`
+	Commit           string        `json:"commit,omitempty"`
+	MRURL            string        `json:"mr_url,omitempty"`
+	Merged           bool          `json:"merged,omitempty"`
+	MergedAt         string        `json:"merged_at,omitempty"`
+	Warning          string        `json:"warning,omitempty"`
+	LastSinkAt       string        `json:"last_sink_at,omitempty"`
+	CursorTimestamp  string        `json:"cursor_timestamp,omitempty"`
+	CursorAdvanced   bool          `json:"cursor_advanced,omitempty"`
+	SourceRecords    int           `json:"source_records,omitempty"`
+	SourceBytes      int64         `json:"source_bytes,omitempty"`
+	Scope            *ContentScope `json:"scope,omitempty"`
+	HasNewKnowledges *bool         `json:"has_new_knowledges,omitempty"`
+	SkipReason       string        `json:"skip_reason,omitempty"`
+	Error            string        `json:"error,omitempty"`
 }
 
 type agentJSONResult struct {
@@ -216,15 +222,23 @@ func Status(ctx context.Context, opts Opts) (*StatusResult, error) {
 	}
 
 	var tip time.Time
+	var snap *SourceSnapshot
 	total := 0
 	if ok {
 		if opts.SkipSessionDirProbe {
 			// List/auto-pick: skip heavy Grok message load; still take Codex tip
 			// (Find+rollout timestamp is cheap) so skip+cursor sinkability is correct.
 			if strings.TrimSpace(runnerSID) != "" {
-				total = 1
 				if isCodexRunner(runner) {
-					tip = tipFromCodex(opts, runnerSID)
+					if s, serr := sourceSnapshotFor(opts, runner, runnerSID); serr == nil && s != nil {
+						snap = s
+						total = s.Records
+						tip = s.At
+					} else {
+						total = 1
+					}
+				} else {
+					total = 1
 				}
 			}
 		} else if isGrokRunner(runner) || (runner == "" && runnerSID != "") {
@@ -250,13 +264,17 @@ func Status(ctx context.Context, opts Opts) (*StatusResult, error) {
 				tip = NewestMessageTime(res.Messages)
 			}
 		} else if isCodexRunner(runner) {
-			tip = tipFromCodex(opts, runnerSID)
-			if !tip.IsZero() {
-				total = 1
+			// The rollout is the authoritative source when readable; when it is
+			// absent we keep the legacy tip path rather than declaring the
+			// session unavailable (a runner session may live in another home).
+			if s, serr := sourceSnapshotFor(opts, runner, runnerSID); serr == nil && s != nil {
+				snap = s
+				total = s.Records
+				tip = s.At
 			} else if _, derr := resolveRunnerSessionDir(opts, runner, runnerSID); derr == nil {
 				total = 1
 			} else {
-				help = derr.Error()
+				help = firstNonEmpty(errString(serr), derr.Error())
 				ok = false
 			}
 		} else {
@@ -274,7 +292,11 @@ func Status(ctx context.Context, opts Opts) (*StatusResult, error) {
 		SessionID:     key,
 		GrokSessionID: runnerSID,
 		SessionDir:    stateSessionDir,
-		Sink:          BuildStatus(manifest, tip, total, ok, help),
+	}
+	if snap != nil {
+		out.Sink = BuildStatusSnapshot(manifest, snap, ok, help)
+	} else {
+		out.Sink = BuildStatus(manifest, tip, total, ok, help)
 	}
 	if manifest != nil {
 		out.LastSinkAt = manifest.LastSinkAt
@@ -373,10 +395,22 @@ func Run(ctx context.Context, opts Opts) (*RunResult, error) {
 		}
 	}
 
-	// Optional delta hint + tip for cursor advance.
+	// Codex delivers an append-position scope; the timestamp is reference only,
+	// so no time lower bound is implied (an append may be older than the last one).
 	deltaCount := 0
 	var tip time.Time
-	if isGrokRunner(runner) || runner == "" {
+	var snap *SourceSnapshot
+	var scope *ContentScope
+	if isCodexRunner(runner) {
+		if s, serr := sourceSnapshotFor(opts, runner, runnerSID); serr == nil && s != nil {
+			snap = s
+			scope = buildContentScope(s, manifest)
+			promptIn.Scope = scope
+			promptIn.Since = ""
+			deltaCount = scope.DeltaRecords
+			tip = s.At
+		}
+	} else if isGrokRunner(runner) || runner == "" {
 		if res, merr := fetchMessages(opts, runnerSID); merr == nil && res != nil {
 			var after time.Time
 			if t, perr := ParseTime(since); perr == nil {
@@ -385,8 +419,15 @@ func Run(ctx context.Context, opts Opts) (*RunResult, error) {
 			deltaCount = len(FilterMessagesAfter(res.Messages, after))
 			tip = NewestMessageTime(res.Messages)
 		}
-	} else if isCodexRunner(runner) {
-		tip = tipFromCodex(opts, runnerSID)
+	}
+
+	scopeRecords := 0
+	scopeBytes := int64(0)
+	scopeCursor := since
+	if snap != nil {
+		scopeRecords = snap.Records
+		scopeBytes = snap.Bytes
+		scopeCursor = snap.Boundary().At
 	}
 
 	if opts.ShowPrompt {
@@ -411,7 +452,10 @@ func Run(ctx context.Context, opts Opts) (*RunResult, error) {
 			Prompt:           ShowPromptText(promptIn),
 			ProposalPath:     proposalRelPath(index),
 			ResultJSONPath:   resultJSONRelPath(index),
-			CursorTimestamp:  since,
+			CursorTimestamp:  scopeCursor,
+			Scope:            scope,
+			SourceRecords:    scopeRecords,
+			SourceBytes:      scopeBytes,
 		}, nil
 	}
 
@@ -433,7 +477,10 @@ func Run(ctx context.Context, opts Opts) (*RunResult, error) {
 			HubDir:           hubDir,
 			ProposalPath:     proposalAbs,
 			ResultJSONPath:   resultAbs,
-			CursorTimestamp:  since,
+			CursorTimestamp:  scopeCursor,
+			Scope:            scope,
+			SourceRecords:    scopeRecords,
+			SourceBytes:      scopeBytes,
 		}, nil
 	}
 
@@ -609,20 +656,34 @@ func Run(ctx context.Context, opts Opts) (*RunResult, error) {
 	}
 	cursorAdvanced := false
 	if opts.CreateMR {
-		// Checked advances on ship and skips so Status stays non-sinkable until
-		// tip moves. Sunk advances only on ship; next Run injects sunk as since.
-		// Tip unknown: seed checked from last_sink_at when checked is still empty.
-		var tipStr string
-		if !tip.IsZero() {
-			tipStr = FormatTime(tip)
-		} else if CheckedCursor(manifest) == "" {
-			tipStr = manifest.LastSinkAt
-		}
-		if tipStr != "" {
-			manifest.LastCheckedMaxMessageTimestamp = tipStr
-			cursorAdvanced = true
+		// Checked advances on ship and skips so Status stays non-sinkable until the
+		// source grows. Sunk advances only on ship; the next Run derives its content
+		// scope from sunk. Non-position sources fall back to the timestamp cursor.
+		if snap != nil {
+			// Append-position source: the boundary covers exactly the snapshot
+			// handed to the agent; anything appended during the run stays unseen
+			// and is picked up by the next check.
+			b := snap.Boundary()
+			cursorAdvanced = b.AdvancedFrom(manifest.LastCheckedBoundary)
+			manifest.LastCheckedBoundary = b
+			manifest.LastCheckedMaxMessageTimestamp = b.At
 			if shipResult != nil && shipResult.HasNew() {
-				manifest.LastSinkMaxMessageTimestamp = tipStr
+				manifest.LastSinkBoundary = b
+				manifest.LastSinkMaxMessageTimestamp = b.At
+			}
+		} else {
+			var tipStr string
+			if !tip.IsZero() {
+				tipStr = FormatCursor(tip)
+			} else if CheckedCursor(manifest) == "" {
+				tipStr = manifest.LastSinkAt
+			}
+			if tipStr != "" {
+				manifest.LastCheckedMaxMessageTimestamp = tipStr
+				cursorAdvanced = true
+				if shipResult != nil && shipResult.HasNew() {
+					manifest.LastSinkMaxMessageTimestamp = tipStr
+				}
 			}
 		}
 		if shipGit != nil {
@@ -654,6 +715,14 @@ func Run(ctx context.Context, opts Opts) (*RunResult, error) {
 		LastSinkAt:       manifest.LastSinkAt,
 		CursorTimestamp:  CheckedCursor(manifest),
 		CursorAdvanced:   cursorAdvanced,
+		Scope:            scope,
+	}
+	if snap != nil {
+		out.SourceRecords = snap.Records
+		out.SourceBytes = snap.Bytes
+		if b := snap.Boundary(); b != nil {
+			out.CursorTimestamp = b.At
+		}
 	}
 	if shipGit != nil {
 		// What the ship actually did, so the CLI can show the carried dirt and the
@@ -830,24 +899,6 @@ func resolveCodexHome() (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, ".codex"), nil
-}
-
-// tipFromCodex returns newest rollout line timestamp for the runner session (zero on miss).
-func tipFromCodex(opts Opts, runnerSessionID string) time.Time {
-	_ = opts
-	runnerSessionID = strings.TrimSpace(runnerSessionID)
-	if runnerSessionID == "" {
-		return time.Time{}
-	}
-	home, err := resolveCodexHome()
-	if err != nil {
-		return time.Time{}
-	}
-	tip, err := codexsessions.TipForSession(home, runnerSessionID)
-	if err != nil {
-		return time.Time{}
-	}
-	return tip
 }
 
 func fetchMessages(opts Opts, grokSessionID string) (*sessions.MessagesResult, error) {

@@ -100,6 +100,86 @@ func BuildStatus(manifest *Manifest, tip time.Time, total int, grokOK bool, grok
 	return out
 }
 
+// BuildStatusSnapshot answers one question only: is there input we have not
+// considered yet? It verifies the checked boundary (never the sunk one) and
+// compares append positions, so a frozen source stays sunk regardless of the
+// timestamp precision a legacy manifest carries.
+func BuildStatusSnapshot(manifest *Manifest, snap *SourceSnapshot, ok bool, help string) *StatusView {
+	if manifest != nil && strings.EqualFold(manifest.Status, statusRunning) {
+		return &StatusView{
+			State:   StateRunning,
+			Label:   "Sinking…",
+			Enabled: false,
+			Help:    "Knowledge sink is running",
+		}
+	}
+	if !ok || snap == nil {
+		return &StatusView{
+			State:   StateUnavailable,
+			Label:   "Sink Knowledge",
+			Enabled: false,
+			Help:    firstNonEmpty(help, "Source session is not readable"),
+		}
+	}
+	enabled := snap.Records > 0
+	neverConsidered := manifest == nil ||
+		(!HasSinkHistory(manifest) && CheckedCursor(manifest) == "" && !manifest.LastCheckedBoundary.valid())
+	if !enabled {
+		// No source records at all: nothing to consider, whatever the history.
+		out := &StatusView{State: StateSunk, Label: "Sinked", Enabled: false, Help: "No session messages to sink yet"}
+		if neverConsidered {
+			out.State = StateReady
+			out.Label = "Sink Knowledge"
+		}
+		return out
+	}
+	if neverConsidered {
+		out := &StatusView{
+			State:   StateReady,
+			Label:   "Sink Knowledge",
+			Enabled: enabled,
+			Help:    "Propose knowledge from the runner session into the knowledge base",
+		}
+		if !enabled {
+			out.Help = "No session messages to sink yet"
+		}
+		if manifest != nil && strings.EqualFold(manifest.Status, statusFailed) {
+			out.State = StateFailed
+			out.Error = manifest.Error
+			out.Help = firstNonEmpty(manifest.Error, out.Help)
+			out.Label = "Sink Knowledge"
+		}
+		return out
+	}
+
+	checked := manifest.LastCheckedBoundary
+	out := &StatusView{Label: "Sink more", Enabled: true}
+	switch {
+	case !checked.valid():
+		// Legacy manifest (timestamp only): we cannot prove what was consumed,
+		// so the next sink replays rather than pretending the source is sunk.
+		out.State = StateBehind
+		out.Help = "No verified source position yet — the next sink replays the source"
+	case !snap.PrefixOK(checked):
+		out.State = StateBehind
+		out.Help = "Source changed since the last check — the next sink replays it"
+	case snap.Records > checked.Records:
+		out.State = StateBehind
+		out.Help = "New source records since the last check"
+	default:
+		out.State = StateSunk
+		out.Label = "Sinked"
+		out.Enabled = false
+		out.Help = "Already considered through the latest source record"
+	}
+	if manifest != nil && strings.EqualFold(manifest.Status, statusFailed) {
+		out.State = StateFailed
+		out.Error = manifest.Error
+		out.Help = firstNonEmpty(manifest.Error, out.Help)
+	}
+	return out
+}
+
 func NewestMessageTime(msgs []sessions.ChatMessage) time.Time {
 	var tip time.Time
 	for _, m := range msgs {

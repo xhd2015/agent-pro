@@ -47,10 +47,11 @@ func TestResolveRunnerSessionDirUsesGrokHome(t *testing.T) {
 }
 
 func TestFormatParseTime(t *testing.T) {
-	// FormatTime renders in time.Local; pin the wall clock to Local so CI (UTC) matches.
+	// FormatTime renders RFC3339 with the local numeric offset (time-string policy);
+	// pin the wall clock to Local so CI (UTC) matches.
 	now := time.Date(2026, 3, 20, 20, 15, 3, 0, time.Local)
 	s := FormatTime(now)
-	if !strings.Contains(s, "2026-03-20 20:15:03") {
+	if !strings.Contains(s, "2026-03-20T20:15:03") {
 		t.Fatalf("format = %q", s)
 	}
 	parsed, err := ParseTime(s)
@@ -1016,7 +1017,33 @@ func TestStatusCodexTipSameNotSinkable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Sink == nil || IsAutoSinkable(res.Sink) {
-		t.Fatalf("want not sinkable with same Codex tip, got %+v", res.Sink)
+	// A manifest with only a timestamp carries no verified position, so the
+	// source is replayed exactly once rather than asserted sunk.
+	if res.Sink == nil || !IsAutoSinkable(res.Sink) {
+		t.Fatalf("legacy cursor: want one replay (sinkable), got %+v", res.Sink)
+	}
+	// Once the position is recorded, the same tip is genuinely sunk.
+	m, _ := LoadManifest(SessionDir(state, sess))
+	m.LastCheckedBoundary = &SourceBoundary{Records: 1, Bytes: int64(len(`{"timestamp":"`+tipStr+`","type":"event_msg"}`) + 1)}
+	snap, serr := ReadSourceSnapshot(rollout)
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	m.LastCheckedBoundary.PrefixMD5 = snap.PrefixMD5
+	if err := WriteManifest(SessionDir(state, sess), m); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := Status(context.Background(), Opts{
+		StateDir:  state,
+		SessionID: sess,
+		ResolveFn: func(string) (string, string, error) {
+			return "codex-tty", sid, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Sink == nil || IsAutoSinkable(res2.Sink) {
+		t.Fatalf("want not sinkable with a verified boundary, got %+v", res2.Sink)
 	}
 }

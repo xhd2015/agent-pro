@@ -10,7 +10,9 @@ import (
 	"time"
 )
 
-// TimeLayout is human-readable local time with numeric offset + zone name.
+// TimeLayout is the legacy human-readable layout (space separator + zone name)
+// still present in manifests written before the RFC3339 migration. Reads accept
+// it; writes never produce it.
 const TimeLayout = "2006-01-02 15:04:05 -0700 MST"
 
 const (
@@ -40,8 +42,13 @@ type Manifest struct {
 	MarcusSessionID                string   `json:"marcus_session_id"`
 	GrokSessionID                  string   `json:"grok_session_id,omitempty"`
 	LastSinkAt                     string   `json:"last_sink_at,omitempty"`
-	LastSinkMaxMessageTimestamp    string   `json:"last_sink_max_message_timestamp,omitempty"`    // sunk / since
-	LastCheckedMaxMessageTimestamp string   `json:"last_checked_max_message_timestamp,omitempty"` // sinkability
+	LastSinkMaxMessageTimestamp    string   `json:"last_sink_max_message_timestamp,omitempty"`    // sunk / since (reference time)
+	LastCheckedMaxMessageTimestamp string   `json:"last_checked_max_message_timestamp,omitempty"` // sinkability (reference time)
+	// Machine boundaries for append-only sources (codex rollout). Timestamps are
+	// reference only: "new input" and "content range" are decided by the recorded
+	// append position, never by comparing wall-clock time.
+	LastCheckedBoundary *SourceBoundary `json:"last_checked_boundary,omitempty"`
+	LastSinkBoundary    *SourceBoundary `json:"last_sink_boundary,omitempty"`
 	NextSinkIndex                  int      `json:"next_sink_index"`
 	LastSinkIndex                  int      `json:"last_sink_index"`
 	Status                         string   `json:"status"`
@@ -74,19 +81,38 @@ func CheckedCursor(m *Manifest) string {
 	return SunkCursor(m)
 }
 
+// FormatTime renders a human-facing instant: RFC3339 with the local numeric
+// offset at second precision (go-best-practice time-string).
 func FormatTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	return t.In(time.Local).Format(TimeLayout)
+	return t.In(time.Local).Format(time.RFC3339)
 }
 
+// FormatCursor renders a machine boundary instant: RFC3339 with the local
+// numeric offset, keeping fractional seconds only when the source has them.
+func FormatCursor(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(time.Local).Format(time.RFC3339Nano)
+}
+
+// ParseTime reads both the current RFC3339 form (fractional seconds optional)
+// and the legacy TimeLayout form, so mixed history stays readable.
 func ParseTime(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return time.Time{}, fmt.Errorf("empty time")
 	}
-	return time.Parse(TimeLayout, s)
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse(TimeLayout, s); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("parse time %q: want RFC3339 (%s) or %s", s, time.RFC3339, TimeLayout)
 }
 
 func Root(stateDir string) string {
