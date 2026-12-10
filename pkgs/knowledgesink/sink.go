@@ -339,11 +339,18 @@ func Run(ctx context.Context, opts Opts) (*RunResult, error) {
 		return &RunResult{OK: false, SessionID: key, GrokSessionID: runnerSID, Error: "sink status unavailable"}, nil
 	}
 	if !opts.DryRun && !opts.ShowPrompt && !st.Sink.Enabled && !opts.AllowRunning {
-		// Auto-pick never selects an unreadable source, but an explicit manual run
-		// may still hand the session dir to the agent — it just cannot advance a
-		// cursor it cannot verify.
-		manualUnverified := isCodexRunner(runner) && st.Sink != nil && st.Sink.State == StateUnavailable
-		if !manualUnverified {
+		// Enabled is the AUTO gate (pick, hourly tick, UI button). An explicit manual
+		// re-run of an already-sunk session is a different contract: it re-reads the
+		// source, reports "(unchanged)" and ships nothing new. Keep refusing states
+		// that cannot run at all (running, no messages, missing runner), and let a
+		// manual codex run proceed over an unreadable source without a cursor.
+		state := ""
+		if st.Sink != nil {
+			state = st.Sink.State
+		}
+		manualRerun := state == StateSunk
+		manualUnverified := isCodexRunner(runner) && state == StateUnavailable
+		if !manualRerun && !manualUnverified {
 			return &RunResult{
 				OK:            false,
 				SessionID:     key,
