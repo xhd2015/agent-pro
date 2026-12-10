@@ -230,12 +230,15 @@ func Status(ctx context.Context, opts Opts) (*StatusResult, error) {
 			// (Find+rollout timestamp is cheap) so skip+cursor sinkability is correct.
 			if strings.TrimSpace(runnerSID) != "" {
 				if isCodexRunner(runner) {
-					if s, serr := sourceSnapshotFor(opts, runner, runnerSID); serr == nil && s != nil {
+					// A verifiable source that cannot be read is unknown, not empty.
+					s, serr := sourceSnapshotFor(opts, runner, runnerSID, checkedPrefixOffsets(manifest)...)
+					if serr != nil || s == nil {
+						ok = false
+						help = "source unavailable: " + firstNonEmpty(errString(serr), "rollout not readable")
+					} else {
 						snap = s
 						total = s.Records
 						tip = s.At
-					} else {
-						total = 1
 					}
 				} else {
 					total = 1
@@ -264,18 +267,15 @@ func Status(ctx context.Context, opts Opts) (*StatusResult, error) {
 				tip = NewestMessageTime(res.Messages)
 			}
 		} else if isCodexRunner(runner) {
-			// The rollout is the authoritative source when readable; when it is
-			// absent we keep the legacy tip path rather than declaring the
-			// session unavailable (a runner session may live in another home).
-			if s, serr := sourceSnapshotFor(opts, runner, runnerSID); serr == nil && s != nil {
+			// A verifiable source that cannot be read is unknown, not empty: never
+			// fall back to a timestamp heuristic that could report ready or sunk.
+			if s, serr := sourceSnapshotFor(opts, runner, runnerSID, checkedPrefixOffsets(manifest)...); serr != nil || s == nil {
+				ok = false
+				help = "source unavailable: " + firstNonEmpty(errString(serr), "rollout not readable")
+			} else {
 				snap = s
 				total = s.Records
 				tip = s.At
-			} else if _, derr := resolveRunnerSessionDir(opts, runner, runnerSID); derr == nil {
-				total = 1
-			} else {
-				help = firstNonEmpty(errString(serr), derr.Error())
-				ok = false
 			}
 		} else {
 			// Other runners: presence of session dir counts as having content.
@@ -339,13 +339,19 @@ func Run(ctx context.Context, opts Opts) (*RunResult, error) {
 		return &RunResult{OK: false, SessionID: key, GrokSessionID: runnerSID, Error: "sink status unavailable"}, nil
 	}
 	if !opts.DryRun && !opts.ShowPrompt && !st.Sink.Enabled && !opts.AllowRunning {
-		return &RunResult{
-			OK:            false,
-			SessionID:     key,
-			GrokSessionID: runnerSID,
-			Mode:          string(mode),
-			Error:         firstNonEmpty(st.Sink.Help, "sink not available"),
-		}, nil
+		// Auto-pick never selects an unreadable source, but an explicit manual run
+		// may still hand the session dir to the agent — it just cannot advance a
+		// cursor it cannot verify.
+		manualUnverified := isCodexRunner(runner) && st.Sink != nil && st.Sink.State == StateUnavailable
+		if !manualUnverified {
+			return &RunResult{
+				OK:            false,
+				SessionID:     key,
+				GrokSessionID: runnerSID,
+				Mode:          string(mode),
+				Error:         firstNonEmpty(st.Sink.Help, "sink not available"),
+			}, nil
+		}
 	}
 
 	stateSessionDir := SessionDir(opts.StateDir, storageKey(opts, key))
@@ -400,15 +406,22 @@ func Run(ctx context.Context, opts Opts) (*RunResult, error) {
 	deltaCount := 0
 	var tip time.Time
 	var snap *SourceSnapshot
+	var snapErr error
 	var scope *ContentScope
 	if isCodexRunner(runner) {
-		if s, serr := sourceSnapshotFor(opts, runner, runnerSID); serr == nil && s != nil {
+		if s, serr := sourceSnapshotFor(opts, runner, runnerSID, sunkPrefixOffsets(manifest)...); serr == nil && s != nil {
 			snap = s
 			scope = buildContentScope(s, manifest)
 			promptIn.Scope = scope
 			promptIn.Since = ""
 			deltaCount = scope.DeltaRecords
 			tip = s.At
+		} else {
+			// No verified position: deliver everything and write no cursor at all.
+			snapErr = serr
+			scope = &ContentScope{FullReplay: true, Reason: "source-unreadable"}
+			promptIn.Scope = scope
+			promptIn.Since = ""
 		}
 	} else if isGrokRunner(runner) || runner == "" {
 		if res, merr := fetchMessages(opts, runnerSID); merr == nil && res != nil {
@@ -671,6 +684,10 @@ func Run(ctx context.Context, opts Opts) (*RunResult, error) {
 				manifest.LastSinkBoundary = b
 				manifest.LastSinkMaxMessageTimestamp = b.At
 			}
+		} else if isCodexRunner(runner) {
+			// Unreadable source: keep the previous boundaries untouched rather than
+			// recording a position we could not verify.
+			cursorAdvanced = false
 		} else {
 			var tipStr string
 			if !tip.IsZero() {
@@ -758,6 +775,13 @@ func Run(ctx context.Context, opts Opts) (*RunResult, error) {
 		if shipGit.Warning != "" {
 			out.Warning = shipGit.Warning
 		}
+	}
+	if snapErr != nil {
+		msg := "source unavailable, cursor not advanced: " + snapErr.Error()
+		if strings.TrimSpace(out.Warning) != "" {
+			msg += " — " + out.Warning
+		}
+		out.Warning = msg
 	}
 	return out, nil
 }

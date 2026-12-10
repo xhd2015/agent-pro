@@ -125,13 +125,22 @@ func BuildStatusSnapshot(manifest *Manifest, snap *SourceSnapshot, ok bool, help
 	neverConsidered := manifest == nil ||
 		(!HasSinkHistory(manifest) && CheckedCursor(manifest) == "" && !manifest.LastCheckedBoundary.valid())
 	if !enabled {
-		// No source records at all: nothing to consider, whatever the history.
-		out := &StatusView{State: StateSunk, Label: "Sinked", Enabled: false, Help: "No session messages to sink yet"}
-		if neverConsidered {
-			out.State = StateReady
-			out.Label = "Sink Knowledge"
+		// No records to consider. Distinguish a legal zero position (fresh, or a
+		// verified empty source) from a lost one (history exists but the recorded
+		// prefix is gone): the latter must not be reported as sunk.
+		switch {
+		case neverConsidered:
+			return &StatusView{State: StateReady, Label: "Sink Knowledge", Enabled: false, Help: "No session messages to sink yet"}
+		case manifest.LastCheckedBoundary.valid() && snap.PrefixOK(manifest.LastCheckedBoundary):
+			return &StatusView{State: StateSunk, Label: "Sinked", Enabled: false, Help: "No new records since the last check"}
+		default:
+			return &StatusView{
+				State:   StateBehind,
+				Label:   "Sink more",
+				Enabled: false,
+				Help:    "Source is empty and the recorded position is gone — nothing to replay",
+			}
 		}
-		return out
 	}
 	if neverConsidered {
 		out := &StatusView{

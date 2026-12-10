@@ -141,6 +141,10 @@ func TestBuildStatusHistoryWithoutCursor(t *testing.T) {
 func TestStatusSkipSessionDirProbe(t *testing.T) {
 	state := t.TempDir()
 	dirProbe := 0
+	rollout := filepath.Join(t.TempDir(), "rollout.jsonl")
+	if err := os.WriteFile(rollout, []byte(`{"timestamp":"2026-03-20T10:00:00+08:00","type":"event"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	res, err := Status(context.Background(), Opts{
 		StateDir:  state,
 		SessionID: "marcus-1",
@@ -150,6 +154,9 @@ func TestStatusSkipSessionDirProbe(t *testing.T) {
 		ResolveSessionDirFn: func(string, string) (string, error) {
 			dirProbe++
 			return "", fmt.Errorf("should not probe")
+		},
+		SourceSnapshotFn: func(string, string) (*SourceSnapshot, error) {
+			return ReadSourceSnapshot(rollout)
 		},
 		SkipSessionDirProbe: true,
 	})

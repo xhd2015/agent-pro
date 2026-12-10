@@ -38,28 +38,28 @@ const (
 //
 // Empty checked migrates to sunk for older manifests.
 type Manifest struct {
-	Version                        int      `json:"version"`
-	MarcusSessionID                string   `json:"marcus_session_id"`
-	GrokSessionID                  string   `json:"grok_session_id,omitempty"`
-	LastSinkAt                     string   `json:"last_sink_at,omitempty"`
-	LastSinkMaxMessageTimestamp    string   `json:"last_sink_max_message_timestamp,omitempty"`    // sunk / since (reference time)
-	LastCheckedMaxMessageTimestamp string   `json:"last_checked_max_message_timestamp,omitempty"` // sinkability (reference time)
+	Version                        int    `json:"version"`
+	MarcusSessionID                string `json:"marcus_session_id"`
+	GrokSessionID                  string `json:"grok_session_id,omitempty"`
+	LastSinkAt                     string `json:"last_sink_at,omitempty"`
+	LastSinkMaxMessageTimestamp    string `json:"last_sink_max_message_timestamp,omitempty"`    // sunk / since (reference time)
+	LastCheckedMaxMessageTimestamp string `json:"last_checked_max_message_timestamp,omitempty"` // sinkability (reference time)
 	// Machine boundaries for append-only sources (codex rollout). Timestamps are
 	// reference only: "new input" and "content range" are decided by the recorded
 	// append position, never by comparing wall-clock time.
 	LastCheckedBoundary *SourceBoundary `json:"last_checked_boundary,omitempty"`
 	LastSinkBoundary    *SourceBoundary `json:"last_sink_boundary,omitempty"`
-	NextSinkIndex                  int      `json:"next_sink_index"`
-	LastSinkIndex                  int      `json:"last_sink_index"`
-	Status                         string   `json:"status"`
-	Error                          string   `json:"error,omitempty"`
-	Pid                            int      `json:"pid,omitempty"`       // info only; not used for liveness
-	LastPing                       string   `json:"last_ping,omitempty"` // TimeLayout; heartbeat while running
-	LastPaths                      []string `json:"last_paths,omitempty"`
-	LastHubPaths                   []string `json:"last_hub_paths,omitempty"`
-	LastBranch                     string   `json:"last_branch,omitempty"`
-	LastMRURL                      string   `json:"last_mr_url,omitempty"`
-	LastCommit                     string   `json:"last_commit,omitempty"`
+	NextSinkIndex       int             `json:"next_sink_index"`
+	LastSinkIndex       int             `json:"last_sink_index"`
+	Status              string          `json:"status"`
+	Error               string          `json:"error,omitempty"`
+	Pid                 int             `json:"pid,omitempty"`       // info only; not used for liveness
+	LastPing            string          `json:"last_ping,omitempty"` // TimeLayout; heartbeat while running
+	LastPaths           []string        `json:"last_paths,omitempty"`
+	LastHubPaths        []string        `json:"last_hub_paths,omitempty"`
+	LastBranch          string          `json:"last_branch,omitempty"`
+	LastMRURL           string          `json:"last_mr_url,omitempty"`
+	LastCommit          string          `json:"last_commit,omitempty"`
 }
 
 // SunkCursor is the content watermark (prompt since). Empty if never shipped.

@@ -382,8 +382,11 @@ func TestStatusSnapshot_EmptySource(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rollout.jsonl")
 	writeRollout(t, path, nil, false)
 	snap := mustSnapshot(t, path)
-	if snap.Records != 0 || snap.Bytes != 0 || snap.PrefixMD5 != "" {
+	if snap.Records != 0 || snap.Bytes != 0 {
 		t.Fatalf("empty source: %+v", snap)
+	}
+	if snap.PrefixMD5 != emptyMD5Hex {
+		t.Fatalf("empty source hash=%q want md5(\"\")", snap.PrefixMD5)
 	}
 	fresh := &Manifest{Version: 1, MarcusSessionID: "m1", Status: statusIdle}
 	if got := BuildStatusSnapshot(fresh, snap, true, ""); got.State != StateReady || got.Enabled {
@@ -533,5 +536,126 @@ func TestRunShowPrompt_ScopeAndCursor(t *testing.T) {
 	}
 	if res2.SourceRecords != 5 {
 		t.Fatalf("source_records=%d", res2.SourceRecords)
+	}
+}
+
+// A source path that cannot be read must be an error, never an empty snapshot.
+func TestReadSourceSnapshot_ReadErrors(t *testing.T) {
+	if _, err := ReadSourceSnapshot(t.TempDir()); err == nil {
+		t.Fatal("a directory must not read as an empty rollout")
+	}
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	writeRollout(t, path, records(5, 0), true)
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0o644)
+	if _, err := ReadSourceSnapshot(path); err == nil {
+		t.Fatal("an unreadable rollout must return an error, not zero records")
+	}
+}
+
+// Prefix verification must answer from the read that produced the metadata: a
+// rewrite after the read can neither flip a genuine prefix to "changed" nor
+// certify bytes that were never part of the snapshot.
+func TestPrefixOK_AnswersFromTheSameRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	lines := records(6, 0)
+	writeRollout(t, path, lines, true)
+
+	prefixBytes := int64(len(strings.Join(lines[:3], "\n") + "\n"))
+	snap := mustSnapshotWith(path, prefixBytes)
+	full := snap.Boundary()
+	part := &SourceBoundary{Records: 3, Bytes: prefixBytes, PrefixMD5: snap.prefixHashes[prefixBytes]}
+	if part.PrefixMD5 == "" {
+		t.Fatal("read must capture the requested prefix hash")
+	}
+	if !snap.PrefixOK(part) || !snap.PrefixOK(full) {
+		t.Fatal("a genuine prefix must verify")
+	}
+
+	// Same size, different content, after the read.
+	rewritten := append([]string(nil), lines...)
+	rewritten[1] = rolloutRecord(tsAt(1, 100), 2, "evenx") // inside the verified prefix
+	writeRollout(t, path, rewritten, true)
+
+	if !snap.PrefixOK(part) {
+		t.Fatal("verification must use the captured bytes, not a fresh read")
+	}
+	fresh := mustSnapshotWith(path, prefixBytes)
+	if fresh.PrefixOK(part) {
+		t.Fatal("a fresh read must detect the rewrite")
+	}
+	if snap.PrefixMD5 == fresh.PrefixMD5 {
+		t.Fatal("rewrite must change the full-file hash")
+	}
+}
+
+func mustSnapshotWith(path string, prefixes ...int64) *SourceSnapshot {
+	snap, err := ReadSourceSnapshot(path, prefixes...)
+	if err != nil {
+		panic(err)
+	}
+	return snap
+}
+
+// A lost position must not be reported as sunk; a verified empty source may be.
+func TestStatusSnapshot_EmptySourceHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	writeRollout(t, path, nil, false)
+	snap := mustSnapshot(t, path)
+
+	lost := &Manifest{
+		Version:             1,
+		MarcusSessionID:     "m1",
+		Status:              statusIdle,
+		LastSinkAt:          FormatTime(time.Now()),
+		LastCheckedBoundary: &SourceBoundary{Records: 5, Bytes: 300, PrefixMD5: "deadbeef"},
+	}
+	got := BuildStatusSnapshot(lost, snap, true, "")
+	if got.State == StateSunk || got.Enabled || IsAutoSinkable(got) {
+		t.Fatalf("a lost position must not be sunk or sinkable: %+v", got)
+	}
+
+	zero := &Manifest{
+		Version:             1,
+		MarcusSessionID:     "m1",
+		Status:              statusIdle,
+		LastCheckedBoundary: &SourceBoundary{Records: 0, Bytes: 0, PrefixMD5: emptyMD5Hex},
+	}
+	if got := BuildStatusSnapshot(zero, snap, true, ""); got.State != StateSunk || got.Enabled {
+		t.Fatalf("a verified empty source is sunk: %+v", got)
+	}
+}
+
+// The Status entry point (not just the helper) must surface an unreadable source.
+func TestStatus_UnreadableCodexSourceUnavailable(t *testing.T) {
+	state := t.TempDir()
+	sessionDir := SessionDir(state, "m1")
+	if err := WriteManifest(sessionDir, &Manifest{
+		Version:             1,
+		MarcusSessionID:     "m1",
+		Status:              statusIdle,
+		LastSinkAt:          FormatTime(time.Now()),
+		LastCheckedBoundary: &SourceBoundary{Records: 5, Bytes: 300, PrefixMD5: "deadbeef"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Status(context.Background(), Opts{
+		StateDir:  state,
+		SessionID: "m1",
+		ResolveFn: func(string) (string, string, error) { return "codex-tty", "c1", nil },
+		SourceSnapshotFn: func(string, string) (*SourceSnapshot, error) {
+			return nil, os.ErrPermission
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Sink == nil || res.Sink.State != StateUnavailable || res.Sink.Enabled || IsAutoSinkable(res.Sink) {
+		t.Fatalf("unreadable source must be unavailable, got %+v", res.Sink)
+	}
+	if !strings.Contains(res.Sink.Help, "source unavailable") {
+		t.Fatalf("help must name the failure: %q", res.Sink.Help)
 	}
 }
