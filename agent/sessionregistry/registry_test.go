@@ -6,10 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
 	dshconsumers "github.com/xhd2015/agent-pro/agent/dsh/consumers"
+	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 )
 
@@ -58,6 +61,7 @@ func TestRegistryListsCodexRowsThroughTheSharedFolds(t *testing.T) {
 		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
 		CacheRoot: t.TempDir(),
 	})
+	warmRegistry(t, registry)
 	rows, err := registry.List("codex", 10)
 	if err != nil {
 		t.Fatal(err)
@@ -93,10 +97,12 @@ func TestRegistryKeepsTwoHomesOfOneRunnerApart(t *testing.T) {
 		},
 		CacheRoot: cacheRoot,
 	})
+	warmRegistry(t, registry)
 	rowsA, err := registry.List("codex-a", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
+	warmRegistry(t, registry)
 	rowsB, err := registry.List("codex-b", 10)
 	if err != nil {
 		t.Fatal(err)
@@ -198,6 +204,7 @@ func TestRegistryReadsAnInterruptedTurnAsAborted(t *testing.T) {
 		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
 		CacheRoot: t.TempDir(),
 	})
+	warmRegistry(t, registry)
 	rows, err := registry.List("codex", 10)
 	if err != nil {
 		t.Fatal(err)
@@ -218,6 +225,7 @@ func TestCodexTitleFallsBackToTheOpeningMessage(t *testing.T) {
 		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
 		CacheRoot: t.TempDir(),
 	})
+	warmRegistry(t, registry)
 	rows, err := registry.List("codex", 10)
 	if err != nil {
 		t.Fatal(err)
@@ -265,6 +273,7 @@ func TestCodexTitleSkipsTheInjectedPreamble(t *testing.T) {
 		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
 		CacheRoot: t.TempDir(),
 	})
+	warmRegistry(t, registry)
 	got, err := registry.List("codex", 10)
 	if err != nil {
 		t.Fatal(err)
@@ -337,6 +346,7 @@ func TestCodexTitleKeepsLookingPastSeveralEnvelopes(t *testing.T) {
 		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
 		CacheRoot: t.TempDir(),
 	})
+	warmRegistry(t, registry)
 	got, err := registry.List("codex", 10)
 	if err != nil {
 		t.Fatal(err)
@@ -434,6 +444,7 @@ func TestCodexListAndReadAgreeOnAnInterruptedTurn(t *testing.T) {
 		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
 		CacheRoot: t.TempDir(),
 	})
+	warmRegistry(t, registry)
 	rows, err := registry.List("codex", 10)
 	if err != nil {
 		t.Fatal(err)
@@ -471,6 +482,7 @@ func TestCodexListAndReadAgreeOnASettledTurn(t *testing.T) {
 		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
 		CacheRoot: t.TempDir(),
 	})
+	warmRegistry(t, registry)
 	rows, err := registry.List("codex", 10)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("rows = %+v err=%v", rows, err)
@@ -575,6 +587,17 @@ func TestRegistryListsCodexFromTheCallersIndex(t *testing.T) {
 	home := t.TempDir()
 	onDisk := "019dce5b-74dd-7e81-9dff-a9715d58831f"
 	codexHome(t, home, onDisk, "on disk", "task_complete")
+	// A rollout both sides know keeps the later of the two times; pin the file's
+	// so the assertion below is about the index winning, not about how recently
+	// the fixture happened to be written.
+	files, globErr := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*.jsonl"))
+	if globErr != nil || len(files) != 1 {
+		t.Fatalf("fixture rollout not found: %v %v", files, globErr)
+	}
+	old := time.UnixMilli(1)
+	if err := os.Chtimes(files[0], old, old); err != nil {
+		t.Fatal(err)
+	}
 
 	var gotHome string
 	var gotLimit int
@@ -589,12 +612,16 @@ func TestRegistryListsCodexFromTheCallersIndex(t *testing.T) {
 			}, nil
 		},
 	})
+	warmRegistry(t, registry)
 	rows, err := registry.List("codex", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotHome != home || gotLimit != 10 {
-		t.Fatalf("hook called with (%q, %d), want (%q, 10)", gotHome, gotLimit, home)
+	// The hook is the driver's index reader: it is asked for one snapshot's worth
+	// of rows, not for the caller's page size, because the cache and the recent
+	// sweep both decide what the listing finally keeps.
+	if gotHome != home || gotLimit != 200 {
+		t.Fatalf("hook called with (%q, %d), want (%q, 200)", gotHome, gotLimit, home)
 	}
 	if len(rows) != 2 {
 		t.Fatalf("rows = %+v", rows)
@@ -609,19 +636,132 @@ func TestRegistryListsCodexFromTheCallersIndex(t *testing.T) {
 	}
 }
 
-// A hook that fails is reported, not silently replaced by a walk: the caller
-// that owns the index is the one that knows whether a fallback is safe.
-func TestRegistryReportsTheCodexIndexError(t *testing.T) {
+// A hook that fails must not hide the home: the codex driver falls back to the
+// session catalogue, which answers the same question from the tree.
+func TestRegistryFallsBackWhenTheCodexIndexFails(t *testing.T) {
+	home := t.TempDir()
+	id := "019dce5b-74dd-7e81-9dff-a9715d58831f"
+	codexHome(t, home, id, "from the tree", "task_complete")
 	registry := New(Options{
-		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: t.TempDir()}},
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
 		CacheRoot: t.TempDir(),
 		CodexRecent: func(string, int) ([]codexsessions.Rollout, error) {
 			return nil, errTestIndex
 		},
 	})
-	if _, err := registry.List("codex", 10); !errors.Is(err, errTestIndex) {
-		t.Fatalf("error = %v, want the index error", err)
+	warmRegistry(t, registry)
+	rows, err := registry.List("codex", 10)
+	if err != nil {
+		t.Fatalf("an unreadable index failed the listing: %v", err)
+	}
+	if len(rows) != 1 || rows[0].ID != id {
+		t.Fatalf("rows = %+v, want the catalogue's row", rows)
 	}
 }
 
 var errTestIndex = errors.New("index unavailable")
+
+// A cold source answers the list at once with no rows: the scan runs behind the
+// call, so the board keeps its stored rows and gets these on the next read.
+func TestRegistryColdSourceDoesNotScanOnTheCall(t *testing.T) {
+	dshsessions.ResetInspectCache()
+	home := t.TempDir()
+	for i := 0; i < 20; i++ {
+		id := "session-" + string(rune('a'+i))
+		dir := filepath.Join(home, "sessions", "project-"+string(rune('a'+i)), id)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		header, err := json.Marshal(map[string]any{
+			"type": "session", "version": 4, "id": id, "createdAt": 10,
+			"cwd": "/work/" + id, "isSeeded": false, "delegationDepth": 0,
+			"agentPreset": "std-no-subagent",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "session.v4.jsonl"), append(header, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registry := New(Options{
+		Sources:   []Source{{ID: "dsh", Runner: sessionactivity.RunnerDSH, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	rows, err := registry.List("dsh", 10)
+	if err != nil {
+		t.Fatalf("a cold source failed the list: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("a cold list answered %d rows before any build; it waited for a scan", len(rows))
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rows, err = registry.List("dsh", 10)
+		if err == nil && len(rows) > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the rows never appeared after the background build")
+}
+
+// warmRegistry fills every source's snapshot before a test reads it. A cold
+// source answers empty by contract -- the build runs behind the caller -- and a
+// test that wants rows asks for the build explicitly.
+func warmRegistry(t *testing.T, r *Registry) {
+	t.Helper()
+	for _, src := range r.Sources() {
+		if err := r.Refresh(src.ID); err != nil {
+			t.Fatalf("refresh %s: %v", src.ID, err)
+		}
+	}
+}
+
+// A cold source must not hide the sessions that are running right now: they are
+// known without the build. The list says it is warming so the caller can keep
+// its stored rows and say the card is partial.
+func TestColdListKeepsRunningSessionsAndSaysWarming(t *testing.T) {
+	home := t.TempDir()
+	release := make(chan struct{})
+	var liveCalls atomic.Int32
+	registry := New(Options{
+		Sources:   []Source{{ID: "dsh", Runner: sessionactivity.RunnerDSH, Home: home}},
+		CacheRoot: t.TempDir(),
+		DSHRecent: func(string, int) ([]dshsessions.Summary, error) {
+			<-release // a full scan that is still running
+			return []dshsessions.Summary{{ID: "s-live", UpdatedAt: 5, SizeBytes: 1}}, nil
+		},
+		DSHLive: func(string) (map[string]bool, error) {
+			liveCalls.Add(1)
+			return map[string]bool{"s-live": true}, nil
+		},
+	})
+	rows, warming, err := registry.ListWarming("dsh", 10)
+	if err != nil {
+		t.Fatalf("a cold list failed: %v", err)
+	}
+	if !warming {
+		t.Fatal("a cold source did not report warming")
+	}
+	if len(rows) != 1 || rows[0].ID != "s-live" || !rows[0].Live {
+		t.Fatalf("rows = %+v, want the running session", rows)
+	}
+	if liveCalls.Load() != 1 {
+		t.Fatalf("live callback calls = %d, want 1", liveCalls.Load())
+	}
+	close(release)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rows, warming, err = registry.ListWarming("dsh", 10)
+		if err == nil && !warming && len(rows) == 1 {
+			if !rows[0].Live {
+				t.Fatalf("after warming the row lost its live mark: %+v", rows[0])
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the recent row never arrived after the build")
+}

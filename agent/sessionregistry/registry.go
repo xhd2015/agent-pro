@@ -1,6 +1,8 @@
 package sessionregistry
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -8,9 +10,12 @@ import (
 	"sync"
 
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
+	codexsessionsource "github.com/xhd2015/agent-pro/agent/codex/sessionsource"
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
+	sessionsource "github.com/xhd2015/agent-pro/agent/dsh/sessionsource"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+	"github.com/xhd2015/agent-pro/agent/sessionstore"
 )
 
 // Session is one row a caller can render: a session in a source, described
@@ -95,10 +100,12 @@ type Registry struct {
 	entries map[string]*entry
 }
 
-// entry is one source with its adapter and its fold bus.
+// entry is one source with its driver (the directory half) and its fold bus
+// (the content half).
 type entry struct {
 	source Source
 	caps   Capabilities
+	driver sessionstore.Source
 	log    consumers.Log
 	bus    *consumers.Bus
 	cache  string
@@ -410,17 +417,34 @@ func (r *Registry) EntryErrors() map[string]string {
 
 // List returns the newest sessions of one source, with the folded facts a board
 // row needs.
+//
+// The enumeration is the source implementation's (bounded by its cache); this
+// function merges that metadata with the consumer bus, which is the only part
+// every runner answers the same way.
 func (r *Registry) List(sourceID string, limit int) ([]Session, error) {
+	rows, _, err := r.ListWarming(sourceID, limit)
+	return rows, err
+}
+
+// ListWarming is List plus whether the source is still building its first
+// snapshot.
+//
+// A cold source is not an empty one: it is one whose rows are being built
+// behind this call. The sessions that hold a write lease right now are known
+// without that build, so they are returned as rows -- a running session must
+// not vanish from the board because a cache is warming -- and warming tells the
+// caller the list is partial, so it can keep its stored rows and say so.
+func (r *Registry) ListWarming(sourceID string, limit int) ([]Session, bool, error) {
 	src, ok := r.Source(sourceID)
 	if !ok {
-		return nil, fmt.Errorf("unknown session source: %s", sourceID)
+		return nil, false, fmt.Errorf("unknown session source: %s", sourceID)
 	}
 	entry, err := r.entryFor(sourceID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !entry.caps.List {
-		return nil, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
+		return nil, false, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
 	}
 	// A source is a directory. One that is not there answers nothing, and saying
 	// so is the difference between "this directory is gone" and "it holds no
@@ -428,110 +452,89 @@ func (r *Registry) List(sourceID string, limit int) ([]Session, error) {
 	if src.Home != "" {
 		info, statErr := os.Stat(src.Home)
 		if statErr != nil {
-			return nil, fmt.Errorf("session source %s: %w", src.ID, statErr)
+			return nil, false, fmt.Errorf("session source %s: %w", src.ID, statErr)
 		}
 		if !info.IsDir() {
-			return nil, fmt.Errorf("session source %s: %s is not a directory", src.ID, src.Home)
+			return nil, false, fmt.Errorf("session source %s: %s is not a directory", src.ID, src.Home)
 		}
 	}
-	switch src.Runner {
-	case sessionactivity.RunnerDSH:
-		return r.listDSH(src, entry, limit)
-	case sessionactivity.RunnerCodex:
-		return r.listCodex(src, entry, limit)
-	default:
-		return nil, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
+	items, err := entry.driver.Recent(context.Background(), limit)
+	warming := errors.Is(err, sessionstore.ErrWarmingUp)
+	if err != nil && !warming {
+		return nil, false, err
 	}
+	live := map[string]bool{}
+	if src.Runner == sessionactivity.RunnerDSH {
+		if ids, liveErr := r.dshLiveIDs(src.Home); liveErr == nil {
+			live = ids
+		}
+	}
+	if warming {
+		return liveRows(src, live), true, nil
+	}
+	rows, err := r.rowsOf(src, entry, items, live)
+	return rows, false, err
 }
 
-func (r *Registry) listDSH(src Source, entry *entry, limit int) ([]Session, error) {
-	summaries, err := r.dshRecent(src.Home, limit)
-	if err != nil {
-		return nil, err
+// liveRows answers the sessions that are being written right now: the part of a
+// cold source that needs no build.
+func liveRows(src Source, live map[string]bool) []Session {
+	out := make([]Session, 0, len(live))
+	for id, running := range live {
+		if !running {
+			continue
+		}
+		out = append(out, Session{
+			SourceID: src.ID,
+			Runner:   src.Runner,
+			Home:     src.Home,
+			ID:       id,
+			Live:     true,
+		})
 	}
-	live, liveErr := r.dshLiveIDs(src.Home)
-	if liveErr != nil {
-		live = map[string]bool{}
-	}
-	ids := make([]string, 0, len(summaries))
-	for _, item := range summaries {
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// rowsOf joins a driver's items with the bus facts and the live set.
+func (r *Registry) rowsOf(src Source, entry *entry, items []sessionstore.Item, live map[string]bool) ([]Session, error) {
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
 		ids = append(ids, item.ID)
 	}
 	snapshots := entry.bus.SyncAll(ids)
-	out := make([]Session, 0, len(summaries))
-	for _, item := range summaries {
+	out := make([]Session, 0, len(items))
+	for _, item := range items {
 		row := Session{
 			SourceID:  src.ID,
 			Runner:    src.Runner,
 			Home:      src.Home,
 			ID:        item.ID,
 			Title:     item.Title,
-			Workspace: item.Cwd,
+			Workspace: item.Workspace,
 			UpdatedAt: item.UpdatedAt,
 			Live:      live[item.ID],
 		}
 		if snap, ok := snapshots[item.ID]; ok {
 			if title := snap.Title(); title != "" {
 				row.Title = title
-			}
-			row.Outcome = outcomeOf(snap)
-		}
-		out = append(out, row)
-	}
-	return out, nil
-}
-
-func (r *Registry) listCodex(src Source, entry *entry, limit int) ([]Session, error) {
-	rollouts, err := r.codexRollouts(src.Home, limit)
-	if err != nil {
-		return nil, err
-	}
-	sort.SliceStable(rollouts, func(i, j int) bool { return rollouts[i].UpdatedAt > rollouts[j].UpdatedAt })
-	if limit > 0 && len(rollouts) > limit {
-		rollouts = rollouts[:limit]
-	}
-	ids := make([]string, 0, len(rollouts))
-	for _, rollout := range rollouts {
-		ids = append(ids, rollout.ID)
-	}
-	// One pass over the newest sessions: the title, the turn state and the token
-	// figures all come from the same rows, folded once.
-	snapshots := entry.bus.SyncAll(ids)
-	out := make([]Session, 0, len(rollouts))
-	for _, rollout := range rollouts {
-		row := Session{
-			SourceID:  src.ID,
-			Runner:    src.Runner,
-			Home:      src.Home,
-			ID:        rollout.ID,
-			Workspace: rollout.CWD,
-			UpdatedAt: rollout.UpdatedAt,
-		}
-		if snap, ok := snapshots[rollout.ID]; ok {
-			if title := snap.Title(); title != "" {
-				row.Title = title
-			} else if title := CodexTitle(snap); title != "" {
-				row.Title = title
+			} else if src.Runner == sessionactivity.RunnerCodex {
+				if title := CodexTitle(snap); title != "" {
+					row.Title = title
+				}
 			}
 			row.Outcome = outcomeOf(snap)
 			// The same phase function the card reads: a row and its detail must
 			// not be able to disagree about the same session.
-			if phase, ok := phaseOfSnapshot(src, rollout.ID, snap); ok {
-				row.Phase, row.Detail, row.Live = string(phase.Kind), phase.Detail, phase.Live
+			if src.Runner != sessionactivity.RunnerDSH {
+				if phase, ok := phaseOfSnapshot(src, item.ID, snap); ok {
+					row.Phase, row.Detail, row.Live = string(phase.Kind), phase.Detail, phase.Live
+				}
 			}
 		}
 		out = append(out, row)
 	}
 	return out, nil
-}
-
-// codexRollouts lists one Codex home: the caller's index when it has one, the
-// session catalogue otherwise.
-func (r *Registry) codexRollouts(home string, limit int) ([]codexsessions.Rollout, error) {
-	if r.codexRecent != nil {
-		return r.codexRecent(home, limit)
-	}
-	return codexsessions.ScanRollouts(home)
 }
 
 // phaseFromOutcome maps the folded turn state onto a phase word.
@@ -607,6 +610,38 @@ func (r *Registry) entryFor(sourceID string) (*entry, error) {
 // reported once per source instead of retried on every row.
 var failedEntry = &entry{}
 
+// buildDriver constructs the runner's sessionstore.Source: the directory half,
+// which owns scanning, caching and the top-K snapshot.
+//
+// The runner switch is only a constructor switch now. Listing, resolving and
+// refreshing are the driver's, so a new runner is a new package behind this
+// interface, not a new branch in List.
+func (r *Registry) buildDriver(src Source, cache string) (sessionstore.Source, error) {
+	switch src.Runner {
+	case sessionactivity.RunnerDSH:
+		store, err := r.openDSHStore(src.Home)
+		if err != nil {
+			return nil, err
+		}
+		return sessionsource.New(sessionsource.Options{
+			Store:    store,
+			Home:     src.Home,
+			CacheDir: cache,
+			List: func(limit int) ([]dshsessions.Summary, error) {
+				return r.dshRecent(src.Home, limit)
+			},
+		})
+	case sessionactivity.RunnerCodex:
+		return codexsessionsource.New(codexsessionsource.Options{
+			Home:     src.Home,
+			CacheDir: cache,
+			Index:    r.codexRecent,
+		})
+	default:
+		return nil, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
+	}
+}
+
 func (r *Registry) buildEntry(src Source) (*entry, error) {
 	caps := capabilitiesFor(src.Runner)
 	if !caps.List {
@@ -616,19 +651,11 @@ func (r *Registry) buildEntry(src Source) (*entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	var log consumers.Log
-	switch src.Runner {
-	case sessionactivity.RunnerDSH:
-		store, storeErr := r.openDSHStore(src.Home)
-		if storeErr != nil {
-			return nil, storeErr
-		}
-		log = store
-	case sessionactivity.RunnerCodex:
-		log = codexsessions.NewLog(src.Home, cache)
-	default:
-		return nil, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
+	driver, err := r.buildDriver(src, cache)
+	if err != nil {
+		return nil, err
 	}
+	log := driver.Log()
 	// The default folds plus this layer's own per-runner ones, then whatever the
 	// caller registered. A runner-specific fold belongs here rather than in the
 	// caller because it describes a gap in that runner's vocabulary.
@@ -645,7 +672,7 @@ func (r *Registry) buildEntry(src Source) (*entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &entry{source: src, caps: caps, log: log, bus: bus, cache: cache}, nil
+	return &entry{source: src, caps: caps, driver: driver, log: log, bus: bus, cache: cache}, nil
 }
 
 // dshRecent is the recent-header read of one DSH home.
@@ -685,6 +712,26 @@ func (r *Registry) openDSHStore(home string) (*dshsessions.Store, error) {
 		return r.openDSH(home)
 	}
 	return dshsessions.NewStore(dshsessions.Options{Home: home})
+}
+
+// Warming reports whether one source has no snapshot yet. It reads the
+// implementation's cache only: a caller can ask before its first scan.
+func (r *Registry) Warming(sourceID string) bool {
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return false
+	}
+	return entry.driver.Warming()
+}
+
+// Refresh rebuilds one source's snapshot now, waiting for it. It is the explicit
+// rebuild: the session picker and a caller that knows the directory changed.
+func (r *Registry) Refresh(sourceID string) error {
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return err
+	}
+	return entry.driver.Refresh(context.Background())
 }
 
 // CacheDir reports one source's fold record directory, for diagnostics.

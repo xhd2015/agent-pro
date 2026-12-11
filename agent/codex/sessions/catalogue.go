@@ -139,6 +139,21 @@ func ScanRecentRollouts(home string, days int) ([]Rollout, error) {
 	return out, nil
 }
 
+// Header answers one session's rollout header from the catalogue: identity,
+// directory and the rollout's last write, without decoding the file.
+func Header(home, sessionID string) (Rollout, bool) {
+	entry, ok := rolloutCatalogue.Lookup(strings.TrimSpace(home), strings.TrimSpace(sessionID), rolloutDiscoverer{})
+	if !ok {
+		return Rollout{}, false
+	}
+	return entry.Value, true
+}
+
+// RefreshCatalogue drops one home's catalogue so the next read re-walks it.
+func RefreshCatalogue(home string) {
+	rolloutCatalogue.Reset()
+}
+
 // findRolloutPath answers one session's rollout path from the same catalogue a
 // listing uses. It never walks: the id index is reconciled by the listing, so a
 // single-session read cannot cost a tree scan.

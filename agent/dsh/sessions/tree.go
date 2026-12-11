@@ -99,6 +99,15 @@ func (s *Store) artifactsFor() ([]artifact, []string, error) {
 	return next.flatten()
 }
 
+// resetArtifactTree drops one home's tree, so the next sweep re-reads every
+// directory. It is the explicit rebuild path: a lookup that needs a definitive
+// answer after a known change, and Store.Refresh.
+func resetArtifactTree(root string) {
+	artifactTrees.Lock()
+	delete(artifactTrees.byRoot, root)
+	artifactTrees.Unlock()
+}
+
 func resetArtifactTrees() {
 	artifactTrees.Lock()
 	artifactTrees.byRoot = map[string]*artifactTree{}
