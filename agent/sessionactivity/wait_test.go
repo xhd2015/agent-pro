@@ -3,6 +3,7 @@ package sessionactivity
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -126,5 +127,45 @@ func TestWaitDoesNotTreatAnUnansweredProbeAsAnEnding(t *testing.T) {
 	defer cancel()
 	if _, err := Wait(ctx, RunnerDSH, "s-unknown"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err=%v, want the deadline: an unknown fold is not an ending", err)
+	}
+}
+
+// TestWaitAfterSourceCountsTheTurnsOfTheDirectoryItWasGiven is the bug a second
+// DSH home produced: the baseline and the wait were both asked about the
+// runner's own home, so a session that lives in another directory reported a
+// turn count of zero before and after, the comparison never became true, and the
+// waiter never returned. A verifier run then stayed `running` for ever over a
+// session that had plainly finished.
+func TestWaitAfterSourceCountsTheTurnsOfTheDirectoryItWasGiven(t *testing.T) {
+	const secondHome = "/tmp/sessionactivity-second-home"
+	var advanced atomic.Bool
+	waitFixture(t,
+		func(string, string) Lookup { return Lookup{Answered: true, Present: true} },
+		func(home, _ string) DurableOutcome {
+			turns := int64(3)
+			if home == secondHome && advanced.Load() {
+				turns = 4
+			}
+			return DurableOutcome{Known: true, Current: true, Running: false, Last: "completed", Turns: turns}
+		})
+	// The runner's own home never holds this session, so its count stands still.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	if _, err := WaitAfter(ctx, RunnerDSH, "s-two-homes", 3); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err=%v: a home that does not hold the session must not report an advanced turn", err)
+	}
+	if got := ClosedTurnsSource(Source{Runner: RunnerDSH, Home: secondHome}, "s-two-homes"); got != 3 {
+		t.Fatalf("turns=%d, want 3 before the turn closes", got)
+	}
+	advanced.Store(true)
+	if got := ClosedTurnsSource(Source{Runner: RunnerDSH, Home: secondHome}, "s-two-homes"); got != 4 {
+		t.Fatalf("turns=%d, want 4 in the directory that holds it", got)
+	}
+	snap, err := WaitAfterSource(context.Background(), Source{Runner: RunnerDSH, Home: secondHome}, "s-two-homes", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind != Idle {
+		t.Fatalf("kind=%q, want idle", snap.Kind)
 	}
 }

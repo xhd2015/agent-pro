@@ -2,6 +2,7 @@ package sessionactivity
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -41,11 +42,26 @@ func Wait(ctx context.Context, runner, sessionID string) (Snapshot, error) {
 // A negative baseline disables the comparison, for a caller that has no earlier
 // observation.
 func WaitAfter(ctx context.Context, runner, sessionID string, afterTurns int64) (Snapshot, error) {
+	return WaitAfterSource(ctx, Source{Runner: runner}, sessionID, afterTurns)
+}
+
+// WaitAfterSource is WaitAfter for one directory of a runner.
+//
+// The directory is part of the identity, not a hint: a machine can hold two DSH
+// homes, and a session that lives in the second one is invisible to the first.
+// WaitAfter answers for the runner's own home -- which is what a process that
+// owns the default backend means -- and a caller that knows the directory must
+// pass it, or it will wait for a turn count that never moves.
+func WaitAfterSource(ctx context.Context, src Source, sessionID string, afterTurns int64) (Snapshot, error) {
+	src = src.Normalize()
+	if src.Runner == "" {
+		return Snapshot{}, fmt.Errorf("runner is required")
+	}
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
 	for {
-		snap, err := Read(runner, sessionID)
+		snap, err := ReadSource(src, sessionID)
 		if err != nil {
 			// A probe that cannot answer is not an ending. Keep trying until the
 			// context says otherwise: on a box where the status source times out,
@@ -57,7 +73,7 @@ func WaitAfter(ctx context.Context, runner, sessionID string, afterTurns int64) 
 			}
 			continue
 		}
-		if settled(snap) && turnsAdvanced(snap, afterTurns) {
+		if settled(snap) && turnsAdvanced(src, snap, afterTurns) {
 			return snap, nil
 		}
 		select {
@@ -95,23 +111,30 @@ func settled(snap Snapshot) bool {
 //
 // The baseline is a count on the fold, not a field of Snapshot, so this asks the
 // fold directly. A negative baseline accepts whatever settles first.
-func turnsAdvanced(snap Snapshot, afterTurns int64) bool {
+func turnsAdvanced(src Source, snap Snapshot, afterTurns int64) bool {
 	if afterTurns < 0 {
 		return true
 	}
-	return ClosedTurns(snap.Runner, snap.SessionID) > afterTurns
+	return ClosedTurnsSource(src, snap.SessionID) > afterTurns
 }
 
 // ClosedTurns is how many turns a session's log has closed. It is the number a
 // caller records before handing over a prompt, so WaitAfter can tell the round
 // it asked for from the one before it.
 func ClosedTurns(runner, sessionID string) int64 {
-	runner = strings.ToLower(strings.TrimSpace(runner))
+	return ClosedTurnsSource(Source{Runner: runner}, sessionID)
+}
+
+// ClosedTurnsSource is ClosedTurns for one directory of a runner.
+//
+// The count and the wait must be asked about the same directory: a baseline read
+// from one home and a wait that polls another is a comparison that can never be
+// true, and it never returns rather than answering wrong.
+func ClosedTurnsSource(src Source, sessionID string) int64 {
+	src = src.Normalize()
 	sessionID = strings.TrimSpace(sessionID)
-	if runner != RunnerDSH || sessionID == "" {
+	if src.Runner != RunnerDSH || sessionID == "" {
 		return 0
 	}
-	// The package-level spelling means the runner's own home, which is the
-	// directory every existing caller of this function counts turns in.
-	return pickOutcome("", sessionID, Default().outcomeSource()).Turns
+	return pickOutcome(src.Home, sessionID, Default().outcomeSource()).Turns
 }
