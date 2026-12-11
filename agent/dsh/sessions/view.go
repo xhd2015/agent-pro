@@ -31,6 +31,18 @@ type Message struct {
 	Present   *Present   `json:"present,omitempty"`
 	Ask       *Ask       `json:"ask,omitempty"`
 	Images    []Image    `json:"images,omitempty"`
+	// RequestID is the client-minted identity of the prompt this row committed,
+	// read from the durable `source.rpcId`. DSH records the id a submission was
+	// accepted under, so a client that draws its own message before the log grows
+	// can retire that copy by equality instead of by guessing at the text.
+	//
+	// It is a separate field from Ref on purpose: Ref names the two forms one
+	// command takes (pending, then settled) and participates in row identity, so a
+	// prompt id there would make two prompts collide with a command's row.
+	// Empty for rows no client submitted under an id: injected context, a
+	// compaction checkpoint, a resumed turn, and every row written before this
+	// contract existed.
+	RequestID string `json:"requestId,omitempty"`
 	// ResumedAt is when a paused row was continued. Zero means the row is still
 	// the open pause; a later turn/start stamps it.
 	ResumedAt int64 `json:"resumedAt,omitempty"`

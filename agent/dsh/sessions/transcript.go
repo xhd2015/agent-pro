@@ -300,6 +300,30 @@ func userSourceKind(raw json.RawMessage) string {
 	return strings.TrimSpace(data.Source.Kind)
 }
 
+// userRequestID reads the client-minted prompt identity out of a user/message.
+//
+// It lives beside userSourceKind because it reads the same object, one field
+// over: DSH commits the id a prompt was accepted under as `source.rpcId`, and a
+// queued prompt keeps the id it was announced with when it is later claimed into
+// this row. So the id names the submission, not the row, and a client holding
+// the id it submitted can match this row by equality.
+//
+// Empty is the honest answer for a row no client named -- injected context, a
+// compaction checkpoint, a resumed turn, or anything written before DSH recorded
+// the field -- and callers must treat it as "no identity", never as a value to
+// compare against another empty one.
+func userRequestID(raw json.RawMessage) string {
+	var data struct {
+		Source struct {
+			RPCID string `json:"rpcId"`
+		} `json:"source"`
+	}
+	if json.Unmarshal(raw, &data) != nil {
+		return ""
+	}
+	return strings.TrimSpace(data.Source.RPCID)
+}
+
 func messageText(event Event) (string, error) {
 	var data map[string]json.RawMessage
 	if err := json.Unmarshal(event.Data, &data); err != nil {

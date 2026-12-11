@@ -223,6 +223,7 @@ func projectEvent(event Event) []Message {
 		}
 		if row.Kind == TranscriptUser {
 			message.Images = userImageRefs(event)
+			message.RequestID = userRequestID(event.Data)
 		}
 		out = append(out, message)
 	}
