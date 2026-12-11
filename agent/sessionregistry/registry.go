@@ -67,6 +67,16 @@ type Options struct {
 	// DSHLive reports which sessions of one DSH home hold a write lease. Empty
 	// scans the home directly.
 	DSHLive func(home string) (map[string]bool, error)
+	// CodexRecent reads one Codex home's newest rollouts. Empty walks the home
+	// through the session catalogue.
+	//
+	// Codex keeps its own index of rollouts in a SQLite state file, and a caller
+	// that already links a SQLite driver can answer a listing with one indexed
+	// query instead of a first directory walk. That walk is a one-time cost per
+	// process but a visible one: on a home with a few thousand rollouts it is
+	// seconds, and it lands on the first board load after a restart. The hook
+	// exists for that caller; a process without a driver keeps the catalogue.
+	CodexRecent func(home string, limit int) ([]codexsessions.Rollout, error)
 }
 
 // Registry is the process-wide index over the configured sources.
@@ -79,6 +89,7 @@ type Registry struct {
 	dshRecentFn func(home string, limit int) ([]dshsessions.Summary, error)
 	openDSH     func(home string) (*dshsessions.Store, error)
 	dshLive     func(home string) (map[string]bool, error)
+	codexRecent func(home string, limit int) ([]codexsessions.Rollout, error)
 
 	mu      sync.Mutex
 	entries map[string]*entry
@@ -108,6 +119,7 @@ func New(opts Options) *Registry {
 		dshRecentFn: opts.DSHRecent,
 		openDSH:     opts.OpenDSH,
 		dshLive:     opts.DSHLive,
+		codexRecent: opts.CodexRecent,
 		entries:     map[string]*entry{},
 	}
 	seen := map[string]bool{}
@@ -470,7 +482,7 @@ func (r *Registry) listDSH(src Source, entry *entry, limit int) ([]Session, erro
 }
 
 func (r *Registry) listCodex(src Source, entry *entry, limit int) ([]Session, error) {
-	rollouts, err := codexsessions.ScanRollouts(src.Home)
+	rollouts, err := r.codexRollouts(src.Home, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -511,6 +523,15 @@ func (r *Registry) listCodex(src Source, entry *entry, limit int) ([]Session, er
 		out = append(out, row)
 	}
 	return out, nil
+}
+
+// codexRollouts lists one Codex home: the caller's index when it has one, the
+// session catalogue otherwise.
+func (r *Registry) codexRollouts(home string, limit int) ([]codexsessions.Rollout, error) {
+	if r.codexRecent != nil {
+		return r.codexRecent(home, limit)
+	}
+	return codexsessions.ScanRollouts(home)
 }
 
 // phaseFromOutcome maps the folded turn state onto a phase word.

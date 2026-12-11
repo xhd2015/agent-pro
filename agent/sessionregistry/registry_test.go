@@ -2,6 +2,7 @@ package sessionregistry
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -565,3 +566,62 @@ func TestRegistryReadKeepsTheWorkspaceTheFoldCannotKnow(t *testing.T) {
 		t.Fatal("the fold blanked the title the chat reader supplied")
 	}
 }
+
+// A Codex home with thousands of rollouts costs a first directory walk that a
+// driver-bearing caller can answer from Codex's own SQLite index instead. The
+// id in the answer is the proof the hook was used: it names a rollout the home
+// on disk does not hold, so a catalogue walk could not have produced it.
+func TestRegistryListsCodexFromTheCallersIndex(t *testing.T) {
+	home := t.TempDir()
+	onDisk := "019dce5b-74dd-7e81-9dff-a9715d58831f"
+	codexHome(t, home, onDisk, "on disk", "task_complete")
+
+	var gotHome string
+	var gotLimit int
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+		CodexRecent: func(home string, limit int) ([]codexsessions.Rollout, error) {
+			gotHome, gotLimit = home, limit
+			return []codexsessions.Rollout{
+				{ID: "from-index-newer", UpdatedAt: 2_000},
+				{ID: onDisk, UpdatedAt: 1_000},
+			}, nil
+		},
+	})
+	rows, err := registry.List("codex", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotHome != home || gotLimit != 10 {
+		t.Fatalf("hook called with (%q, %d), want (%q, 10)", gotHome, gotLimit, home)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if rows[0].ID != "from-index-newer" {
+		t.Fatalf("first row = %q, want the index's newest", rows[0].ID)
+	}
+	// The row the home does hold still gets its folded title: the listing decides
+	// which sessions exist, the fold still names the ones it can read.
+	if rows[1].ID != onDisk || rows[1].Title != "on disk" {
+		t.Fatalf("disk row = %+v", rows[1])
+	}
+}
+
+// A hook that fails is reported, not silently replaced by a walk: the caller
+// that owns the index is the one that knows whether a fallback is safe.
+func TestRegistryReportsTheCodexIndexError(t *testing.T) {
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: t.TempDir()}},
+		CacheRoot: t.TempDir(),
+		CodexRecent: func(string, int) ([]codexsessions.Rollout, error) {
+			return nil, errTestIndex
+		},
+	})
+	if _, err := registry.List("codex", 10); !errors.Is(err, errTestIndex) {
+		t.Fatalf("error = %v, want the index error", err)
+	}
+}
+
+var errTestIndex = errors.New("index unavailable")

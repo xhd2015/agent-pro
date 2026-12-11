@@ -11,12 +11,17 @@ import (
 	"time"
 )
 
-// inspectIndexTTL is longer than the orchestrator poll (3s) so a warm server
-// does not re-walk every session log on each refresh. A lookup that misses is
-// resolved against the one directory the id names rather than by re-walking the
-// root, so a session created after the index was cached is still visible on the
-// next read.
-const inspectIndexTTL = 15 * time.Second
+// inspectIndexTTL is how long one home's id index is trusted.
+//
+// It is far longer than the board's poll because the index answers a question
+// that almost never changes: which file holds a session id. A lookup that
+// misses is resolved against the one directory the id names -- a session
+// created after the last walk is still visible on the next read -- and a log
+// that grew does not move. Re-walking is therefore only needed to notice a
+// session that was deleted or replaced, and a minute of that is invisible next
+// to the cost: on a home with a few thousand logs one walk is most of a second,
+// and a walk every fifteen seconds made every fifth poll cost that.
+const inspectIndexTTL = 60 * time.Second
 
 type inspectIndex struct {
 	root     string
@@ -25,10 +30,47 @@ type inspectIndex struct {
 	failures []string
 }
 
+// inspectMemo holds one index per sessions root.
+//
+// It used to hold exactly one, and a caller that read two homes -- the pinned
+// DSH home and a second one a Session sources row names -- made every lookup
+// miss: each read replaced the cached root, so every probe rebuilt the whole
+// tree (2200 sessions: three readdir levels plus a stat per artifact, ~0.5s)
+// while holding the lock, and a board of a hundred rows paid it a hundred times.
+// One slot per root is what makes a lookup a map hit no matter how many homes
+// the board reads.
 var inspectMemo = struct {
-	mu    sync.Mutex
-	index *inspectIndex
-}{}
+	mu     sync.Mutex
+	byRoot map[string]*inspectIndex
+}{byRoot: map[string]*inspectIndex{}}
+
+// inspectMemoRootsMax bounds the per-root indexes retained. It is a budget, not
+// a switch: a process reads a handful of homes, so the cap only matters when a
+// caller opens a stream of throwaway roots. Evicting the least recently built
+// root costs one rebuild if it comes back.
+const inspectMemoRootsMax = 8
+
+// storeArtifactIndexLocked publishes one root's index, dropping the oldest
+// entries when the budget is met. The caller holds inspectMemo.mu.
+func storeArtifactIndexLocked(idx *inspectIndex) {
+	inspectMemo.byRoot[idx.root] = idx
+	for len(inspectMemo.byRoot) > inspectMemoRootsMax {
+		victim := ""
+		oldest := time.Time{}
+		for root, cached := range inspectMemo.byRoot {
+			if root == idx.root {
+				continue
+			}
+			if victim == "" || cached.at.Before(oldest) {
+				victim, oldest = root, cached.at
+			}
+		}
+		if victim == "" {
+			return
+		}
+		delete(inspectMemo.byRoot, victim)
+	}
+}
 
 type artifactIDMemo struct {
 	id   string
@@ -81,13 +123,13 @@ func (s *Store) lookupArtifact(id string) (artifact, error) {
 	// pinned backend does not hold (recorded against another home, or since
 	// deleted), and rebuilding for each of them made one board load scan the
 	// sessions root scores of times.
-	idx, fresh := s.freshArtifactIndex()
+	idx, fresh := s.freshArtifactIndexLocked()
 	if !fresh {
 		built, err := s.buildArtifactIndex()
 		if err != nil {
 			return artifact{}, err
 		}
-		inspectMemo.index = built
+		storeArtifactIndexLocked(built)
 		idx = built
 	}
 	a, ok := idx.byID[id]
@@ -171,11 +213,20 @@ func (s *Store) findArtifactOnDisk(idx *inspectIndex, id string) (artifact, bool
 	return artifact{}, false
 }
 
-// freshArtifactIndex returns the memoized index while it still describes this
-// root, and reports whether it may be trusted.
+// freshArtifactIndex returns the memoized index for this root while it may be
+// trusted, and reports whether it may.
 func (s *Store) freshArtifactIndex() (*inspectIndex, bool) {
-	idx := inspectMemo.index
-	if idx == nil || idx.root != s.Root || time.Since(idx.at) >= inspectIndexTTL {
+	inspectMemo.mu.Lock()
+	defer inspectMemo.mu.Unlock()
+	return s.freshArtifactIndexLocked()
+}
+
+// freshArtifactIndexLocked is freshArtifactIndex for a caller already holding
+// inspectMemo.mu. The root is part of the key, so an index built for another
+// home is never mistaken for this one.
+func (s *Store) freshArtifactIndexLocked() (*inspectIndex, bool) {
+	idx := inspectMemo.byRoot[s.Root]
+	if idx == nil || time.Since(idx.at) >= inspectIndexTTL {
 		return nil, false
 	}
 	return idx, true

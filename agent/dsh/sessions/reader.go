@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -78,73 +77,15 @@ type artifact struct {
 
 var generationName = regexp.MustCompile(`^session(?:\.v([1-9][0-9]*))?\.jsonl(\.zstd)?$`)
 
-// artifacts selects generations before parsing headers. Encoding conflicts invalidate the whole root.
+// artifacts selects generations before parsing headers. Encoding conflicts
+// invalidate the whole root.
+//
+// The walk itself lives in tree.go: it caches one home's directories and
+// re-reads only the ones whose mtime moved, so a listing over thousands of
+// logs costs one readdir per project plus one stat per session directory
+// instead of a readdir per session directory on every call.
 func (s *Store) artifacts() ([]artifact, []string, error) {
-	projects, err := os.ReadDir(s.Root)
-	if os.IsNotExist(err) {
-		return nil, nil, nil
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	var out []artifact
-	var warnings []string
-	encoding := ""
-	for _, project := range projects {
-		if !project.IsDir() {
-			continue
-		}
-		projectPath := filepath.Join(s.Root, project.Name())
-		dirs, err := os.ReadDir(projectPath)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("%s: %v", projectPath, err))
-			continue
-		}
-		for _, dir := range dirs {
-			if !dir.IsDir() {
-				continue
-			}
-			dirPath := filepath.Join(projectPath, dir.Name())
-			entries, err := os.ReadDir(dirPath)
-			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("%s: %v", dirPath, err))
-				continue
-			}
-			var selected *artifact
-			invalid := false
-			for _, entry := range entries {
-				m := generationName.FindStringSubmatch(entry.Name())
-				if m == nil {
-					continue
-				}
-				enc := "jsonl"
-				if m[2] != "" {
-					enc = "zstd"
-				}
-				if encoding != "" && encoding != enc {
-					return nil, nil, fmt.Errorf("mixed JSONL and Zstandard encodings under %s", s.Root)
-				}
-				encoding = enc
-				version := uint64(0)
-				if m[1] != "" {
-					version, err = strconv.ParseUint(m[1], 10, 64)
-					if err != nil {
-						invalid = true
-						warnings = append(warnings, fmt.Sprintf("%s: unsupported generation number %s", dirPath, m[1]))
-						continue
-					}
-				}
-				a := artifact{filepath.Join(dirPath, entry.Name()), enc, version}
-				if selected == nil || version > selected.version {
-					selected = &a
-				}
-			}
-			if selected != nil && !invalid {
-				out = append(out, *selected)
-			}
-		}
-	}
-	return out, warnings, nil
+	return s.artifactsFor()
 }
 
 // List returns newest-first summaries, isolating unreadable sessions as warnings. Duplicate IDs are fatal.

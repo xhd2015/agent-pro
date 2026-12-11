@@ -3,6 +3,7 @@ package sessions
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/sessioncatalogue"
@@ -96,6 +97,46 @@ func (rolloutDiscoverer) Discover(_, dir string) ([]sessioncatalogue.Entry[Rollo
 
 func scanRolloutEntries(home string) ([]sessioncatalogue.Entry[Rollout], error) {
 	return rolloutCatalogue.List(strings.TrimSpace(home), rolloutDiscoverer{})
+}
+
+// ScanRecentRollouts lists the rollouts of the newest day directories, newest
+// first.
+//
+// It exists for a caller that already has a complete list from somewhere else --
+// Codex's own state database -- and needs to find the ones that list cannot
+// hold. A rollout the index does not name is, by construction, newer than the
+// index's last write: Codex records a thread when it is created, so a log with
+// no row is one that arrived since. New logs land in the newest day
+// directories, so reading those few covers the gap without walking the home.
+//
+// Directory names are YYYY/MM/DD, so their order is their date. Reading a
+// directory is one readdir and one first line per rollout in it; how many
+// rollouts a day holds is bounded by what was started that day.
+func ScanRecentRollouts(home string, days int) ([]Rollout, error) {
+	if days <= 0 {
+		days = 3
+	}
+	home = strings.TrimSpace(home)
+	dirs, err := (rolloutDiscoverer{}).LeafDirs(home)
+	if err != nil {
+		return nil, err
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(dirs)))
+	if len(dirs) > days {
+		dirs = dirs[:days]
+	}
+	var out []Rollout
+	for _, dir := range dirs {
+		entries, err := (rolloutDiscoverer{}).Discover(home, dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			out = append(out, entry.Value)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
+	return out, nil
 }
 
 // findRolloutPath answers one session's rollout path from the same catalogue a

@@ -61,8 +61,9 @@ func ResetInspectCache() {
 	resetHeaderCache()
 	resetViewTails()
 	resetSummaryCursors()
+	resetArtifactTrees()
 	inspectMemo.mu.Lock()
-	inspectMemo.index = nil
+	inspectMemo.byRoot = map[string]*inspectIndex{}
 	inspectMemo.mu.Unlock()
 }
 

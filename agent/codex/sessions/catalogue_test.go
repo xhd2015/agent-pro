@@ -133,3 +133,43 @@ func TestCatalogueOnAMissingHome(t *testing.T) {
 		t.Fatalf("rollouts = %+v", rollouts)
 	}
 }
+
+// The sweep exists to find a rollout no index names: it must read the newest
+// day directories and nothing older, and it must answer newest-first.
+func TestScanRecentRolloutsReadsOnlyTheNewestDays(t *testing.T) {
+	home := t.TempDir()
+	old := writeCatalogueRollout(t, home, "019dce5b-74dd-7e81-9dff-000000000001", "old", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	mid := writeCatalogueRollout(t, home, "019dce5b-74dd-7e81-9dff-000000000002", "mid", time.Date(2026, 3, 4, 3, 4, 5, 0, time.UTC))
+	newest := writeCatalogueRollout(t, home, "019dce5b-74dd-7e81-9dff-000000000003", "newest", time.Date(2026, 5, 6, 3, 4, 5, 0, time.UTC))
+
+	rows, err := ScanRecentRollouts(home, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "019dce5b-74dd-7e81-9dff-000000000003" {
+		t.Fatalf("days=1 rows = %+v, want only the newest day", rows)
+	}
+	if rows[0].Path != newest {
+		t.Fatalf("path = %q, want %q", rows[0].Path, newest)
+	}
+
+	all, err := ScanRecentRollouts(home, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("days=3 rows = %d, want 3", len(all))
+	}
+	if all[0].UpdatedAt < all[1].UpdatedAt || all[1].UpdatedAt < all[2].UpdatedAt {
+		t.Fatalf("not newest-first: %+v", all)
+	}
+	seen := map[string]bool{}
+	for _, row := range all {
+		seen[row.Path] = true
+	}
+	for _, path := range []string{old, mid, newest} {
+		if !seen[path] {
+			t.Fatalf("missing %q from the three-day sweep", path)
+		}
+	}
+}

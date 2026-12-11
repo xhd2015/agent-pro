@@ -35,10 +35,11 @@ type ListLiveOpts struct {
 
 // listLiveCacheTTL bounds how often the process-table scan runs. The live
 // lease makes one process listing plus one lsof exec the whole cost of
-// ListLive, and the orchestrator polls the listing that calls it every three
-// seconds; a short cache drops those syscalls while keeping a finished session
-// from lingering for more than one poll.
-const listLiveCacheTTL = 4 * time.Second
+// ListLive -- about a tenth of a second on a busy machine -- and a board scan
+// asks for it on every pass. The window is longer than the poll so a scan does
+// not pay for it every time, while a finished session still stops reading as
+// live within a few seconds.
+const listLiveCacheTTL = 10 * time.Second
 
 var listLiveCache struct {
 	sync.Mutex

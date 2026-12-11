@@ -11,7 +11,7 @@ import (
 
 func expireInspectIndex() {
 	inspectMemo.mu.Lock()
-	inspectMemo.index = nil
+	inspectMemo.byRoot = map[string]*inspectIndex{}
 	inspectMemo.mu.Unlock()
 }
 
