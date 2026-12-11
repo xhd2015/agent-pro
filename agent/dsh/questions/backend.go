@@ -236,7 +236,14 @@ func (b *Backend) operatorCookie(ctx context.Context, rec web.Listen) string {
 		return ""
 	}
 	req.Header.Set("Accept", "application/json")
-	client := &http.Client{Timeout: 10 * time.Second}
+	// The handshake answers with a redirect carrying the cookie. Following it would
+	// fetch the page instead and lose the credential, so the 302 itself is the answer.
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		return ""

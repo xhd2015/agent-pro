@@ -14,11 +14,11 @@ import (
 // It records what the answer path posted, which is the only way to prove that a
 // refused answer was never sent — the whole point of proving identity before posting.
 type fakeBackend struct {
-	home   string
-	calls  []Call
-	face   Face
+	home    string
+	calls   []Call
+	face    Face
 	hasFace bool
-	frames []Frame
+	frames  []Frame
 
 	mu        sync.Mutex
 	posted    []posted
@@ -29,6 +29,9 @@ type fakeBackend struct {
 	settleOnPost bool
 	// lateSettles makes a late reply settle the projection.
 	lateSettles bool
+	// flipOnEvents makes opening the event stream turn the call pending, which is how a
+	// window that closes during the probe looks to a reader.
+	flipOnEvents bool
 }
 
 // posted is one waterfall answer a test can inspect.
@@ -62,6 +65,15 @@ func (f *fakeBackend) AskCalls(_ context.Context, _ string) ([]Call, error) {
 
 func (f *fakeBackend) Events(_ context.Context) (Stream, error) {
 	f.mu.Lock()
+	if f.flipOnEvents {
+		for index := range f.calls {
+			if !f.calls[index].HasResult {
+				f.calls[index].HasResult = true
+				f.calls[index].Pending = true
+			}
+		}
+		f.flipOnEvents = false
+	}
 	frames := make([]Frame, len(f.frames))
 	copy(frames, f.frames)
 	f.mu.Unlock()
@@ -304,10 +316,10 @@ func TestAnswerReportsAnAnsweredCallWithItsAnswers(t *testing.T) {
 // returned pending, so the batch goes through the RPC the projection authorizes.
 func TestAnswerUsesTheLateRouteForAContinuedQuestion(t *testing.T) {
 	backend := &fakeBackend{
-		home:    "/home/.dsh",
-		calls:   []Call{{CallID: "call-1", Items: colorItems(), HasResult: true, Pending: true}},
-		hasFace: true,
-		face:    Face{Active: []Question{{CallID: "call-1", State: Continued, Items: colorItems()}}},
+		home:        "/home/.dsh",
+		calls:       []Call{{CallID: "call-1", Items: colorItems(), HasResult: true, Pending: true}},
+		hasFace:     true,
+		face:        Face{Active: []Question{{CallID: "call-1", State: Continued, Items: colorItems()}}},
 		lateSettles: true,
 	}
 	client := New(backend)
@@ -444,5 +456,76 @@ func TestValidateBatch(t *testing.T) {
 	}
 	if err := ValidateBatch(items, []Answer{{ID: "a"}, {ID: "a"}}); !errors.Is(err, ErrIncompleteBatch) {
 		t.Fatalf("duplicate: %v", err)
+	}
+}
+
+// TestAnswerKeepsTheBatchWhenTheWindowClosesDuringTheProbe is the race the late route
+// must survive: the record said open, the probe found no frame because the window had
+// just closed, and the answer now has to travel the late route.
+//
+// The batch is the user's, not an empty placeholder: the daemon rejects a batch that does
+// not name each question once, so sending nothing would lose the choice — and report it
+// as queued.
+func TestAnswerKeepsTheBatchWhenTheWindowClosesDuringTheProbe(t *testing.T) {
+	backend := &fakeBackend{
+		home:  "/home/.dsh",
+		calls: []Call{{CallID: "call-1", Items: colorItems()}},
+		// The projection still says open when the answer starts, so the live route is
+		// chosen; the flip happens as the probe opens.
+		hasFace:      true,
+		face:         Face{Active: []Question{{CallID: "call-1", State: Open, Items: colorItems()}}},
+		flipOnEvents: true,
+		lateSettles:  true,
+	}
+	client := New(backend)
+	client.SetOptions(testOptions())
+
+	submitted := []Answer{{ID: "color", Selected: []string{"Blue"}, Custom: "and keep the notes"}}
+	outcome, err := client.Answer(context.Background(), backend.home, "session-1", "call-1", submitted)
+	if err != nil {
+		t.Fatalf("answer: %v", err)
+	}
+	if len(backend.lateCalls) != 1 {
+		t.Fatalf("the late route was not taken: late=%+v posted=%+v", backend.lateCalls, backend.posted)
+	}
+	delivered := backend.lateCalls[0].answers
+	if len(delivered) != 1 {
+		t.Fatalf("late batch = %+v, want the one answer", delivered)
+	}
+	if delivered[0].ID != "color" || len(delivered[0].Selected) != 1 || delivered[0].Selected[0] != "Blue" {
+		t.Fatalf("late batch lost the selection: %+v", delivered[0])
+	}
+	if delivered[0].Custom != "and keep the notes" {
+		t.Fatalf("late batch lost the custom text: %+v", delivered[0])
+	}
+	if len(backend.posted) != 0 {
+		t.Fatalf("the batch was also posted to a waterfall: %+v", backend.posted)
+	}
+	if outcome.Kind != OutcomeConfirmed && outcome.Kind != OutcomeQueued {
+		t.Fatalf("kind = %q, want confirmed or queued", outcome.Kind)
+	}
+}
+
+// TestAnswerKeepsTheBatchWhenTheFrameWasNeverDelivered covers the same race without the
+// projection: no face, no frame, and the record turns pending during the probe.
+func TestAnswerKeepsTheBatchWhenTheFrameWasNeverDelivered(t *testing.T) {
+	backend := &fakeBackend{
+		home:         "/home/.dsh",
+		calls:        []Call{{CallID: "call-1", Items: colorItems()}},
+		flipOnEvents: true,
+		lateSettles:  true,
+	}
+	client := New(backend)
+	client.SetOptions(testOptions())
+
+	submitted := []Answer{{ID: "color", Selected: []string{"Green"}, Custom: "custom only"}}
+	if _, err := client.Answer(context.Background(), backend.home, "session-1", "call-1", submitted); err != nil {
+		t.Fatalf("answer: %v", err)
+	}
+	if len(backend.lateCalls) != 1 || len(backend.lateCalls[0].answers) != 1 {
+		t.Fatalf("late calls = %+v", backend.lateCalls)
+	}
+	if got := backend.lateCalls[0].answers[0]; got.Selected[0] != "Green" || got.Custom != "custom only" {
+		t.Fatalf("late batch = %+v", got)
 	}
 }

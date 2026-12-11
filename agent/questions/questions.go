@@ -100,9 +100,9 @@ type Question struct {
 // that already produced a result cannot take an answer, whatever a card left on
 // screen claims.
 type Call struct {
-	CallID   string
-	Items    []Item
-	Answers  []Answer
+	CallID    string
+	Items     []Item
+	Answers   []Answer
 	HasResult bool
 	// Pending reports that the call's result was the timed schema's pending marker,
 	// which is what makes it answerable after the window.

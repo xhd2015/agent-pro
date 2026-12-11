@@ -24,13 +24,14 @@ type fakeDaemon struct {
 	// frame is the waterfall frame the mux sends after the ready frame.
 	frame map[string]any
 
-	mu        sync.Mutex
-	gotCookie string
-	gotClient string
-	gotEvent  string
-	gotBatch  map[string]any
-	resultErr bool
-	connected chan struct{}
+	mu              sync.Mutex
+	gotCookie       string
+	gotResultCookie string
+	gotClient       string
+	gotEvent        string
+	gotBatch        map[string]any
+	resultErr       bool
+	connected       chan struct{}
 }
 
 // newFakeDaemon serves one question frame and records what the client posts.
@@ -108,6 +109,7 @@ func newFakeDaemon(t *testing.T) *fakeDaemon {
 			t.Errorf("result envelope: %v (%s)", err, body)
 		}
 		daemon.mu.Lock()
+		daemon.gotResultCookie = r.Header.Get("Cookie")
 		daemon.gotClient, _ = envelope.Payload.Args["clientId"].(string)
 		daemon.gotEvent, _ = envelope.Payload.Args["eventId"].(string)
 		daemon.gotBatch, _ = envelope.Payload.Args["outcome"].(map[string]any)
@@ -179,6 +181,11 @@ func TestStreamReadsAQuestionAndPostsAsItsOwnIdentity(t *testing.T) {
 	defer daemon.mu.Unlock()
 	if daemon.gotCookie != "dsh=op-cookie" {
 		t.Fatalf("the stream did not carry the operator cookie: %q", daemon.gotCookie)
+	}
+	if daemon.gotResultCookie != "dsh=op-cookie" {
+		// The daemon accepts a forwarded result only from the peer that received the
+		// frame, and the cookie is what names that peer.
+		t.Fatalf("the result did not carry the operator cookie: %q", daemon.gotResultCookie)
 	}
 	if daemon.gotClient != "cli-1" || daemon.gotEvent != "ev-1" {
 		t.Fatalf("posted clientId=%q eventId=%q", daemon.gotClient, daemon.gotEvent)

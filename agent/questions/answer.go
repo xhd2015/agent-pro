@@ -139,7 +139,7 @@ func (c *Client) answerLive(ctx context.Context, backend Backend, sessionID, cal
 		// gone: the protocol has no end-of-replay marker. The record decides what can
 		// be said — a result that appeared means settled, silence means unknown.
 		stream.Close()
-		return c.afterMissingFrame(ctx, backend, sessionID, callID)
+		return c.afterMissingFrame(ctx, backend, sessionID, callID, answers)
 	}
 	if err := stream.Result(ctx, frame.EventID, answers); err != nil {
 		stream.Close()
@@ -196,7 +196,11 @@ func (c *Client) confirmLive(ctx context.Context, backend Backend, sessionID, ca
 }
 
 // afterMissingFrame classifies a live read that found no frame for the call.
-func (c *Client) afterMissingFrame(ctx context.Context, backend Backend, sessionID, callID string) (Outcome, error) {
+//
+// answers is the batch the user submitted, and it is carried through rather than
+// rebuilt: the window can close between the record read and the probe, which turns the
+// ask into a continued one, and the late route must receive exactly what the user chose.
+func (c *Client) afterMissingFrame(ctx context.Context, backend Backend, sessionID, callID string, answers []Answer) (Outcome, error) {
 	calls, err := backend.AskCalls(ctx, sessionID)
 	if err != nil {
 		return Outcome{Kind: OutcomeUnconfirmed}, err
@@ -211,7 +215,10 @@ func (c *Client) afterMissingFrame(ctx context.Context, backend Backend, session
 	if call.Pending {
 		// The window closed between the record read and the probe; the late route is
 		// now the answer, and saying "unconfirmed" would strand a question we can answer.
-		return c.answerLate(ctx, backend, sessionID, callID, nil)
+		// The batch travels with it: an empty batch is a different answer — the daemon
+		// rejects one that does not name each question once — and would lose what the
+		// user picked.
+		return c.answerLate(ctx, backend, sessionID, callID, answers)
 	}
 	return Outcome{
 		Kind: OutcomeUnconfirmed,

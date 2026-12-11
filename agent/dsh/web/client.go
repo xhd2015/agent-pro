@@ -611,6 +611,22 @@ func defaultTransport() http.RoundTripper {
 }
 
 func (c Client) rpc(ctx context.Context, method string, args any, result any) error {
+	return c.rpcWithCookie(ctx, method, args, result, "")
+}
+
+// CallWithCookie performs one unary RPC as the identity an operator cookie names.
+//
+// A forwarded waterfall answer must come from the same peer that received the frame: the
+// daemon accepts a result only from a client it delivered that frame to, and answers a
+// result from anywhere else with an idempotent no-op. The bearer token identifies the
+// process, not that peer, so a caller answering a waterfall passes the cookie its event
+// stream was opened with.
+func (c Client) CallWithCookie(ctx context.Context, method string, args any, cookie string, result any) error {
+	return c.rpcWithCookie(ctx, method, args, result, cookie)
+}
+
+// rpcWithCookie is rpc with an operator cookie, when the caller has one.
+func (c Client) rpcWithCookie(ctx context.Context, method string, args any, result any, cookie string) error {
 	// The caller's ctx is the deadline. A client-level Timeout is an extra bound
 	// for callers that have no ctx of their own to shape.
 	if c.Timeout > 0 {
@@ -634,7 +650,9 @@ func (c Client) rpc(ctx context.Context, method string, args any, result any) er
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if rec.Token != "" {
+	if cookie = strings.TrimSpace(cookie); cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	} else if rec.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+rec.Token)
 	}
 	client := c.HTTPClient

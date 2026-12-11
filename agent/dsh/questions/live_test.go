@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xhd2015/agent-pro/agent/dsh/web"
 	"github.com/xhd2015/agent-pro/agent/questions"
 )
 
@@ -100,4 +101,50 @@ func TestLiveAnswerClassifiesARefusal(t *testing.T) {
 		t.Fatalf("err = %v, want a classified refusal", answerErr)
 	}
 	t.Logf("refused as %q with %d recorded answers", notOpen.State, len(notOpen.Answers))
+}
+
+// TestLiveAuthenticatedStreamOpensWithTheOperatorCookie is the authenticated half.
+//
+// A daemon started with a token refuses the event stream until the client exchanges that
+// token for an operator cookie, and the same cookie is what a forwarded result must carry
+// to be accepted. Naming the origin and token drives exactly that path:
+//
+//	QUESTIONS_LIVE_HOME=… QUESTIONS_LIVE_ORIGIN=http://127.0.0.1:8399 QUESTIONS_LIVE_TOKEN=… \
+//	  go test ./agent/dsh/questions -run Authenticated -v
+func TestLiveAuthenticatedStreamOpensWithTheOperatorCookie(t *testing.T) {
+	origin := os.Getenv("QUESTIONS_LIVE_ORIGIN")
+	token := os.Getenv("QUESTIONS_LIVE_TOKEN")
+	home := os.Getenv("QUESTIONS_LIVE_HOME")
+	if origin == "" || home == "" {
+		t.Skip("set QUESTIONS_LIVE_HOME and QUESTIONS_LIVE_ORIGIN to read an authenticated daemon")
+	}
+	backend, err := New(Options{Home: home, Client: &web.Client{ReadListen: func() (web.Listen, error) {
+		return web.Listen{Origin: origin, Token: token}, nil
+	}}})
+	if err != nil {
+		t.Fatalf("backend: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := backend.Events(ctx)
+	if err != nil {
+		t.Fatalf("events: %v", err)
+	}
+	defer stream.Close()
+	// Nothing is waiting on a fresh daemon, so the read ends without a frame. What this
+	// proves is that the stream opened at all: without the cookie the handshake is refused.
+	if frame, err := stream.Next(ctx); err == nil {
+		t.Fatalf("a fresh daemon delivered a question: %+v", frame)
+	}
+
+	// The same daemon must refuse a client that has no token to exchange.
+	anonymous, err := New(Options{Home: home, Client: &web.Client{ReadListen: func() (web.Listen, error) {
+		return web.Listen{Origin: origin}, nil
+	}}})
+	if err != nil {
+		t.Fatalf("anonymous backend: %v", err)
+	}
+	if _, err := anonymous.Events(ctx); err == nil {
+		t.Fatal("an authenticated daemon opened the event stream without a token")
+	}
 }

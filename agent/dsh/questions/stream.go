@@ -136,11 +136,11 @@ func (s *eventStream) post(ctx context.Context, eventID string, outcome map[stri
 	s.mu.Lock()
 	clientID := s.clientID
 	s.mu.Unlock()
-	return s.client.Call(ctx, "$events/result", map[string]any{
+	return s.client.CallWithCookie(ctx, "$events/result", map[string]any{
 		"clientId": clientID,
 		"eventId":  eventID,
 		"outcome":  outcome,
-	}, nil)
+	}, s.cookie, nil)
 }
 
 // Close implements questions.Stream.
