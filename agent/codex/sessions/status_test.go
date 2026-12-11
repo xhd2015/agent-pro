@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -21,8 +22,10 @@ func TestStatus_Running(t *testing.T) {
 			if pid != 4242 {
 				return nil
 			}
-			// Hard-hit path must contain /.codex/sessions/…/rollout-*-<uuid>
-			return []string{codexRolloutPath(sid)}
+			// A hard hit is a rollout inside the home Status was asked about;
+			// that is the directory the session was found in.
+			return []string{filepath.Join(home, "sessions", "2026", "08", "01",
+				"rollout-2026-08-01T12-00-00-"+sid+".jsonl")}
 		},
 	}
 	st, err := Status(home, sid, true, live)

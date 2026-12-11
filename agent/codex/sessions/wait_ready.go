@@ -158,7 +158,7 @@ func waitRolloutReady(ctx context.Context, codexHome, sessionID, lockPath string
 }
 
 func threadWriterLockPath(codexHome, sessionID string) string {
-	return filepath.Join(codexHome, "thread-writer-locks", sessionID+".lock")
+	return ThreadWriterLockPath(codexHome, sessionID)
 }
 
 func fileExists(path string) bool {

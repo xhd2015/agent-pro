@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/xhd2015/agent-pro/pkgs/procresolve"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/shell/iterm2"
 )
 
@@ -132,6 +133,20 @@ func collectTTYsFromTree(procs []FocusProc, rootPID int) []string {
 		}
 		seenTTY[norm] = true
 		out = append(out, norm)
+	}
+	return out
+}
+
+// procRowsOf is the same process table in the shape the liveness scan takes.
+//
+// The TTY column stays behind on purpose: liveness is a question about open
+// files, and a caller that needs a tab joins the two answers by pid. Keeping one
+// table and two questions is what lets a tab resolver and a "is this session
+// running" answer share one scan instead of each listing ps for itself.
+func procRowsOf(procs []FocusProc) []procresolve.Proc {
+	out := make([]procresolve.Proc, 0, len(procs))
+	for _, p := range procs {
+		out = append(out, procresolve.Proc{PID: p.PID, PPID: p.PPID, Cmd: p.Cmd})
 	}
 	return out
 }

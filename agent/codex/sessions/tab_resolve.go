@@ -185,53 +185,46 @@ func codexSessionsOnTTYs(ttys []string, procs []FocusProc, lsof func(int) []stri
 			want[n] = true
 		}
 	}
-	bySID := map[string]tabCodexHit{}
-	var order []string
-	for _, p := range procs {
-		if !procresolve.IsCodexRunner(p.Cmd) {
-			continue
-		}
-		// Codex runners (often agent-run wrapped) may show TTY "??"; match if
-		// any ancestor/descendant TTY hits the tab.
-		treeTTYs := collectTTYsFromTree(procs, p.PID)
-		matchedTTY := ""
-		for _, tty := range treeTTYs {
-			if want[tty] {
-				matchedTTY = tty
-				break
-			}
-		}
-		if matchedTTY == "" {
-			continue
-		}
-		files := lsof(p.PID)
-		for _, f := range files {
-			kind, sid, ok := procresolve.ParseSessionFromPath(f)
-			if !ok || kind != "codex" {
-				continue
-			}
-			sid = strings.TrimSpace(sid)
-			if sid == "" {
-				continue
-			}
-			if _, exists := bySID[sid]; exists {
-				continue
-			}
-			bySID[sid] = tabCodexHit{
-				SessionID: sid,
-				RunnerPID: p.PID,
-				Source:    "open-files",
-				TTY:       matchedTTY,
-				OpenPath:  f,
-			}
-			order = append(order, sid)
-		}
+	// The live sessions come from the one scan; the tab is a join on the pid
+	// that holds them. Asking "which sessions are open" and "which of them is on
+	// this tab" as two questions is what keeps this resolver and the board from
+	// disagreeing about whether a session is running at all.
+	hits, err := LiveHits("", &LiveOptions{ListProcs: func() []procresolve.Proc { return procRowsOf(procs) }, Lsof: lsof})
+	if err != nil {
+		return nil, err
 	}
-	out := make([]tabCodexHit, 0, len(order))
-	for _, sid := range order {
-		out = append(out, bySID[sid])
+	out := make([]tabCodexHit, 0, len(hits))
+	for _, hit := range hits {
+		runnerPID, matchedTTY := tabPIDForSession(procs, hit.PIDs, want)
+		if runnerPID == 0 {
+			continue
+		}
+		out = append(out, tabCodexHit{
+			SessionID: hit.SessionID,
+			RunnerPID: runnerPID,
+			Source:    "open-files",
+			TTY:       matchedTTY,
+			OpenPath:  hit.Path,
+		})
 	}
 	return out, nil
+}
+
+// tabPIDForSession picks the process of one session that sits on this tab.
+//
+// Codex runners (often agent-run wrapped) may show TTY "??", so a runner matches
+// when any ancestor or descendant TTY is one of the tab's. The first holder that
+// matches answers; the tab resolver refuses a tab holding two sessions, not a
+// session held twice.
+func tabPIDForSession(procs []FocusProc, pids []int, want map[string]bool) (int, string) {
+	for _, pid := range pids {
+		for _, tty := range collectTTYsFromTree(procs, pid) {
+			if want[tty] {
+				return pid, tty
+			}
+		}
+	}
+	return 0, ""
 }
 
 func displayTabTTYs(ttys []string) string {

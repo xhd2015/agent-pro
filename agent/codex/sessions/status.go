@@ -41,7 +41,7 @@ func Status(codexHome, sessionID string, checkPID bool, live *LiveOptions) (*Ses
 	}
 
 	if checkPID {
-		pids, err := LivePIDsForSession(sessionID, live)
+		pids, err := LivePIDsForSessionIn(codexHome, sessionID, live)
 		if err != nil {
 			return nil, err
 		}

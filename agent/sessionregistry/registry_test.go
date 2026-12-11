@@ -765,3 +765,174 @@ func TestColdListKeepsRunningSessionsAndSaysWarming(t *testing.T) {
 	}
 	t.Fatal("the recent row never arrived after the build")
 }
+
+// openTurnCodexHome is codexHome with a turn that never ended: the rollout of a
+// session whose process was killed mid-turn, which is what a Codex log looks like
+// when the answer never came.
+func openTurnCodexHome(t *testing.T, home, id, title string) string {
+	t.Helper()
+	dir := filepath.Join(home, "sessions", "2026", "01", "02")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := []map[string]any{
+		{"timestamp": "2026-01-02T03:04:05.000Z", "type": "session_meta",
+			"payload": map[string]any{"id": id, "timestamp": "2026-01-02T03:04:05.000Z", "cwd": "/tmp/" + id}},
+		{"timestamp": "2026-01-02T03:04:06.000Z", "type": "event_msg",
+			"payload": map[string]any{"type": "task_started", "turn_id": "t1"}},
+		{"timestamp": "2026-01-02T03:04:06.100Z", "type": "response_item",
+			"payload": map[string]any{"type": "message", "role": "user",
+				"content": []map[string]any{{"type": "input_text", "text": "hello"}}}},
+		{"timestamp": "2026-01-02T03:04:07.000Z", "type": "event_msg",
+			"payload": map[string]any{"type": "thread_name_updated", "thread_name": title}},
+	}
+	var body strings.Builder
+	for _, row := range rows {
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body.Write(raw)
+		body.WriteString("\n")
+	}
+	path := filepath.Join(dir, "rollout-2026-01-02T03-04-05-"+id+".jsonl")
+	if err := os.WriteFile(path, []byte(body.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+// codexLiveFake declares one Codex home's live set, in place of the process scan.
+func codexLiveFake(ids ...string) func(string) (map[string]bool, error) {
+	return func(string) (map[string]bool, error) {
+		out := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			out[id] = true
+		}
+		return out, nil
+	}
+}
+
+// A turn the log never closed is only "running" while a process is still working
+// it. When nothing holds the session the process died with the turn open, and the
+// row must say so: reading the open turn as running kept a ten-day-dead session
+// in the board's Running bucket, and kept it on the card past the window that
+// retires old rows (a live row is exempt from that window).
+func TestClosedProcessLeavesAnOpenCodexTurnInterrupted(t *testing.T) {
+	home := t.TempDir()
+	id := "01a23061-c7b9-7d82-b902-5aa346a9519b"
+	openTurnCodexHome(t, home, id, "count slowly")
+
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+		CodexLive: codexLiveFake(),
+	})
+	warmRegistry(t, registry)
+	rows, err := registry.List("codex", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	row := rows[0]
+	if row.Phase != string(sessionactivity.ErrorKind) {
+		t.Fatalf("phase = %q, want %q", row.Phase, sessionactivity.ErrorKind)
+	}
+	if row.Detail != dshconsumers.OutcomeInterrupted {
+		t.Fatalf("detail = %q", row.Detail)
+	}
+	if row.Live {
+		t.Fatalf("a session with no process is live: %+v", row)
+	}
+	if row.Outcome != dshconsumers.OutcomeInterrupted {
+		t.Fatalf("outcome = %q, want interrupted", row.Outcome)
+	}
+}
+
+// The other half of the same rule: an open turn with a process still working it
+// stays running. Without this, the fix would call every live turn dead.
+func TestOpenCodexTurnWithAWorkingProcessStaysRunning(t *testing.T) {
+	home := t.TempDir()
+	id := "01a23062-1111-7d82-b902-5aa346a9519b"
+	openTurnCodexHome(t, home, id, "count slowly")
+
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+		CodexLive: codexLiveFake(id),
+	})
+	warmRegistry(t, registry)
+	rows, err := registry.List("codex", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	row := rows[0]
+	if row.Phase != string(sessionactivity.Thinking) || !row.Live {
+		t.Fatalf("row = %+v, want thinking + live", row)
+	}
+	if row.Outcome != "running" {
+		t.Fatalf("outcome = %q", row.Outcome)
+	}
+}
+
+// A probe that cannot answer is not a probe that answered "nothing is running".
+// The session keeps the fold's word rather than being called a killed turn on
+// evidence nobody collected.
+func TestUnansweredCodexLivenessKeepsTheFoldPhase(t *testing.T) {
+	home := t.TempDir()
+	id := "01a23063-2222-7d82-b902-5aa346a9519b"
+	openTurnCodexHome(t, home, id, "count slowly")
+
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+		CodexLive: func(string) (map[string]bool, error) {
+			return nil, codexsessions.ErrLivenessUnavailable
+		},
+	})
+	warmRegistry(t, registry)
+	rows, err := registry.List("codex", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	row := rows[0]
+	if row.Phase != string(sessionactivity.Thinking) {
+		t.Fatalf("phase = %q, want the fold's thinking", row.Phase)
+	}
+	if row.Detail != "" {
+		t.Fatalf("detail = %q, want none", row.Detail)
+	}
+}
+
+// The card path (Read) must answer the same way as the listing, because a reader
+// that opens a row and a chip that counted it must not describe two sessions.
+func TestReadAgreesWithTheListingAboutAKilledCodexTurn(t *testing.T) {
+	home := t.TempDir()
+	id := "01a23064-3333-7d82-b902-5aa346a9519b"
+	openTurnCodexHome(t, home, id, "count slowly")
+
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+		CodexLive: codexLiveFake(),
+	})
+	warmRegistry(t, registry)
+	snap, err := registry.Read("codex", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind != sessionactivity.ErrorKind || snap.Detail != dshconsumers.OutcomeInterrupted || snap.Live {
+		t.Fatalf("snap = %+v, want interrupted and not live", snap)
+	}
+	if snap.Outcome != dshconsumers.OutcomeInterrupted {
+		t.Fatalf("outcome = %q", snap.Outcome)
+	}
+}

@@ -20,6 +20,51 @@ func TestGrokSessionDirFromPath(t *testing.T) {
 	}
 }
 
+// TestParseSessionFromPathIn_SecondCodexHome pins the one thing the bare
+// markers cannot do: name a Codex directory that is not ~/.codex.
+//
+// Before this, a runner row pointed at ~/codex-alt (or a fixture tree) read
+// every session in it as "no live process" while codex was writing it, because
+// the parser only knew the literal /.codex/ marker. That is a liveness answer
+// wrong in the dangerous direction -- it says a running turn is dead.
+func TestParseSessionFromPathIn_SecondCodexHome(t *testing.T) {
+	const want = "01a23061-c7b9-7d82-b902-5aa346a9519b"
+	rolloutRel := "/sessions/2026/12/01/rollout-2026-12-01T14-54-04-" + want + ".jsonl"
+	lockRel := "/thread-writer-locks/" + want + ".lock"
+	cases := []struct {
+		name string
+		home string
+		path string
+		ok   bool
+	}{
+		{"default home rollout", "/Users/x/.codex", "/Users/x/.codex" + rolloutRel, true},
+		{"default home lock", "/Users/x/.codex", "/Users/x/.codex" + lockRel, true},
+		{"second home rollout", "/Users/x/codex-alt", "/Users/x/codex-alt" + rolloutRel, true},
+		{"second home lock", "/Users/x/codex-alt", "/Users/x/codex-alt" + lockRel, true},
+		{"fixture home", "/private/tmp/fx", "/private/tmp/fx" + rolloutRel, true},
+		{"trailing slash home", "/Users/x/codex-alt/", "/Users/x/codex-alt" + rolloutRel, true},
+		// A marker match still answers when the home is not absolute: the caller
+		// typed ~/codex-alt, and the standard marker is all this can resolve.
+		{"unexpanded home falls back to marker", "~/.codex", "/Users/x/.codex" + rolloutRel, true},
+		// A path outside the named home is not that home's session, even when its
+		// basename carries a session uuid.
+		{"other home's rollout", "/Users/x/codex-alt", "/Users/x/.codex" + rolloutRel, false},
+		{"lock nested one level deeper", "/Users/x/codex-alt", "/Users/x/codex-alt/thread-writer-locks/sub/" + want + ".lock", false},
+	}
+	for _, tc := range cases {
+		kind, id, ok := ParseSessionFromPathIn(tc.home, tc.path)
+		if ok != tc.ok {
+			t.Fatalf("%s: ok=%v want %v (kind=%q id=%q)", tc.name, ok, tc.ok, kind, id)
+		}
+		if !tc.ok {
+			continue
+		}
+		if kind != "codex" || id != want {
+			t.Fatalf("%s: kind=%q id=%q want codex/%s", tc.name, kind, id, want)
+		}
+	}
+}
+
 func TestParseSessionFromPath_CodexThreadWriterLock(t *testing.T) {
 	const want = "01a064e5-b881-7bb0-b44b-ef6ddd27874d"
 	cases := []struct {

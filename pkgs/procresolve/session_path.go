@@ -16,9 +16,31 @@ func ParseSessionFromPath(path string) (kind, sessionID string, ok bool) {
 	return parseSessionFromPath(path)
 }
 
+// ParseSessionFromPathIn is ParseSessionFromPath for one Codex directory.
+//
+// The bare markers this package matches (`/.codex/sessions/`,
+// `/.codex/thread-writer-locks/`) name the standard Codex home only. A second
+// Codex directory -- `~/codex-alt`, a fixture tree a test wrote -- never
+// matches them, so every session in it answered "no live process" no matter
+// what was running: the same lie as a session with no liveness answer at all.
+// A caller that knows which directory it is asking about passes it here; an
+// empty home is the default directory, which is what the marker already means.
+//
+// Grok and DSH describe their directory in the path itself
+// (<home>/sessions/<uuid>/…), so a named home changes nothing for them.
+func ParseSessionFromPathIn(home, path string) (kind, sessionID string, ok bool) {
+	return parseSessionFromPathIn(home, path)
+}
+
 // parseSessionFromPath extracts a hard session hit from an open-file path.
 // Returns kind ("grok"|"codex"|"dsh"), sessionID, ok.
 func parseSessionFromPath(path string) (kind, sessionID string, ok bool) {
+	return parseSessionFromPathIn("", path)
+}
+
+// parseSessionFromPathIn is parseSessionFromPath with the Codex directory that
+// owns the path, when the caller knows it.
+func parseSessionFromPathIn(home, path string) (kind, sessionID string, ok bool) {
 	if path == "" {
 		return "", "", false
 	}
@@ -28,7 +50,7 @@ func parseSessionFromPath(path string) (kind, sessionID string, ok bool) {
 	if id, found := parseGrokSessionPath(slashPath); found {
 		return "grok", id, true
 	}
-	if id, found := parseCodexSessionPath(slashPath); found {
+	if id, found := parseCodexSessionPathIn(home, slashPath); found {
 		return "codex", id, true
 	}
 	if id, found := parseDSHSessionLockPath(slashPath); found {
@@ -143,6 +165,28 @@ func GrokSessionDirFromPath(path string) (sessionDir, sessionID string, ok bool)
 //   - …/.codex/thread-writer-locks/<uuid>.lock  (early; often before submit)
 //   - …/.codex/sessions/…/rollout-…-<uuid>[.jsonl]
 func parseCodexSessionPath(path string) (string, bool) {
+	return parseCodexSessionPathIn("", path)
+}
+
+// parseCodexSessionPathIn is parseCodexSessionPath for one Codex directory: a
+// rollout or a thread-writer lock under that directory is a hit exactly as it
+// is under the standard one.
+func parseCodexSessionPathIn(home, path string) (string, bool) {
+	if home = codexHomeSlash(home); home != "" {
+		// A named directory answers only about itself. Falling back to the
+		// standard marker here would let a second home's listing mark a session
+		// of the first home live -- one directory's answer for another
+		// directory's row, the mistake the registry keys its bindings to avoid.
+		for _, h := range codexHomeForms(home) {
+			if id, ok := parseCodexThreadWriterLockPathIn(h, path); ok {
+				return id, true
+			}
+			if id, ok := parseCodexRolloutPathIn(h, path); ok {
+				return id, true
+			}
+		}
+		return "", false
+	}
 	if id, ok := parseCodexThreadWriterLockPath(path); ok {
 		return id, true
 	}
@@ -171,6 +215,77 @@ func parseCodexSessionPath(path string) (string, bool) {
 	return "", false
 }
 
+// codexHomeSlash normalizes a Codex directory for marker comparison: slash
+// separated, absolute, no trailing separator. An empty home means "the standard
+// directory", which the marker already names; a home that is not absolute
+// (~/codex-alt as typed) cannot be matched against an open-file path at all, so
+// it answers empty and the caller falls back to the marker.
+func codexHomeSlash(home string) string {
+	home = strings.TrimSpace(home)
+	if home == "" || !filepath.IsAbs(home) {
+		return ""
+	}
+	home = filepath.ToSlash(filepath.Clean(home))
+	return strings.TrimSuffix(home, "/")
+}
+
+// codexHomeForms lists the spellings of one Codex directory that can appear in
+// an open-file path.
+//
+// macOS resolves /tmp and /var to /private/tmp and /private/var, and a caller
+// generally holds the unresolved spelling (os.TempDir, a configured path) while
+// the process that opened the rollout reports the resolved one. Comparing both
+// forms settles that without a stat or a symlink resolution on every path.
+func codexHomeForms(home string) []string {
+	if strings.HasPrefix(home, "/private/") {
+		return []string{home, strings.TrimPrefix(home, "/private")}
+	}
+	return []string{home, "/private" + home}
+}
+
+// parseCodexThreadWriterLockPathIn extracts the session id from a
+// thread-writer lock inside one Codex directory.
+func parseCodexThreadWriterLockPathIn(home, path string) (string, bool) {
+	marker := home + "/thread-writer-locks/"
+	if home == "/" {
+		marker = "/thread-writer-locks/"
+	}
+	idx := strings.Index(path, marker)
+	if idx < 0 {
+		return "", false
+	}
+	rest := path[idx+len(marker):]
+	// A lock is a file directly in that directory; a nested path is not one.
+	if rest == "" || strings.Contains(rest, "/") {
+		return "", false
+	}
+	return codexLockID(rest)
+}
+
+// parseCodexRolloutPathIn extracts the session id from a rollout inside one
+// Codex directory.
+func parseCodexRolloutPathIn(home, path string) (string, bool) {
+	marker := home + "/sessions/"
+	if home == "/" {
+		marker = "/sessions/"
+	}
+	idx := strings.Index(path, marker)
+	if idx < 0 {
+		return "", false
+	}
+	rest := path[idx+len(marker):]
+	base := filepath.Base(path)
+	if strings.Contains(base, "rollout-") {
+		if m := longestUUID(base); m != "" {
+			return strings.ToLower(m), true
+		}
+	}
+	if m := longestUUID(rest); m != "" {
+		return strings.ToLower(m), true
+	}
+	return "", false
+}
+
 // parseCodexThreadWriterLockPath extracts a Codex session id from an open
 // flock path: …/.codex/thread-writer-locks/<uuid>.lock (basename must be
 // exactly <uuid>.lock).
@@ -190,7 +305,15 @@ func parseCodexThreadWriterLockPath(path string) (string, bool) {
 			return "", false
 		}
 	}
-	base := filepath.Base(slashPath)
+	rest := slashPath[idx+len(marker):]
+	if rest == "" || strings.Contains(rest, "/") {
+		return "", false
+	}
+	return codexLockID(rest)
+}
+
+// codexLockID answers the session id of a `<uuid>.lock` basename.
+func codexLockID(base string) (string, bool) {
 	const suffix = ".lock"
 	if !strings.HasSuffix(base, suffix) {
 		return "", false

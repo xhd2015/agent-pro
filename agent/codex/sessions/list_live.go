@@ -459,41 +459,30 @@ func sessionRefsFromSnapshot(snap *snapshot.Snapshot) []iterm2.SessionRef {
 // discoverLiveCodexSessions finds live Codex sids via open-file hard hits and
 // loads TITLE/CWD from summary.json beside each hit (remapped into CodexHome
 // when set). No WalkDir over the sessions tree.
+//
+// The sids come from LiveHits, the one liveness scan. CodexHome is not the home
+// passed to it: here it only remaps a fixture's rollout paths for reading their
+// metadata, and a caller that injects fixtures still expects the standard
+// markers to find them.
 func discoverLiveCodexSessions(opts *ListLiveOpts) ([]string, map[string]liveSessionMeta, error) {
-	listProcs := opts.ListProcs
-	if listProcs == nil {
-		listProcs = listLiveFocusProcs
+	live := &LiveOptions{Lsof: opts.Lsof}
+	if opts.ListProcs != nil {
+		listProcs := opts.ListProcs
+		live.ListProcs = func() []procresolve.Proc { return procRowsOf(listProcs()) }
 	}
-	lsof := opts.Lsof
-	if lsof == nil {
-		lsof = procresolve.LiveLsof
+	hits, err := LiveHits("", live)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	seen := map[string]struct{}{}
+	ids := make([]string, 0, len(hits))
 	meta := map[string]liveSessionMeta{}
-	var ids []string
-	for _, p := range listProcs() {
-		if !procresolve.IsCodexRunner(p.Cmd) {
+	for _, hit := range hits {
+		ids = append(ids, hit.SessionID)
+		if _, has := meta[hit.SessionID]; has {
 			continue
 		}
-		for _, path := range lsof(p.PID) {
-			kind, sid, ok := procresolve.ParseSessionFromPath(path)
-			if !ok || kind != "codex" {
-				continue
-			}
-			sid = strings.ToLower(strings.TrimSpace(sid))
-			if sid == "" {
-				continue
-			}
-			if _, exists := seen[sid]; !exists {
-				seen[sid] = struct{}{}
-				ids = append(ids, sid)
-			}
-			if _, has := meta[sid]; !has {
-				if m, ok := metaFromCodexOpenPath(path, opts.CodexHome); ok {
-					meta[sid] = m
-				}
-			}
+		if m, ok := metaFromCodexOpenPath(hit.Path, opts.CodexHome); ok {
+			meta[hit.SessionID] = m
 		}
 	}
 	sort.Strings(ids)

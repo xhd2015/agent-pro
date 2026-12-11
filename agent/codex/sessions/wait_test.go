@@ -18,7 +18,7 @@ func TestWait_outsideTurnImmediate(t *testing.T) {
 		eventMsgLine(boundaryTaskStarted),
 		eventMsgLine(boundaryTaskComplete),
 	})
-	live := runningCodexLive(sid)
+	live := runningCodexLive(home, sid)
 	res, err := Wait(home, sid, WaitOpts{Live: live, Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +30,7 @@ func TestWait_outsideTurnImmediate(t *testing.T) {
 
 func TestWait_noBoundaryOutsideTurn(t *testing.T) {
 	home, sid, _ := writeWaitRollout(t, nil)
-	live := runningCodexLive(sid)
+	live := runningCodexLive(home, sid)
 	res, err := Wait(home, sid, WaitOpts{Live: live, Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestWait_inProgressThenCompleted(t *testing.T) {
 		eventMsgLine(boundaryTaskStarted),
 		`{"timestamp":"2026-08-01T12:00:01.000Z","type":"event_msg","payload":{"type":"item_completed"}}`,
 	})
-	live := runningCodexLive(sid)
+	live := runningCodexLive(home, sid)
 	res, err := Wait(home, sid, WaitOpts{
 		Live:    live,
 		Timeout: 2 * time.Second,
@@ -81,7 +81,7 @@ func TestWait_inProgressThenAborted(t *testing.T) {
 	home, sid, _ := writeWaitRollout(t, []string{
 		eventMsgLine(boundaryTaskStarted),
 	})
-	live := runningCodexLive(sid)
+	live := runningCodexLive(home, sid)
 	res, err := Wait(home, sid, WaitOpts{
 		Live:    live,
 		Timeout: 2 * time.Second,
@@ -103,7 +103,7 @@ func TestWait_reclassifyCatchesEOFRace(t *testing.T) {
 	home, sid, path := writeWaitRollout(t, []string{
 		eventMsgLine(boundaryTaskStarted),
 	})
-	live := runningCodexLive(sid)
+	live := runningCodexLive(home, sid)
 	res, err := Wait(home, sid, WaitOpts{
 		Live:           live,
 		Timeout:        2 * time.Second,
@@ -131,7 +131,7 @@ func TestWait_timeout(t *testing.T) {
 	home, sid, _ := writeWaitRollout(t, []string{
 		eventMsgLine(boundaryTaskStarted),
 	})
-	live := runningCodexLive(sid)
+	live := runningCodexLive(home, sid)
 	_, err := Wait(home, sid, WaitOpts{
 		Live:           live,
 		Timeout:        50 * time.Millisecond,
@@ -180,7 +180,7 @@ func TestWait_pendingThenRolloutReady(t *testing.T) {
 		_ = holder.Close()
 	}()
 
-	live := runningCodexLive(sid)
+	live := runningCodexLive(home, sid)
 	res, err := Wait(home, sid, WaitOpts{
 		Live:    live,
 		Timeout: 2 * time.Second,
@@ -217,7 +217,7 @@ func TestWait_abandonedBeforeRollout(t *testing.T) {
 	}
 
 	_, err := Wait(home, sid, WaitOpts{
-		Live:    runningCodexLive(sid),
+		Live:    runningCodexLive(home, sid),
 		Timeout: time.Second,
 		WaitExclusiveLock: func(ctx context.Context, path string) error {
 			return nil // lock released / orphan
@@ -235,7 +235,7 @@ func TestWait_abandonedBeforeRollout(t *testing.T) {
 func TestWait_notFoundWithoutLock(t *testing.T) {
 	home := t.TempDir()
 	_, err := Wait(home, "01a06699-0000-7000-0000-000000000001", WaitOpts{
-		Live:    runningCodexLive("01a06699-0000-7000-0000-000000000001"),
+		Live:    runningCodexLive(home, "01a06699-0000-7000-0000-000000000001"),
 		Timeout: time.Second,
 	})
 	if err == nil || !strings.Contains(err.Error(), "not found") {
@@ -273,7 +273,7 @@ func TestWait_processExitAbandonsASAP(t *testing.T) {
 	}()
 	start := time.Now()
 	_, err = Wait(home, sid, WaitOpts{
-		Live:    runningCodexLive(sid),
+		Live:    runningCodexLive(home, sid),
 		Timeout: 2 * time.Second,
 		WaitExclusiveLock: func(ctx context.Context, path string) error {
 			<-ctx.Done()
@@ -325,14 +325,21 @@ func writeWaitRolloutAt(t *testing.T, codexHome, sessionID string, extraLines []
 	return codexHome, sessionID, path
 }
 
-func runningCodexLive(sessionID string) *LiveOptions {
+// runningCodexLive declares a codex process holding one session's rollout.
+//
+// The open file is a path inside this home, because that is the only thing a
+// process holding this session can be holding: liveness is answered per directory,
+// so a fixture that pointed at another home's tree would be declaring a different
+// session.
+func runningCodexLive(home, sessionID string) *LiveOptions {
 	return &LiveOptions{
 		ListProcs: func() []procresolve.Proc {
 			return []procresolve.Proc{{PID: 4242, PPID: 1, Cmd: "/usr/local/bin/codex"}}
 		},
 		Lsof: func(pid int) []string {
 			if pid == 4242 {
-				return []string{codexRolloutPath(sessionID)}
+				return []string{filepath.Join(home, "sessions", "2026", "08", "01",
+					"rollout-2026-08-01T12-00-00-"+sessionID+".jsonl")}
 			}
 			return nil
 		},

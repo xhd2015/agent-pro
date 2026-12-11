@@ -82,6 +82,16 @@ type Options struct {
 	// seconds, and it lands on the first board load after a restart. The hook
 	// exists for that caller; a process without a driver keeps the catalogue.
 	CodexRecent func(home string, limit int) ([]codexsessions.Rollout, error)
+	// CodexLive answers which of one Codex home's sessions a live process holds
+	// right now. Empty asks codexsessions.LiveSessionIDs behind a short memo.
+	//
+	// It is here because a Codex log cannot answer liveness: a rollout's last
+	// turn stays open when the process that ran it was killed, so the fold alone
+	// reported such a session as running for as long as the file exists. The
+	// probe is the same open-file scan `agent-pro codex session status` uses --
+	// one process table and one bulk lsof -- and a caller that fakes processes in
+	// tests passes its own.
+	CodexLive func(home string) (map[string]bool, error)
 }
 
 // Registry is the process-wide index over the configured sources.
@@ -95,6 +105,7 @@ type Registry struct {
 	openDSH     func(home string) (*dshsessions.Store, error)
 	dshLive     func(home string) (map[string]bool, error)
 	codexRecent func(home string, limit int) ([]codexsessions.Rollout, error)
+	codexLive   func(home string) (map[string]bool, error)
 
 	mu      sync.Mutex
 	entries map[string]*entry
@@ -127,6 +138,7 @@ func New(opts Options) *Registry {
 		openDSH:     opts.OpenDSH,
 		dshLive:     opts.DSHLive,
 		codexRecent: opts.CodexRecent,
+		codexLive:   opts.CodexLive,
 		entries:     map[string]*entry{},
 	}
 	seen := map[string]bool{}
@@ -214,7 +226,12 @@ func (r *Registry) Read(sourceID, sessionID string) (sessionactivity.Snapshot, e
 	// cold-cache answer.
 	preferFold := src.Runner != sessionactivity.RunnerDSH
 	if preferFold || snap.Unanswered {
-		if folded, ok := r.phaseOf(src, sessionID); ok {
+		// The fold says which turn the log is inside; the tail's own liveness
+		// answer says whether anything is still working that turn. A Codex log
+		// cannot answer the second question: when the process is killed mid-turn
+		// the file simply stops, and an open turn read as a running one reported
+		// a ten-day-dead session as thinking.
+		if folded, ok := r.phaseOf(src, sessionID, r.workFor(src, sessionID, snap)); ok {
 			// The fold decides the phase; it does not know where the session
 			// lives or what it is called. Returning it alone threw away the
 			// workspace and title the chat reader had just read, which is why a
@@ -253,7 +270,7 @@ func (r *Registry) Read(sourceID, sessionID string) (sessionactivity.Snapshot, e
 // It is the middle layer doing its job: one fold set over one log, mapped onto
 // the same phase words. It reports false when the fold is not fresh, because an
 // answer that has not caught up is not a phase.
-func (r *Registry) phaseOf(src Source, sessionID string) (sessionactivity.Snapshot, bool) {
+func (r *Registry) phaseOf(src Source, sessionID string, work workAnswer) (sessionactivity.Snapshot, bool) {
 	entry, err := r.entryFor(src.ID)
 	if err != nil {
 		return sessionactivity.Snapshot{}, false
@@ -262,7 +279,7 @@ func (r *Registry) phaseOf(src Source, sessionID string) (sessionactivity.Snapsh
 	if syncErr != nil || !snap.Fresh {
 		return sessionactivity.Snapshot{}, false
 	}
-	return phaseOfSnapshot(src, sessionID, snap)
+	return phaseOfSnapshot(src, sessionID, snap, work)
 }
 
 // lastEventAt answers one session's folded clock without deciding its phase.
@@ -287,8 +304,8 @@ func (r *Registry) lastEventAt(src Source, sessionID string) (int64, bool) {
 
 // phaseOfSnapshot is phaseOf for a fold this caller already synced, which is what
 // a listing has: one pass over the newest sessions answers every row.
-func phaseOfSnapshot(src Source, sessionID string, snap consumers.Snapshot) (sessionactivity.Snapshot, bool) {
-	phase, detail, live, decided := phaseFromOutcome(snap)
+func phaseOfSnapshot(src Source, sessionID string, snap consumers.Snapshot, work workAnswer) (sessionactivity.Snapshot, bool) {
+	phase, detail, live, decided := phaseFromOutcome(snap, work)
 	if !decided {
 		return sessionactivity.Snapshot{}, false
 	}
@@ -299,7 +316,7 @@ func phaseOfSnapshot(src Source, sessionID string, snap consumers.Snapshot) (ses
 		Kind:      phase,
 		Detail:    detail,
 		Live:      live,
-		Outcome:   outcomeOf(snap),
+		Outcome:   outcomeOf(snap, work),
 	}
 	if at, ok := snap.LastEventAt(); ok {
 		out.LastEventAt = at
@@ -463,12 +480,7 @@ func (r *Registry) ListWarming(sourceID string, limit int) ([]Session, bool, err
 	if err != nil && !warming {
 		return nil, false, err
 	}
-	live := map[string]bool{}
-	if src.Runner == sessionactivity.RunnerDSH {
-		if ids, liveErr := r.dshLiveIDs(src.Home); liveErr == nil {
-			live = ids
-		}
-	}
+	live := r.liveSetOf(src)
 	if warming {
 		return liveRows(src, live), true, nil
 	}
@@ -476,11 +488,59 @@ func (r *Registry) ListWarming(sourceID string, limit int) ([]Session, bool, err
 	return rows, false, err
 }
 
+// liveSet is one listing's liveness answer.
+//
+// known is separate from an empty ids because the two answer different
+// questions: "no process holds any of this home's sessions" and "the probe could
+// not be run" must not both read as "nothing is running". The first is a fact a
+// board can show; the second, taken as the first, is what calls a running turn
+// dead.
+type liveSet struct {
+	known bool
+	ids   map[string]bool
+}
+
+// has reports whether the probe named this session live.
+func (s liveSet) has(id string) bool { return s.ids[id] }
+
+// work is the answer this set gives about one session, or none when the probe
+// could not answer.
+func (s liveSet) work(id string) workAnswer {
+	if !s.known {
+		return workAnswer{}
+	}
+	return workFromLive(s.ids[id])
+}
+
+// liveSetOf asks the runner's own liveness probe for one source.
+//
+// A probe that fails leaves the set unknown rather than empty: a DSH live read
+// has always been best-effort and its rows already say so through the fold, but
+// a Codex row's phase would turn every session in a healthy home into a killed
+// turn on one failed scan.
+func (r *Registry) liveSetOf(src Source) liveSet {
+	switch src.Runner {
+	case sessionactivity.RunnerDSH:
+		if ids, err := r.dshLiveIDs(src.Home); err == nil {
+			return liveSet{known: true, ids: ids}
+		}
+		return liveSet{ids: map[string]bool{}}
+	case sessionactivity.RunnerCodex:
+		ids, err := r.codexLiveIDs(src.Home)
+		if err != nil {
+			return liveSet{}
+		}
+		return liveSet{known: true, ids: ids}
+	default:
+		return liveSet{}
+	}
+}
+
 // liveRows answers the sessions that are being written right now: the part of a
 // cold source that needs no build.
-func liveRows(src Source, live map[string]bool) []Session {
-	out := make([]Session, 0, len(live))
-	for id, running := range live {
+func liveRows(src Source, live liveSet) []Session {
+	out := make([]Session, 0, len(live.ids))
+	for id, running := range live.ids {
 		if !running {
 			continue
 		}
@@ -497,7 +557,7 @@ func liveRows(src Source, live map[string]bool) []Session {
 }
 
 // rowsOf joins a driver's items with the bus facts and the live set.
-func (r *Registry) rowsOf(src Source, entry *entry, items []sessionstore.Item, live map[string]bool) ([]Session, error) {
+func (r *Registry) rowsOf(src Source, entry *entry, items []sessionstore.Item, live liveSet) ([]Session, error) {
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
 		ids = append(ids, item.ID)
@@ -513,7 +573,7 @@ func (r *Registry) rowsOf(src Source, entry *entry, items []sessionstore.Item, l
 			Title:     item.Title,
 			Workspace: item.Workspace,
 			UpdatedAt: item.UpdatedAt,
-			Live:      live[item.ID],
+			Live:      live.has(item.ID),
 		}
 		if snap, ok := snapshots[item.ID]; ok {
 			if title := snap.Title(); title != "" {
@@ -523,11 +583,11 @@ func (r *Registry) rowsOf(src Source, entry *entry, items []sessionstore.Item, l
 					row.Title = title
 				}
 			}
-			row.Outcome = outcomeOf(snap)
+			row.Outcome = outcomeOf(snap, live.work(item.ID))
 			// The same phase function the card reads: a row and its detail must
 			// not be able to disagree about the same session.
 			if src.Runner != sessionactivity.RunnerDSH {
-				if phase, ok := phaseOfSnapshot(src, item.ID, snap); ok {
+				if phase, ok := phaseOfSnapshot(src, item.ID, snap, live.work(item.ID)); ok {
 					row.Phase, row.Detail, row.Live = string(phase.Kind), phase.Detail, phase.Live
 				}
 			}
@@ -537,17 +597,72 @@ func (r *Registry) rowsOf(src Source, entry *entry, items []sessionstore.Item, l
 	return out, nil
 }
 
+// workAnswer is what one runner's own probe said about "is anything working this
+// session right now", and whether it said anything at all.
+//
+// It exists because the two halves of a phase come from different places. A log
+// says which turn it is inside -- a turn that never closed is a fact about the
+// file -- and only a process probe says whether that turn still has someone
+// running it. A log cannot tell a killed turn from a busy one, so a phase built
+// from the log alone reported a session killed mid-turn as thinking until the
+// file was deleted.
+type workAnswer struct {
+	known   bool
+	working bool
+}
+
+// workFromLive is the answer a runner's liveness probe gives.
+func workFromLive(live bool) workAnswer {
+	return workAnswer{known: true, working: live}
+}
+
+// workFor is the registry's answer to "is anything working this session".
+//
+// One probe, one answer. A Codex source's live set is the same scan
+// `codex session status` runs, and the registry asks it rather than the tail's
+// own liveness answer: the tail runs a second per-session scan of the same
+// process table, and two answers from one table is exactly the disagreement
+// this rule exists to end.
+//
+// DSH's reader already resolved the killed-turn question from the session's
+// write lease, so when it abstains the fold fallback must not re-decide the same
+// fact from evidence that reader rejected.
+func (r *Registry) workFor(src Source, sessionID string, snap sessionactivity.Snapshot) workAnswer {
+	switch src.Runner {
+	case sessionactivity.RunnerDSH:
+		return workAnswer{}
+	case sessionactivity.RunnerCodex:
+		ids, err := r.codexLiveIDs(src.Home)
+		if err != nil {
+			// A probe that could not answer says nothing either way.
+			return workAnswer{}
+		}
+		return workFromLive(ids[sessionID])
+	default:
+		return workFromLive(snap.Live)
+	}
+}
+
 // phaseFromOutcome maps the folded turn state onto a phase word.
 //
 // It is shared by every runner whose phase comes from its own log rather than
 // from a daemon: a running turn is live, a closed one is settled, and an
 // interrupted one is neither running nor idle. A fold that has not caught up
 // answers nothing, because a stale turn is not a phase.
-func phaseFromOutcome(snap consumers.Snapshot) (kind sessionactivity.Kind, detail string, live bool, ok bool) {
+//
+// An open turn is read as running only when no probe contradicts it. When the
+// probe says nothing is working the session, the turn did not end -- the process
+// did -- and that is an interrupted turn, exactly what DSH reports when its
+// lease is gone with the turn still open. It is never `idle`: a killed turn
+// produced no answer, and the reader must not mistake that for a finished one.
+func phaseFromOutcome(snap consumers.Snapshot, work workAnswer) (kind sessionactivity.Kind, detail string, live bool, ok bool) {
 	var outcome consumers.OutcomeState
 	hasOutcome := snap.Value(consumers.OutcomeID, &outcome)
 	if hasOutcome && outcome.Running {
-		return sessionactivity.Thinking, "", true, true
+		if !work.known || work.working {
+			return sessionactivity.Thinking, "", true, true
+		}
+		return sessionactivity.ErrorKind, consumers.OutcomeInterrupted, false, true
 	}
 	if !snap.Fresh {
 		return "", "", false, false
@@ -572,13 +687,23 @@ func phaseFromOutcome(snap consumers.Snapshot) (kind sessionactivity.Kind, detai
 }
 
 // outcomeOf renders the last durable turn verdict of a fold.
-func outcomeOf(snap consumers.Snapshot) string {
+//
+// An open turn is reported as "running" only while the work answer agrees. When
+// the probe says nothing is working the session, the turn did not complete and
+// did not fail: the process died with it open, which is the same ending DSH
+// reports as interrupted. Leaving it at "running" is what let a caller that reads
+// the verdict alone -- a banner, a notification, a row's own column -- describe a
+// dead session as busy.
+func outcomeOf(snap consumers.Snapshot, work workAnswer) string {
 	var outcome consumers.OutcomeState
 	if !snap.Value(consumers.OutcomeID, &outcome) {
 		return ""
 	}
 	if outcome.Running {
-		return "running"
+		if !work.known || work.working {
+			return "running"
+		}
+		return consumers.OutcomeInterrupted
 	}
 	return outcome.Last
 }
@@ -704,6 +829,18 @@ func (r *Registry) dshLiveIDs(home string) (map[string]bool, error) {
 		}
 	}
 	return out, nil
+}
+
+// codexLiveIDs answers which sessions of one Codex home a live process holds.
+//
+// It is the registry's seam over the one liveness scan. A caller that fakes
+// processes passes CodexLive instead, because a test's process table is declared
+// rather than observed.
+func (r *Registry) codexLiveIDs(home string) (map[string]bool, error) {
+	if r.codexLive != nil {
+		return r.codexLive(home)
+	}
+	return codexsessions.LiveSessionIDsCached(home)
 }
 
 // openDSHStore opens one DSH home, through the caller's factory when it has one.

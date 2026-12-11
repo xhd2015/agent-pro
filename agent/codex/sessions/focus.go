@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -73,81 +71,6 @@ func (f *FocusFake) Opts() *FocusOpts {
 type FocusDiscovery struct {
 	Candidates []FocusCandidate
 	LiveCount  int
-}
-
-// LivePID is one live process hard-hitting a session via open files.
-type LivePID struct {
-	PID  int
-	Name string
-	Cmd  string
-}
-
-// LiveOptions injects process listing and open-file probes for tests.
-type LiveOptions struct {
-	ListProcs func() []procresolve.Proc
-	Lsof      func(int) []string
-}
-
-// LivePIDsForSession scans ListProcs for codex runners only. For each runner,
-// Lsof open paths are checked for a hard hit on sessionID (kind codex).
-func LivePIDsForSession(sessionID string, opts *LiveOptions) ([]LivePID, error) {
-	sessionID = strings.TrimSpace(sessionID)
-	listProcs := procresolve.ListLiveProcs
-	lsof := procresolve.LiveLsof
-	if opts != nil {
-		if opts.ListProcs != nil {
-			listProcs = opts.ListProcs
-		}
-		if opts.Lsof != nil {
-			lsof = opts.Lsof
-		}
-	}
-
-	procs := listProcs()
-	var hits []LivePID
-	for _, p := range procs {
-		if !procresolve.IsCodexRunner(p.Cmd) {
-			continue
-		}
-		paths := lsof(p.PID)
-		if !openFilesHitSession(paths, sessionID) {
-			continue
-		}
-		hits = append(hits, LivePID{
-			PID:  p.PID,
-			Name: argv0Base(p.Cmd),
-			Cmd:  p.Cmd,
-		})
-	}
-	sort.Slice(hits, func(i, j int) bool {
-		return hits[i].PID < hits[j].PID
-	})
-	return hits, nil
-}
-
-func openFilesHitSession(paths []string, sessionID string) bool {
-	want := strings.ToLower(strings.TrimSpace(sessionID))
-	if want == "" {
-		return false
-	}
-	for _, p := range paths {
-		kind, id, ok := procresolve.ParseSessionFromPath(p)
-		if !ok || kind != "codex" {
-			continue
-		}
-		if strings.EqualFold(id, want) {
-			return true
-		}
-	}
-	return false
-}
-
-func argv0Base(cmd string) string {
-	fields := strings.Fields(cmd)
-	if len(fields) == 0 {
-		return ""
-	}
-	return filepath.Base(fields[0])
 }
 
 // DiscoverFocusHosting maps a known Codex session to iTerm tabs via live PID → TTY.
