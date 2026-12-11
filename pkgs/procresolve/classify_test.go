@@ -21,6 +21,33 @@ func TestIsCodexRunner(t *testing.T) {
 	}
 }
 
+// A dsh-go server holds session write leases just like the dsh one, so both of
+// its shapes have to be recognized: the binary, and the eluc subcommand that
+// starts it. A process that only serves the board must not be.
+func TestIsDSHWriter(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		cmd  string
+		want bool
+	}{
+		{"/usr/local/bin/dsh web --port 3080", true},
+		{"dsh resume abc", true},
+		{"/Users/xhd2015/.local/bin/dsh-go serve --port 8300", true},
+		{"/Users/xhd2015/.local/bin/eluc integration dsh-go --port 8300 --data-dir /Users/xhd2015/.dsh-go", true},
+		{"node --max-old-space-size=8192 --import tsx/esm apps/cli/src/bin.ts web --port 3080", true},
+		// Serving the board is not writing a session: a reader that opened a
+		// session log must never make an open turn look alive.
+		{"/Users/xhd2015/.local/bin/eluc serve --port 8422", false},
+		{"/Users/xhd2015/.local/bin/eluc integration codex --port 8301", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := IsDSHWriter(tc.cmd); got != tc.want {
+			t.Fatalf("IsDSHWriter(%q)=%v want %v", tc.cmd, got, tc.want)
+		}
+	}
+}
+
 func TestFindAncestorCodex(t *testing.T) {
 	t.Parallel()
 	procs := []Proc{

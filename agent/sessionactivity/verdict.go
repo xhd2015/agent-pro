@@ -97,7 +97,7 @@ func dshPhase(sessionID string, src dshSources, look Lookup) (Snapshot, error) {
 	if look.Running {
 		return dshTailSnapshot(src.home, sessionID, look)
 	}
-	out := pickOutcome(sessionID, src.outcome)
+	out := pickOutcome(src.home, sessionID, src.outcome)
 	if out.Known && out.Current {
 		if out.Running {
 			return openTurnSnapshot(sessionID, src, look, out), nil
@@ -135,7 +135,7 @@ func openTurnSnapshot(sessionID string, src dshSources, look Lookup, out Durable
 	if !look.At.IsZero() && out.Modified.After(look.At) {
 		return pendingSnapshot(src.home, sessionID, DetailLogAhead)
 	}
-	held, known := pickWriter(sessionID, src.writers)
+	held, known := pickWriter(src.home, sessionID, src.writers)
 	if !known {
 		return pendingSnapshot(src.home, sessionID, DetailWriterUnknown)
 	}

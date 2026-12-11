@@ -52,6 +52,12 @@ func (c Client) Status(ctx context.Context, ids []string) (map[string]bool, erro
 // activity package keeps its dependency-free contract and this package stays
 // transport-only. Install it with sessionactivity.SetDefaultRunStatus.
 //
+// One RunStatus speaks for one daemon, and a daemon answers only for the
+// sessions it loaded from its own home. A caller that installs the process-wide
+// hook therefore has to keep one of these per home and hand the hook the
+// directory it was asked about; asking one instance about another home's session
+// would report that session as absent.
+//
 // One RPC per TTL covers every Session, because the daemon's answer is batch.
 // A failed refresh reports unknown for everything instead of replaying the last
 // good map: a dead daemon must degrade to the caller's process-lease liveness,

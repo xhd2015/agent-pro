@@ -45,7 +45,7 @@ func (p Probe) Follow(runner, sessionID string, afterSeq int64, tail int) (Snaps
 // whose turn is running must not lose its transcript to a path that also answers
 // not_found for a log it merely did not read.
 func followDSHStatus(sessionID string, afterSeq int64, tail int, src dshSources) (Snapshot, []dshsessions.TranscriptRow, error) {
-	look := dshLookup(sessionID, src.runStatus)
+	look := dshLookup(src.home, sessionID, src.runStatus)
 	cur, tailErr := dshTailFn(src.home, sessionID)
 	if look.Running && tailErr != nil {
 		return Snapshot{}, nil, tailErr

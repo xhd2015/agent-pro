@@ -96,15 +96,17 @@ type Probe struct {
 	// RunStatus decides liveness for the default DSH reader when set; nil uses
 	// the installed default from SetDefaultRunStatus. It does not apply when DSH
 	// is set, because that reader answers liveness itself, and it never applies
-	// to Grok or Codex.
+	// to Grok or Codex. It is asked with the directory the session was found in,
+	// because a daemon answers only for the sessions it loaded from its own home.
 	RunStatus RunStatus
 
 	// Outcome and Writers complete that reader's verdict: whether the newest
 	// turn in the folded log closed, and whether a process still holds the log's
 	// write lease. Nil uses the installed defaults from SetDefaultOutcome and
 	// SetDefaultWriter, and a missing hook makes the reader abstain rather than
-	// call a turn dead. Like RunStatus they do not apply when DSH is set, and
-	// they never apply to Grok or Codex.
+	// call a turn dead. Like RunStatus they are asked with the session's own
+	// directory -- a lease lives inside one home, and a fold describes one log.
+	// They do not apply when DSH is set, and they never apply to Grok or Codex.
 	Outcome DurableOutcomeSource
 	Writers WriterSource
 }

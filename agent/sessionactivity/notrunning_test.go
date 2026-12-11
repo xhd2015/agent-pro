@@ -60,7 +60,7 @@ func writeDSHLog(t *testing.T, id string, events ...dshEvent) {
 func presentIdle(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() { SetDefaultRunStatus(nil) })
-	SetDefaultRunStatus(func(string) Lookup { return Lookup{Answered: true, Present: true} })
+	SetDefaultRunStatus(func(string, string) Lookup { return Lookup{Answered: true, Present: true} })
 }
 
 func TestNotRunningClassifiesTail(t *testing.T) {

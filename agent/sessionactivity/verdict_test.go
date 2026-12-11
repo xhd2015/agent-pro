@@ -14,13 +14,13 @@ import (
 func verdictSources(rs RunStatus, out DurableOutcome, held, writerKnown bool) dshSources {
 	return dshSources{
 		runStatus: rs,
-		outcome:   func(string) DurableOutcome { return out },
-		writers:   func(string) (bool, bool) { return held, writerKnown },
+		outcome:   func(string, string) DurableOutcome { return out },
+		writers:   func(string, string) (bool, bool) { return held, writerKnown },
 	}
 }
 
 func answers(look Lookup) RunStatus {
-	return func(string) Lookup { return look }
+	return func(string, string) Lookup { return look }
 }
 
 // The regression: a session killed with a turn open. Its log left the turn
@@ -329,10 +329,10 @@ func TestDefaultProbeComposesTheInstalledHooks(t *testing.T) {
 	writeDSHLog(t, id, turnStart())
 
 	SetDefaultRunStatus(answers(Lookup{Answered: true}))
-	SetDefaultOutcome(func(string) DurableOutcome {
+	SetDefaultOutcome(func(string, string) DurableOutcome {
 		return DurableOutcome{Known: true, Current: true, Running: true}
 	})
-	SetDefaultWriter(func(string) (bool, bool) { return false, true })
+	SetDefaultWriter(func(string, string) (bool, bool) { return false, true })
 
 	snap, err := Read(RunnerDSH, id)
 	if err != nil {
@@ -363,18 +363,21 @@ func TestDefaultProbeAbstainsWithoutTheOutcomeHook(t *testing.T) {
 
 func TestPickOutcome(t *testing.T) {
 	fold := DurableOutcome{Known: true, Current: true, Running: true, Last: "aborted", Turns: 7}
-	src := DurableOutcomeSource(func(id string) DurableOutcome {
+	src := DurableOutcomeSource(func(home, id string) DurableOutcome {
+		if home != "/home/a" {
+			t.Fatalf("asked about home %q", home)
+		}
 		if id != "s1" {
 			t.Fatalf("asked about %q", id)
 		}
 		return fold
 	})
-	if got := pickOutcome("s1", src); got != fold {
+	if got := pickOutcome("/home/a", "s1", src); got != fold {
 		t.Fatalf("got %+v want %+v", got, fold)
 	}
 	// A nil hook is no fold at all, which the readers must read as "unknown",
 	// never as a session with no open turn.
-	if got := pickOutcome("s1", nil); got.Known || got.Current || got.Running || got.Last != "" {
+	if got := pickOutcome("/home/a", "s1", nil); got.Known || got.Current || got.Running || got.Last != "" {
 		t.Fatalf("a nil source answered %+v", got)
 	}
 }
@@ -402,16 +405,19 @@ func TestIsLivenessDetail(t *testing.T) {
 }
 
 func TestPickWriter(t *testing.T) {
-	src := WriterSource(func(id string) (bool, bool) {
+	src := WriterSource(func(home, id string) (bool, bool) {
+		if home != "/home/a" {
+			t.Fatalf("asked about home %q", home)
+		}
 		if id != "s1" {
 			t.Fatalf("asked about %q", id)
 		}
 		return true, true
 	})
-	if held, known := pickWriter("s1", src); !held || !known {
+	if held, known := pickWriter("/home/a", "s1", src); !held || !known {
 		t.Fatalf("held=%v known=%v", held, known)
 	}
-	if held, known := pickWriter("s1", nil); held || known {
+	if held, known := pickWriter("/home/a", "s1", nil); held || known {
 		t.Fatalf("a nil source answered held=%v known=%v", held, known)
 	}
 }
@@ -424,12 +430,12 @@ func TestSetDefaultDurableHooksInstallAndClear(t *testing.T) {
 	if defaultOutcome() != nil || defaultWriter() != nil {
 		t.Fatal("a hook was installed before the test")
 	}
-	SetDefaultOutcome(func(string) DurableOutcome { return DurableOutcome{Known: true, Last: "error"} })
-	SetDefaultWriter(func(string) (bool, bool) { return false, true })
-	if got := defaultOutcome()("s1"); got.Last != "error" {
+	SetDefaultOutcome(func(string, string) DurableOutcome { return DurableOutcome{Known: true, Last: "error"} })
+	SetDefaultWriter(func(string, string) (bool, bool) { return false, true })
+	if got := defaultOutcome()("", "s1"); got.Last != "error" {
 		t.Fatalf("installed outcome hook answered %+v", got)
 	}
-	if held, known := defaultWriter()("s1"); held || !known {
+	if held, known := defaultWriter()("", "s1"); held || !known {
 		t.Fatalf("installed writer hook answered held=%v known=%v", held, known)
 	}
 	SetDefaultOutcome(nil)
@@ -444,19 +450,19 @@ func TestProbeDurableHookPrecedence(t *testing.T) {
 		SetDefaultOutcome(nil)
 		SetDefaultWriter(nil)
 	})
-	SetDefaultOutcome(func(string) DurableOutcome { return DurableOutcome{Known: true, Last: "completed"} })
-	SetDefaultWriter(func(string) (bool, bool) { return false, true })
+	SetDefaultOutcome(func(string, string) DurableOutcome { return DurableOutcome{Known: true, Last: "completed"} })
+	SetDefaultWriter(func(string, string) (bool, bool) { return false, true })
 
-	if got := (Probe{}).outcomeSource()("s1"); got.Last != "completed" {
+	if got := (Probe{}).outcomeSource()("", "s1"); got.Last != "completed" {
 		t.Fatalf("probe without a field ignored the installed outcome hook: %+v", got)
 	}
-	if got := (Probe{Outcome: func(string) DurableOutcome { return DurableOutcome{Last: "aborted"} }}).outcomeSource()("s1"); got.Last != "aborted" {
+	if got := (Probe{Outcome: func(string, string) DurableOutcome { return DurableOutcome{Last: "aborted"} }}).outcomeSource()("", "s1"); got.Last != "aborted" {
 		t.Fatalf("probe did not prefer its own outcome hook: %+v", got)
 	}
-	if held, known := (Probe{}).writerSource()("s1"); held || !known {
+	if held, known := (Probe{}).writerSource()("", "s1"); held || !known {
 		t.Fatalf("probe without a field ignored the installed writer hook: %v/%v", held, known)
 	}
-	if held, known := (Probe{Writers: func(string) (bool, bool) { return true, true }}).writerSource()("s1"); !held || !known {
+	if held, known := (Probe{Writers: func(string, string) (bool, bool) { return true, true }}).writerSource()("", "s1"); !held || !known {
 		t.Fatalf("probe did not prefer its own writer hook: %v/%v", held, known)
 	}
 }
@@ -468,11 +474,11 @@ func TestProbeDurableHooksDoNotLeak(t *testing.T) {
 		SetDefaultOutcome(nil)
 		SetDefaultWriter(nil)
 	})
-	SetDefaultOutcome(func(string) DurableOutcome {
+	SetDefaultOutcome(func(string, string) DurableOutcome {
 		t.Fatal("outcome hook consulted for a reader that must not use it")
 		return DurableOutcome{}
 	})
-	SetDefaultWriter(func(string) (bool, bool) {
+	SetDefaultWriter(func(string, string) (bool, bool) {
 		t.Fatal("writer hook consulted for a reader that must not use it")
 		return false, false
 	})

@@ -7,10 +7,10 @@ import (
 )
 
 func TestPickLookup(t *testing.T) {
-	unknown := RunStatus(func(string) Lookup { return Lookup{} })
-	running := RunStatus(func(string) Lookup { return Lookup{Running: true, Present: true, Answered: true} })
-	idle := RunStatus(func(string) Lookup { return Lookup{Present: true, Answered: true} })
-	absent := RunStatus(func(string) Lookup { return Lookup{Answered: true} })
+	unknown := RunStatus(func(string, string) Lookup { return Lookup{} })
+	running := RunStatus(func(string, string) Lookup { return Lookup{Running: true, Present: true, Answered: true} })
+	idle := RunStatus(func(string, string) Lookup { return Lookup{Present: true, Answered: true} })
+	absent := RunStatus(func(string, string) Lookup { return Lookup{Answered: true} })
 	cases := []struct {
 		name string
 		rs   RunStatus
@@ -24,7 +24,7 @@ func TestPickLookup(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := pickLookup("s1", tc.rs)
+			got := pickLookup("", "s1", tc.rs)
 			if got != tc.want {
 				t.Fatalf("got %+v want %+v", got, tc.want)
 			}
@@ -69,11 +69,11 @@ func TestSetDefaultRunStatusInstallsAndClears(t *testing.T) {
 	if defaultRunStatus() != nil {
 		t.Fatal("a hook was installed before the test")
 	}
-	want := RunStatus(func(string) Lookup { return Lookup{Running: true, Present: true, Answered: true} })
+	want := RunStatus(func(string, string) Lookup { return Lookup{Running: true, Present: true, Answered: true} })
 	SetDefaultRunStatus(want)
 	if got := defaultRunStatus(); got == nil {
 		t.Fatal("installed hook is missing")
-	} else if look := got("s1"); !look.Running || !look.Present || !look.Answered {
+	} else if look := got("", "s1"); !look.Running || !look.Present || !look.Answered {
 		t.Fatalf("installed hook answered %+v", look)
 	}
 	SetDefaultRunStatus(nil)
@@ -84,24 +84,24 @@ func TestSetDefaultRunStatusInstallsAndClears(t *testing.T) {
 
 func TestProbeRunStatusHookPrecedence(t *testing.T) {
 	t.Cleanup(func() { SetDefaultRunStatus(nil) })
-	installed := RunStatus(func(string) Lookup { return Lookup{Present: true, Answered: true} })
-	own := RunStatus(func(string) Lookup { return Lookup{Running: true, Present: true, Answered: true} })
+	installed := RunStatus(func(string, string) Lookup { return Lookup{Present: true, Answered: true} })
+	own := RunStatus(func(string, string) Lookup { return Lookup{Running: true, Present: true, Answered: true} })
 
 	SetDefaultRunStatus(installed)
 	if got := (Probe{}).runStatusHook(); got == nil {
 		t.Fatal("probe without a field ignored the installed hook")
-	} else if look := got("s1"); look.Running {
+	} else if look := got("", "s1"); look.Running {
 		t.Fatal("probe without a field did not use the installed hook")
 	}
 	if got := (Probe{RunStatus: own}).runStatusHook(); got == nil {
 		t.Fatal("probe field was ignored")
-	} else if look := got("s1"); !look.Running {
+	} else if look := got("", "s1"); !look.Running {
 		t.Fatal("probe did not prefer its own hook")
 	}
 }
 
 func TestProbeRunStatusDoesNotLeak(t *testing.T) {
-	panicHook := RunStatus(func(string) Lookup {
+	panicHook := RunStatus(func(string, string) Lookup {
 		t.Fatal("hook consulted for a reader that must not use it")
 		return Lookup{}
 	})

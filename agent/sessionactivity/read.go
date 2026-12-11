@@ -1,7 +1,7 @@
 package sessionactivity
 
-func dshLookup(sessionID string, rs RunStatus) Lookup {
-	return pickLookup(sessionID, rs)
+func dshLookup(home, sessionID string, rs RunStatus) Lookup {
+	return pickLookup(home, sessionID, rs)
 }
 
 // readDSHStatus reports one DSH Session, composing the verdict in dshPhase: the
@@ -12,5 +12,5 @@ func dshLookup(sessionID string, rs RunStatus) Lookup {
 // finished session. not_found is reserved for a header that proves the log
 // itself is gone.
 func readDSHStatus(sessionID string, src dshSources) (Snapshot, error) {
-	return dshPhase(sessionID, src, dshLookup(sessionID, src.runStatus))
+	return dshPhase(sessionID, src, dshLookup(src.home, sessionID, src.runStatus))
 }

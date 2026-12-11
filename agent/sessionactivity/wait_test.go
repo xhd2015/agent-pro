@@ -9,7 +9,7 @@ import (
 
 // waitFixture drives Wait without a real session log: the run-status hook says
 // whether a process is live, the outcome hook says how the folded log reads.
-func waitFixture(t *testing.T, look func(string) Lookup, out func(string) DurableOutcome) {
+func waitFixture(t *testing.T, look func(string, string) Lookup, out func(string, string) DurableOutcome) {
 	t.Helper()
 	restore := waitPollInterval
 	waitPollInterval = time.Millisecond
@@ -24,8 +24,8 @@ func waitFixture(t *testing.T, look func(string) Lookup, out func(string) Durabl
 // the answer is the turn's ending in the same words the main session uses.
 func TestWaitReturnsOnASettledTurn(t *testing.T) {
 	waitFixture(t,
-		func(string) Lookup { return Lookup{Answered: true, Present: true} },
-		func(string) DurableOutcome {
+		func(string, string) Lookup { return Lookup{Answered: true, Present: true} },
+		func(string, string) DurableOutcome {
 			return DurableOutcome{Known: true, Current: true, Running: false, Last: "completed", Turns: 3}
 		})
 	snap, err := Wait(context.Background(), RunnerDSH, "s-done")
@@ -46,7 +46,7 @@ func TestWaitKeepsWaitingWhileACallerHasNoDeadline(t *testing.T) {
 	var polls int
 	finished := false
 	waitFixture(t,
-		func(string) Lookup {
+		func(string, string) Lookup {
 			if !finished {
 				polls++
 				if polls >= 5 {
@@ -55,7 +55,7 @@ func TestWaitKeepsWaitingWhileACallerHasNoDeadline(t *testing.T) {
 			}
 			return Lookup{Answered: true, Present: true, Running: !finished}
 		},
-		func(string) DurableOutcome {
+		func(string, string) DurableOutcome {
 			if !finished {
 				return DurableOutcome{Known: true, Current: true, Running: true, Turns: 3}
 			}
@@ -76,8 +76,8 @@ func TestWaitKeepsWaitingWhileACallerHasNoDeadline(t *testing.T) {
 // so the caller can say "aborted" and only then.
 func TestWaitReportsCancellationAsTheCallersError(t *testing.T) {
 	waitFixture(t,
-		func(string) Lookup { return Lookup{Answered: true, Present: true, Running: true} },
-		func(string) DurableOutcome {
+		func(string, string) Lookup { return Lookup{Answered: true, Present: true, Running: true} },
+		func(string, string) DurableOutcome {
 			return DurableOutcome{Known: true, Current: true, Running: true, Turns: 3}
 		})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -94,8 +94,8 @@ func TestWaitReportsCancellationAsTheCallersError(t *testing.T) {
 func TestWaitIgnoresATurnThatClosedBeforeTheBaseline(t *testing.T) {
 	turns := int64(3)
 	waitFixture(t,
-		func(string) Lookup { return Lookup{Answered: true, Present: true} },
-		func(string) DurableOutcome {
+		func(string, string) Lookup { return Lookup{Answered: true, Present: true} },
+		func(string, string) DurableOutcome {
 			return DurableOutcome{Known: true, Current: true, Running: false, Last: "completed", Turns: turns}
 		})
 	go func() {
@@ -120,8 +120,8 @@ func TestWaitIgnoresATurnThatClosedBeforeTheBaseline(t *testing.T) {
 // source times out, "unknown" is the normal state of a session working fine.
 func TestWaitDoesNotTreatAnUnansweredProbeAsAnEnding(t *testing.T) {
 	waitFixture(t,
-		func(string) Lookup { return Lookup{Answered: true, Present: true} },
-		func(string) DurableOutcome { return DurableOutcome{} })
+		func(string, string) Lookup { return Lookup{Answered: true, Present: true} },
+		func(string, string) DurableOutcome { return DurableOutcome{} })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	if _, err := Wait(ctx, RunnerDSH, "s-unknown"); !errors.Is(err, context.DeadlineExceeded) {

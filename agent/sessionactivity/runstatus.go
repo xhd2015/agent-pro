@@ -31,7 +31,14 @@ type Lookup struct {
 // RunStatus answers whether one Session is executing a turn right now, as the
 // runner's own agent registry sees it. A silent hook (nil, failed RPC) leaves
 // Answered false. An id missing from a successful map is Present false.
-type RunStatus func(sessionID string) Lookup
+//
+// home is the data directory the session was found in, and it is part of the
+// question rather than a convenience: a daemon answers only for the sessions it
+// loaded from its own home, so asking one home's daemon about another home's
+// session answers "not loaded" -- which the reader would otherwise have to
+// interpret as "no turn is running". Empty home means the runner's own home,
+// which is the directory a caller that names no source is reading.
+type RunStatus func(home, sessionID string) Lookup
 
 var (
 	runStatusMu sync.RWMutex
@@ -68,9 +75,9 @@ func (p Probe) runStatusHook() RunStatus {
 	return defaultRunStatus()
 }
 
-func pickLookup(sessionID string, rs RunStatus) Lookup {
+func pickLookup(home, sessionID string, rs RunStatus) Lookup {
 	if rs == nil {
 		return Lookup{}
 	}
-	return rs(sessionID)
+	return rs(home, sessionID)
 }

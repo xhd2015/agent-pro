@@ -55,7 +55,7 @@ func writeDSHTimedLog(t *testing.T, id string, events ...timedDshEvent) {
 func TestReadDSHStatusAbstainsOnAnOlderLivenessAnswer(t *testing.T) {
 	writeDSHTimedLog(t, "s-stale-answer", timedDshEvent{"turn/start", 1000, `{"turn":1}`})
 
-	stale := RunStatus(func(string) Lookup {
+	stale := RunStatus(func(string, string) Lookup {
 		return Lookup{Present: true, Answered: true, At: time.UnixMilli(999)}
 	})
 	snap, err := readDSHStatus("s-stale-answer", verdictSources(stale, DurableOutcome{}, false, true))
@@ -69,7 +69,7 @@ func TestReadDSHStatusAbstainsOnAnOlderLivenessAnswer(t *testing.T) {
 		t.Fatalf("%+v, an abstained read is not an error and not unanswered", snap)
 	}
 
-	fresh := RunStatus(func(string) Lookup {
+	fresh := RunStatus(func(string, string) Lookup {
 		return Lookup{Present: true, Answered: true, At: time.UnixMilli(1000)}
 	})
 	snap, err = readDSHStatus("s-stale-answer", verdictSources(fresh, DurableOutcome{}, false, true))
@@ -88,7 +88,7 @@ func TestReadDSHStatusAbstainsOnAnOlderLivenessAnswer(t *testing.T) {
 // agree about a session whose answer predates its open turn.
 func TestFollowDSHStatusAbstainsOnAnOlderLivenessAnswer(t *testing.T) {
 	writeDSHTimedLog(t, "s-stale-follow", timedDshEvent{"turn/start", 1000, `{"turn":1}`})
-	stale := RunStatus(func(string) Lookup {
+	stale := RunStatus(func(string, string) Lookup {
 		return Lookup{Present: true, Answered: true, At: time.UnixMilli(999)}
 	})
 	snap, rows, err := followDSHStatus("s-stale-follow", 0, 10, verdictSources(stale, DurableOutcome{}, false, true))

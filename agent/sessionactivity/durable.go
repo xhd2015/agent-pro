@@ -41,14 +41,22 @@ type DurableOutcome struct {
 // DurableOutcomeSource answers one session's folded turn state. A zero value
 // means the source has no usable fold for the session, never that the session
 // is idle.
-type DurableOutcomeSource func(sessionID string) DurableOutcome
+//
+// home is the data directory the session was found in; empty means the runner's
+// own home. Two homes of one runner hold separate logs and separate folds, so a
+// hook that answered without it would have to guess which record to read.
+type DurableOutcomeSource func(home, sessionID string) DurableOutcome
 
 // WriterSource reports whether a live process still holds one session's write
 // lease. Held is the answer; Known says whether the source could answer at all.
 // A process scan can fail, and an unknown lease must never be read as a
 // released one: that would turn an unreadable process table into "every open
 // turn is dead".
-type WriterSource func(sessionID string) (held bool, known bool)
+//
+// home is the data directory the session was found in; empty means the runner's
+// own home. A lease is a path inside one home, so a scan rooted at another home
+// cannot see it and would report a turn that is still running as dead.
+type WriterSource func(home, sessionID string) (held bool, known bool)
 
 var (
 	durableMu sync.RWMutex
@@ -111,16 +119,16 @@ func (p Probe) writerSource() WriterSource {
 	return defaultWriter()
 }
 
-func pickOutcome(sessionID string, fn DurableOutcomeSource) DurableOutcome {
+func pickOutcome(home, sessionID string, fn DurableOutcomeSource) DurableOutcome {
 	if fn == nil {
 		return DurableOutcome{}
 	}
-	return fn(sessionID)
+	return fn(home, sessionID)
 }
 
-func pickWriter(sessionID string, fn WriterSource) (bool, bool) {
+func pickWriter(home, sessionID string, fn WriterSource) (bool, bool) {
 	if fn == nil {
 		return false, false
 	}
-	return fn(sessionID)
+	return fn(home, sessionID)
 }

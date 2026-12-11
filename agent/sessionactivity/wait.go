@@ -111,5 +111,7 @@ func ClosedTurns(runner, sessionID string) int64 {
 	if runner != RunnerDSH || sessionID == "" {
 		return 0
 	}
-	return pickOutcome(sessionID, Default().outcomeSource()).Turns
+	// The package-level spelling means the runner's own home, which is the
+	// directory every existing caller of this function counts turns in.
+	return pickOutcome("", sessionID, Default().outcomeSource()).Turns
 }

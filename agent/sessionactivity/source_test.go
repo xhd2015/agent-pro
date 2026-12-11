@@ -67,7 +67,7 @@ func TestReadSourcePassesTheHomeToTheDSHReaders(t *testing.T) {
 	const home = "/tmp/somewhere-else"
 	// A listed, running session takes the tail, which is the read that has to
 	// name the directory.
-	probe := Probe{RunStatus: func(string) Lookup {
+	probe := Probe{RunStatus: func(string, string) Lookup {
 		return Lookup{Answered: true, Present: true, Running: true}
 	}}
 
@@ -76,6 +76,67 @@ func TestReadSourcePassesTheHomeToTheDSHReaders(t *testing.T) {
 	}
 	if seams.lastHome != home {
 		t.Fatalf("reader was given home %q, want %q", seams.lastHome, home)
+	}
+}
+
+// All three observations belong to the directory, not to the process: the
+// verdict for a session in one home must never be composed from another home's
+// daemon or another home's lease scan.
+//
+// This is the regression behind "the new-session row moved and the other home's
+// sessions went disconnected": both hooks used to be asked without a home, so
+// the only directory they could answer about was the one the process wrote to.
+func TestReadSourceAsksEveryHookAboutItsOwnHome(t *testing.T) {
+	stubDSHSeams(t, &dshsessions.Tail{}, nil, dshHeaderInfo{}, nil)
+	const home = "/tmp/second-home"
+	var asked []string
+	probe := Probe{
+		RunStatus: func(gotHome, id string) Lookup {
+			asked = append(asked, "run:"+gotHome)
+			return Lookup{Answered: true, Present: true, Running: true}
+		},
+		Outcome: func(gotHome, id string) DurableOutcome {
+			asked = append(asked, "outcome:"+gotHome)
+			return DurableOutcome{}
+		},
+		Writers: func(gotHome, id string) (bool, bool) {
+			asked = append(asked, "writer:"+gotHome)
+			return false, false
+		},
+	}
+	if _, err := probe.ReadSource(Source{Runner: RunnerDSH, Home: home}, "session-x"); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	// A running answer decides the phase before the fold is consulted, so only
+	// the liveness hook runs; the fold and lease hooks are exercised below with
+	// an absent answer.
+	if len(asked) != 1 || asked[0] != "run:"+home {
+		t.Fatalf("hooks were asked %v, want [run:%s]", asked, home)
+	}
+
+	asked = nil
+	probe.RunStatus = func(gotHome, id string) Lookup {
+		asked = append(asked, "run:"+gotHome)
+		return Lookup{Answered: true}
+	}
+	probe.Outcome = func(gotHome, id string) DurableOutcome {
+		asked = append(asked, "outcome:"+gotHome)
+		return DurableOutcome{Known: true, Current: true, Running: true}
+	}
+	probe.Writers = func(gotHome, id string) (bool, bool) {
+		asked = append(asked, "writer:"+gotHome)
+		return true, true
+	}
+	if _, err := probe.ReadSource(Source{Runner: RunnerDSH, Home: home}, "session-x"); err != nil {
+		t.Fatalf("read with an open turn: %v", err)
+	}
+	for _, got := range asked {
+		if got != "run:"+home && got != "outcome:"+home && got != "writer:"+home {
+			t.Fatalf("a hook was asked about another directory: %v", asked)
+		}
+	}
+	if len(asked) != 3 {
+		t.Fatalf("hooks were asked %v, want one question each", asked)
 	}
 }
 

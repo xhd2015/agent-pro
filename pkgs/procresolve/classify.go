@@ -80,15 +80,32 @@ func IsCodexRunner(cmd string) bool {
 }
 
 // IsDSHWriter reports whether cmd is a DSH process that can hold session write
-// leases. The long-running server is `node … apps/cli/src/bin.ts`, not a binary
-// named dsh, so a basename check alone misses it.
+// leases.
+//
+// Three shapes hold them:
+//
+//   - the binary named dsh;
+//   - its long-running server, `node … apps/cli/src/bin.ts`, which has no such
+//     basename;
+//   - dsh-go, whose binary is named dsh-go, and which eluc starts through its own
+//     integration subcommand, `eluc integration dsh-go …`.
+//
+// The last shape matters whenever eluc reads a dsh-go home: without it the lease
+// is invisible, and a turn that is still running is classified as one whose
+// writer is gone. The match is on the subcommand, not on the eluc binary: an eluc
+// that merely serves the board holds no lease and must not be read as a writer.
 func IsDSHWriter(cmd string) bool {
 	fields := strings.Fields(cmd)
 	if len(fields) == 0 {
 		return false
 	}
-	if filepath.Base(fields[0]) == "dsh" {
+	switch filepath.Base(fields[0]) {
+	case "dsh", "dsh-go":
 		return true
 	}
-	return strings.Contains(strings.Join(fields, " "), "apps/cli/src/bin.ts")
+	joined := strings.Join(fields, " ")
+	if strings.Contains(joined, "apps/cli/src/bin.ts") {
+		return true
+	}
+	return strings.Contains(joined, " integration dsh-go")
 }
