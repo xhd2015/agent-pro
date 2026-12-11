@@ -182,12 +182,7 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 				opts.ClaudeSessionID = sessionID
 			}
 		}
-		// The conversation id must be a UUID or the CLI exits before the TUI
-		// starts. This is the last point before spawn, so guarantee it here:
-		// a caller that never went through prepareClaudeBinding (a bare create
-		// path) still gets a usable id, and it is persisted so the follow-up
-		// drain can find the same transcript.
-		opts.ClaudeSessionID = ensureClaudeSessionID(opts.Home, opts.AgentSessionID, opts.ClaudeSessionID, opts.ResumeSessionID)
+		prepareClaudeLaunch(&opts)
 		// The model travels with the binding, exactly as it does for codex. A
 		// session created before the binding carried a model still has the picker
 		// id in opts.Model, so fall back to it with the display prefix stripped.
@@ -231,13 +226,7 @@ func RunHeadless(ctx context.Context, opts RunOptions) (runnerSessionID, termina
 	// bind the gateway connection. The generic hook above cannot carry a
 	// connection, because only claudetty knows where the settings flag must go.
 	if runnerID == claudetty.RunnerID {
-		argv, err = claudetty.BuildArgv(claudetty.Options{
-			Binary:          strings.TrimSpace(opts.AgentPath),
-			Model:           opts.Model,
-			ResumeSessionID: opts.ResumeSessionID,
-			SessionID:       opts.ClaudeSessionID,
-			Connection:      opts.ClaudeConnection,
-		})
+		argv, err = buildClaudeArgv(opts.AgentPath, opts.Model, opts.ResumeSessionID, opts.ClaudeSessionID, opts.ClaudeConnection)
 		if err != nil {
 			return "", "", err
 		}

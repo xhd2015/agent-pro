@@ -155,6 +155,26 @@ func persistClaudeSessionID(agentRunHome, agentSessionID, id string) error {
 		return nil
 	}
 	doc["claude_session_id"] = id
+	return writeClaudeMetaDoc(path, doc)
+}
+
+// rewriteClaudeSessionID overwrites a recorded conversation id unconditionally.
+// Callers must have proven the old id unusable (see claude_reopen.go).
+func rewriteClaudeSessionID(path, id string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var doc map[string]interface{}
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	doc["claude_session_id"] = id
+	return writeClaudeMetaDoc(path, doc)
+}
+
+// writeClaudeMetaDoc persists a patched session metadata document.
+func writeClaudeMetaDoc(path string, doc map[string]interface{}) error {
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err

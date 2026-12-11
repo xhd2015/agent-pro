@@ -207,6 +207,7 @@ func runTtyStatus(args []string) error {
 				GrokHome: agenttty.GrokHomeForRunner(strings.TrimSpace(meta.AgentRunnerConfigHome)),
 			})
 			meta, _ = agentrunapi.EnsureCodexRunnerBound(store, meta, agentrunapi.CodexRunnerBindOpts{})
+			meta, _ = agentrunapi.EnsureClaudeRunnerBound(store, meta, agentrunapi.ClaudeRunnerBindOpts{})
 		}
 		runnerSessionID = strings.TrimSpace(meta.RunnerSessionID)
 	}

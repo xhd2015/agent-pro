@@ -240,3 +240,38 @@ func SessionIDFromPath(path string) string {
 	base := filepath.Base(path)
 	return strings.TrimSuffix(base, ".jsonl")
 }
+
+// Resumable reports whether the transcript at path holds a conversation the CLI
+// can reopen with --resume, and returns that transcript's id.
+//
+// The distinction matters because the CLI treats the two flags very
+// differently: --session-id creates a conversation and aborts with
+// "session ID ... is already in use" when the id is taken, while --resume
+// continues one and aborts with "no conversation found" when it is not. A
+// transcript file alone is not enough to resume from: the CLI writes
+// bookkeeping records (mode, file-history-snapshot) before any turn, and a file
+// holding only those has no conversation to continue. So a transcript counts as
+// resumable only once it records at least one user prompt.
+func Resumable(path string) (sessionID string, ok bool) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", false
+	}
+	prompts, err := UserPrompts(path)
+	if err != nil || len(prompts) == 0 {
+		return "", false
+	}
+	return SessionIDFromPath(path), true
+}
+
+// FindResumable looks up sessionID's transcript and reports whether it is a
+// conversation the CLI can continue. Callers use this to choose between
+// --resume (true) and --session-id (false) before spawning.
+func FindResumable(configHome, sessionID string) bool {
+	path, found := TranscriptPath(configHome, sessionID)
+	if !found {
+		return false
+	}
+	_, ok := Resumable(path)
+	return ok
+}

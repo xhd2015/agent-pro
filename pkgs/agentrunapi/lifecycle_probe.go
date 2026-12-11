@@ -27,12 +27,15 @@ func LifecycleProbe(store agentstorage.Store, meta agentstorage.SessionMeta) (Pr
 		return ProbeReport{}, nil
 	}
 	// Persist provider runner_session_id when discoverable (codex rollout /
-	// grok bind.json + GROK_HOME discovery).
+	// grok bind.json + GROK_HOME discovery / claude pinned id + transcript).
 	if strings.TrimSpace(meta.RunnerSessionID) == "" && isCodexRunner(meta.Runner) {
 		meta, _ = EnsureCodexRunnerBound(store, meta, productionCodexBindOpts(store, meta))
 	}
 	if strings.TrimSpace(meta.RunnerSessionID) == "" && isGrokRunner(meta.Runner) {
 		meta, _ = EnsureGrokRunnerBound(store, meta, productionGrokBindOpts(store, meta))
+	}
+	if strings.TrimSpace(meta.RunnerSessionID) == "" && isClaudeRunner(meta.Runner) {
+		meta, _ = EnsureClaudeRunnerBound(store, meta, productionClaudeBindOpts(meta))
 	}
 	layers := probeLifecycleLayers(store, meta)
 	return ProbeReport{
