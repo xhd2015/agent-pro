@@ -692,3 +692,13 @@ func (c Client) rpc(ctx context.Context, method string, args any, result any) er
 	}
 	return nil
 }
+
+// Call performs one unary RPC against the daemon.
+//
+// It is the seam a package outside this one uses to reach an endpoint this client
+// does not wrap: the questions SDK needs `session/projections` and
+// `userQuestions/answer`, and copying the envelope here would be a second place to
+// get the wire wrong. Prefer a typed method where one exists.
+func (c Client) Call(ctx context.Context, method string, args any, result any) error {
+	return c.rpc(ctx, method, args, result)
+}
