@@ -42,6 +42,11 @@ func (s *eventStream) Next(ctx context.Context) (questions.Frame, error) {
 		if err := ctx.Err(); err != nil {
 			return questions.Frame{}, err
 		}
+		// The caller's deadline bounds the read. Without it a read parked on a quiet
+		// stream would outlive the budget the caller set and never report its end.
+		if deadline, ok := ctx.Deadline(); ok {
+			_ = s.conn.SetReadDeadline(deadline)
+		}
 		_, raw, err := s.conn.ReadMessage()
 		if err != nil {
 			return questions.Frame{}, err

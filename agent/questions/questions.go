@@ -395,3 +395,15 @@ func mergeFace(question Question, call Call, face Face) Question {
 	}
 	return question
 }
+
+// AddBackend registers one more home, so a process that learns its homes over time can
+// keep one client instead of one per home.
+func (c *Client) AddBackend(backend Backend) {
+	if backend == nil {
+		return
+	}
+	if c.backends == nil {
+		c.backends = map[string]Backend{}
+	}
+	c.backends[strings.TrimSpace(backend.Home())] = backend
+}
