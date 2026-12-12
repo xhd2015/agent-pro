@@ -36,8 +36,8 @@ run them targeted (see **Verification**).
 
 - **Core mechanism** — what runs, what it touches, and why that control flow delivers the change.
 - **Data models and storage layout** — what is stored, where, and what is ephemeral.
-- **Test scenarios** — cases and expected outputs; always consider adding correctness tests.
-- **How to test** — the one command that proves this change, at file or package scope (see **Verification**).
+- **Test scenarios and how to test** — the cases that prove the changed behavior, and the
+  one command that runs them at the scope **Verification** sets.
 
 # Issue investigation
 
@@ -59,8 +59,9 @@ ask in **Decisions** instead of reading further.
 Verify the change, not the repository: a check answers one question in seconds, and the
 full suite is CI's job — it runs there, not in the middle of an iteration.
 
-- Run the tests for the touched file or package (`node --test tests/x.test.mjs`,
-  `go test ./internal/x -run TestY`). Never the full suite "to be safe".
+- Run the tests that exercise what changed — the touched file, package or doctest leaf
+  (`go test ./internal/x -run TestY`, `doctest test ./agents/x/tests/y/...`). Never the
+  full suite "to be safe", and no sweep of untouched behavior: CI covers it.
 - Never compare a full-suite run before and after; when the checkout was already red,
   name those failures once and work around them.
 - Re-run only after a change, and only the command that failed. A run that takes
