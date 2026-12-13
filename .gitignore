@@ -10,7 +10,8 @@
 .decisions.json
 *.jsonl
 !pkgs/agenttty/testdata/**/expectations.jsonl
-
+.build*
+.tmp*
 
 handoff_*
 
