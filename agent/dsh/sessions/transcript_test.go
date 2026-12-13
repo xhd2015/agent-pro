@@ -185,3 +185,46 @@ func TestTranscriptDropsAnEmptyUserMessage(t *testing.T) {
 		t.Fatalf("an empty message produced a row: %+v", got)
 	}
 }
+
+// TestTranscriptCarriesTheRequestIDOfAPrompt is the field a client retires its
+// own echo against.
+//
+// A surface draws a message the moment the reader sends it, before the log has
+// it. When the durable row arrives the copy has to go, and the id the prompt was
+// accepted under is what identifies it: DSH commits that id as `source.rpcId`,
+// and its client settles submissions on it. A transcript that dropped the id left
+// the copy in place forever, so one message was shown twice -- the reader's echo
+// still "queued", plus the row behind it.
+func TestTranscriptCarriesTheRequestIDOfAPrompt(t *testing.T) {
+	events := []Event{
+		ev("user/message", `{"content":[{"type":"text","text":"ship it"}],"source":{"kind":"user","rpcId":"rpc-1"}}`),
+	}
+	events[0].Seq, events[0].Time = 1, 20
+	got := Transcript(events, 0, 24)
+	if len(got) != 1 {
+		t.Fatalf("rows = %+v", got)
+	}
+	if got[0].RequestID != "rpc-1" {
+		t.Fatalf("RequestID = %q, want %q", got[0].RequestID, "rpc-1")
+	}
+}
+
+// TestTranscriptUnnamedRowsHaveNoRequestID keeps "no identity" a value of its own.
+//
+// Injected context, a compaction checkpoint and anything written before DSH
+// recorded the field are all unnamed. Reporting one of them as an identity would
+// make a client retire the wrong echo; the empty string is never a match, which is
+// why a caller must skip it rather than compare it.
+func TestTranscriptUnnamedRowsHaveNoRequestID(t *testing.T) {
+	events := []Event{
+		ev("user/message", `{"content":[{"type":"text","text":"no id here"}],"source":{"kind":"user"}}`),
+	}
+	events[0].Seq, events[0].Time = 1, 20
+	got := Transcript(events, 0, 24)
+	if len(got) != 1 {
+		t.Fatalf("rows = %+v", got)
+	}
+	if got[0].RequestID != "" {
+		t.Fatalf("RequestID = %q, want empty", got[0].RequestID)
+	}
+}

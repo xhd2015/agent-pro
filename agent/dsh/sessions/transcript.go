@@ -30,6 +30,19 @@ type TranscriptRow struct {
 	Kind string `json:"kind"`
 	Text string `json:"text,omitempty"`
 	Tool string `json:"tool,omitempty"`
+	// RequestID is the client-minted prompt identity a user row was accepted
+	// under, DSH's `source.rpcId`.
+	//
+	// A surface that drew a message before the log carried it retires that copy
+	// by matching this id, so the field is what keeps one message from being
+	// shown twice: once as the reader's own echo, once as the durable row. DSH
+	// exposes the same id on its queued items and its client settles submissions
+	// on it, which is why a client written against DSH expects it here.
+	//
+	// Empty is the honest answer for a row no client named -- injected context, a
+	// compaction checkpoint, a resumed turn -- and a reader must treat it as "no
+	// identity", never as a value to compare against another empty one.
+	RequestID string `json:"requestId,omitempty"`
 	// Withdrawn marks a row a committed edit removed from the model-visible
 	// history. The row keeps its text because the log does: the reader draws it
 	// as a tombstone instead of pretending the message never existed.
@@ -226,7 +239,10 @@ func transcriptRow(event Event) (TranscriptRow, bool) {
 		if strings.TrimSpace(text) == "" && !hasUserImage(event.Data) {
 			return TranscriptRow{}, false
 		}
-		return TranscriptRow{Seq: event.Seq, Time: event.Time, Kind: TranscriptUser, Text: text}, true
+		return TranscriptRow{
+			Seq: event.Seq, Time: event.Time, Kind: TranscriptUser, Text: text,
+			RequestID: userRequestID(event.Data),
+		}, true
 	case "assistant/message":
 		text, err := messageText(event)
 		if err != nil || strings.TrimSpace(text) == "" {
