@@ -39,6 +39,26 @@ func requireError(t *testing.T, err error, part string) {
 	}
 }
 
+// putZstd writes one generation as a real Zstandard frame, so a test exercises
+// the decoder instead of merely the filename.
+func putZstd(t *testing.T, root, dir, name, body string) string {
+	t.Helper()
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderCRC(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := enc.EncodeAll([]byte(body), nil)
+	_ = enc.Close()
+	path := filepath.Join(root, "project", dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestRootPrecedence(t *testing.T) {
 	home := t.TempDir()
 	env := t.TempDir()
@@ -113,19 +133,66 @@ func TestGenerationSelectionAndWarnings(t *testing.T) {
 	_, err = store.Inspect("bad")
 	requireError(t, err, "event row")
 }
+// A home may hold both encodings. It used to be refused as a whole, and the
+// refusal cost every session in the home: one zstd artifact dropped into a JSONL
+// root made ListRecent answer nothing and the fold bus answer nothing, so a
+// board showed those rows with no title and an error naming a directory the
+// reader never asked about. Each artifact is decoded by its own encoding, so
+// both are readable and each keeps what it was written with.
 func TestMixedEncodingAcrossGenerationsAndSessions(t *testing.T) {
-	for _, dir := range []string{"same", "other"} {
-		t.Run(dir, func(t *testing.T) {
-			root := t.TempDir()
-			put(t, root, "same", "session.v3.jsonl", header("a"))
-			put(t, root, dir, "session.v1.jsonl.zstd", "")
-			store := Store{root}
-			_, _, err := store.List()
-			requireError(t, err, "mixed")
-			_, err = store.Inspect("a")
-			requireError(t, err, "mixed")
-		})
-	}
+	// Two sessions, one in each encoding, under one home.
+	t.Run("different sessions", func(t *testing.T) {
+		root := t.TempDir()
+		put(t, root, "same", "session.v3.jsonl", header("a"))
+		putZstd(t, root, "other", "session.v3.jsonl.zstd", header("b"))
+		store := Store{root}
+
+		list, _, err := store.List()
+		if err != nil {
+			t.Fatalf("a home holding both encodings must list: %v", err)
+		}
+		if len(list) != 2 {
+			t.Fatalf("listed %d sessions, want 2", len(list))
+		}
+		got := map[string]string{}
+		for _, item := range list {
+			got[item.ID] = item.Encoding
+		}
+		if got["a"] != "jsonl" || got["b"] != "zstd" {
+			t.Fatalf("encodings = %v, want a=jsonl b=zstd", got)
+		}
+		// The zstd one decodes, not merely appears: its header is read through
+		// the frame decoder.
+		inspection, err := store.Inspect("b")
+		if err != nil {
+			t.Fatalf("Inspect(b): %v", err)
+		}
+		if inspection.Summary.Encoding != "zstd" || inspection.Summary.Cwd != "/workspace" {
+			t.Fatalf("Inspect(b) = %+v", inspection.Summary)
+		}
+	})
+
+	// One session that holds both encodings of the same generation -- the shape
+	// an interrupted re-encode leaves behind. Exactly one artifact is still
+	// selected, and the choice does not depend on which encoding the home is
+	// mostly made of.
+	t.Run("same session", func(t *testing.T) {
+		root := t.TempDir()
+		put(t, root, "same", "session.v3.jsonl", header("a"))
+		putZstd(t, root, "same", "session.v3.jsonl.zstd", header("a"))
+		store := Store{root}
+
+		list, _, err := store.List()
+		if err != nil {
+			t.Fatalf("one session with two encodings must list: %v", err)
+		}
+		if len(list) != 1 {
+			t.Fatalf("listed %d sessions, want 1 (one id)", len(list))
+		}
+		if list[0].ID != "a" {
+			t.Fatalf("listed %q", list[0].ID)
+		}
+	})
 }
 func TestDuplicateIdentityIncludingCorruptLog(t *testing.T) {
 	root := t.TempDir()

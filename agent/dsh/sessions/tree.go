@@ -46,19 +46,7 @@ type sessionTree struct {
 	// no readable generation (an interrupted migration, an unknown name).
 	artifact artifact
 	ok       bool
-	// encodings is every encoding this directory holds, not just the selected
-	// one: a home that mixes JSONL and Zstandard is refused as a whole, because
-	// one reader cannot serve both.
-	encodings encodingSet
 }
-
-// encodingSet is the set of log encodings one home holds.
-type encodingSet uint8
-
-const (
-	encJSONL encodingSet = 1 << iota
-	encZstd
-)
 
 // artifactTreeTTL bounds how often a home is swept for new or removed session
 // directories. The board polls every three seconds, so a window the size of a
@@ -171,14 +159,14 @@ func sweepArtifacts(root string, previous *artifactTree) (*artifactTree, error) 
 				node = prev
 			} else {
 				sessionPath := filepath.Join(projectPath, dir.Name())
-				selected, ok, encodings, selectErr := selectGeneration(sessionPath)
+				selected, ok, selectErr := selectGeneration(sessionPath)
 				if selectErr != nil {
 					if !os.IsNotExist(selectErr) {
 						next.warnings = append(next.warnings, fmt.Sprintf("%s: %v", sessionPath, selectErr))
 					}
 					continue
 				}
-				node.artifact, node.ok, node.encodings = selected, ok, encodings
+				node.artifact, node.ok = selected, ok
 			}
 			if node.ok {
 				nextProject.dirs = append(nextProject.dirs, node)
@@ -191,15 +179,18 @@ func sweepArtifacts(root string, previous *artifactTree) (*artifactTree, error) 
 
 // selectGeneration picks the numerically highest generation in one session
 // directory and reports whether it holds a readable one.
-func selectGeneration(dirPath string) (artifact, bool, encodingSet, error) {
+//
+// The artifact carries its own encoding, which is the only one that matters
+// from here on: two generations of one session directory may disagree, and the
+// selected one is what the reader will decode.
+func selectGeneration(dirPath string) (artifact, bool, error) {
 	entries, err := os.ReadDir(dirPath)
 	if err != nil {
-		return artifact{}, false, 0, err
+		return artifact{}, false, err
 	}
 	treeDiscovers++
 	best := artifact{}
 	found := false
-	var encodings encodingSet
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -211,9 +202,6 @@ func selectGeneration(dirPath string) (artifact, bool, encodingSet, error) {
 		enc := "jsonl"
 		if m[2] != "" {
 			enc = "zstd"
-			encodings |= encZstd
-		} else {
-			encodings |= encJSONL
 		}
 		version := uint64(0)
 		if m[1] != "" {
@@ -227,22 +215,30 @@ func selectGeneration(dirPath string) (artifact, bool, encodingSet, error) {
 			found = true
 		}
 	}
-	return best, found, encodings, nil
+	return best, found, nil
 }
 
-// flatten reports the tree as the reader's artifact list, keeping the encoding
-// rule the walk has always enforced: one home is one encoding.
+// flatten reports the tree as the reader's artifact list.
+//
+// A home may hold both encodings. It used to be refused as a whole -- "one home
+// is one encoding" -- and the refusal cost every session in the home: a single
+// session.v4.jsonl.zstd dropped into a JSONL root made ListRecent, List and the
+// fold bus answer nothing, so an eluc board showed those rows with no title and
+// an error about a directory the reader never asked about.
+//
+// The rule was already out of date. Encoding is a property of one artifact, and
+// every read path below this one takes it from there: artifact.encoding becomes
+// Summary.Encoding and LogRef.Encoding, streamReader picks the decoder from it,
+// and the tail picks its frame boundary from it. A session keeps the encoding it
+// was written with, which is what lets an old JSONL log and a new Zstandard one
+// live under the same root while the store's own setting governs only sessions
+// created from now on.
 func (t *artifactTree) flatten() ([]artifact, []string, error) {
 	var out []artifact
-	var encodings encodingSet
 	for _, project := range t.projects {
 		for _, dir := range project.dirs {
-			encodings |= dir.encodings
 			out = append(out, dir.artifact)
 		}
-	}
-	if encodings == encJSONL|encZstd {
-		return nil, nil, fmt.Errorf("mixed JSONL and Zstandard encodings under %s", t.root)
 	}
 	return out, t.warnings, nil
 }
