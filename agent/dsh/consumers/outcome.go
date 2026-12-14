@@ -1,5 +1,11 @@
 package consumers
 
+import (
+	"encoding/json"
+
+	"github.com/xhd2015/agent-pro/agent/dsh/sessions"
+)
+
 // OutcomeID is the consumer that tracks how the session's last turn ended and
 // whether one is still running.
 const OutcomeID = "outcome"
@@ -21,6 +27,21 @@ type OutcomeState struct {
 	Turn int64 `json:"turn,omitempty"`
 	// Last is the last finished turn's outcome kind.
 	Last string `json:"last,omitempty"`
+	// Paused says the last finished turn was suspended rather than stopped: the
+	// row is an aborted turn/end whose cause is a hook pause.
+	//
+	// Last does NOT carry this word, and must not: the turn really was aborted,
+	// which is what Last reports, and what aborted it is a separate fact. Giving
+	// pause its own ending word would make every reader that switches on Last --
+	// a run's status, a settlement's word, a retry's rule -- grow a case, and one
+	// of them would eventually disagree with the others. A boolean cannot be
+	// half-implemented that way: readers that do not care ignore it, and the one
+	// that does (sessionactivity's phase) reads the same row the tail classifier
+	// already reads.
+	//
+	// It is reset by every turn/end, so a later stop, failure or completed round
+	// clears it: this describes the newest closed turn, not the session's history.
+	Paused bool `json:"paused,omitempty"`
 	// Turns counts finished turns.
 	Turns int64 `json:"turns,omitempty"`
 	// Errors counts turns that ended with an error.
@@ -75,6 +96,13 @@ func Outcome() Consumer {
 					kind = OutcomeCompleted
 				}
 				state.Last = kind
+				// A pause is a cancel with a cause, not a separate ending: the log
+				// closes the turn as aborted and names the hook as why. Recording
+				// only `kind` collapsed a suspended turn into a stopped one, and
+				// every reader downstream then called it aborted -- the board lost
+				// its Paused chip as soon as the fold caught up, and an automatic
+				// verification read the suspension as the round being over.
+				state.Paused = kind == OutcomeAborted && abortCause(reason) == sessions.PauseReason
 				if kind != OutcomeError {
 					return nil
 				}
@@ -108,6 +136,20 @@ func Outcome() Consumer {
 			return nil
 		},
 	}
+}
+
+// abortCause reads the hook cause nested under an aborted turn ending: the
+// string a pause writes.
+//
+// It is empty for everything else, including a stop the reader asked for, which
+// records no hook cause at all. That difference is the whole point of reading
+// past `reason.kind`: aborted is what both look like from the outside.
+func abortCause(reason map[string]json.RawMessage) string {
+	cause := objectField(reason, "reason")
+	if text(cause, "kind") != "hook" {
+		return ""
+	}
+	return text(cause, "reason")
 }
 
 // Outcome returns the folded run state.

@@ -29,6 +29,16 @@ type DurableOutcome struct {
 	// Last is the end kind of the last closed turn: completed, aborted,
 	// interrupted, max-tokens, error. Empty when no turn has closed.
 	Last string
+	// Paused says that ending was a suspension rather than a stop: the log closed
+	// the turn as aborted with a hook pause as its cause.
+	//
+	// It is carried beside Last instead of inside it because Last is the ending
+	// and this is why the ending happened. A caller that only wants to know
+	// whether a round produced a result keeps reading Last; a caller that is
+	// asking what the session is doing now has to tell "the reader stopped this"
+	// from "somebody suspended it and can continue it", and the ending alone
+	// cannot.
+	Paused bool
 	// Turns is how many turns closed. It makes "the fold saw the end of the
 	// turn the answer was about" a comparison rather than a guess.
 	Turns int64

@@ -168,6 +168,30 @@ func TestSettledFoldDecidesWithoutTheTail(t *testing.T) {
 	}
 }
 
+// A suspended turn is the one aborted ending that is not a failure: the fold
+// records the abort and, now, its cause. The phase must say paused -- that word
+// is what the board's chip, the composer's Continue and the automatic
+// verification's gate all read -- and the tail branch already answered paused
+// for the same row, so the two branches used to disagree about one log line
+// depending on how fresh the fold happened to be.
+func TestSettledFoldReportsASuspendedTurnAsPaused(t *testing.T) {
+	header := dshHeaderInfo{Summary: dshsessions.Summary{ID: "s1"}, ModTime: 99}
+	stubDSHSeams(t, nil, errors.New("the tail must not be read"), header, nil)
+	fold := DurableOutcome{Known: true, Current: true, Last: consumers.OutcomeAborted, Paused: true}
+	snap, err := readDSHStatus("s1", verdictSources(answers(Lookup{Answered: true}), fold, false, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind != Paused || snap.Detail != PauseDetail {
+		t.Fatalf("%+v want %s/%q", snap, Paused, PauseDetail)
+	}
+	// The ending still reads aborted: a suspended round produced no result, and
+	// the callers deciding that must keep seeing the log's own word.
+	if snap.Outcome != consumers.OutcomeAborted || snap.Unanswered {
+		t.Fatalf("%+v, a suspended turn keeps its ending word", snap)
+	}
+}
+
 // For a session the registry still lists, the registry wins: its answer is
 // fresher than the fold and carries the live phase the grid renders.
 func TestRegistryRunningWinsOverAStaleFold(t *testing.T) {

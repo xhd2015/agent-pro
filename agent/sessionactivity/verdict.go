@@ -167,6 +167,21 @@ func openTurnSnapshot(sessionID string, src dshSources, look Lookup, out Durable
 // interrupted or aborted still reads as a failure after the process is gone.
 func settledSnapshot(home, sessionID string, out DurableOutcome) Snapshot {
 	snap := Snapshot{Runner: RunnerDSH, SessionID: sessionID, Home: home, Outcome: out.Last}
+	// A suspended turn is the one aborted ending that is not a failure of the
+	// session: nothing went wrong, somebody stopped the stream and can continue
+	// the same conversation. Answering Aborted here made this reader disagree
+	// with the tail classifier about the same row -- the chip appeared while the
+	// registry still listed the turn and vanished once the fold caught up, which
+	// is a flip no reader can act on.
+	//
+	// Outcome stays the ending ("aborted"): it is what the log recorded, and
+	// callers deciding "did this round produce a result" must keep reading it
+	// that way. Only the phase word changes.
+	if out.Paused {
+		snap.Kind = Paused
+		snap.Detail = PauseDetail
+		return withHeader(snap, home, sessionID)
+	}
 	switch out.Last {
 	case "", consumers.OutcomeCompleted:
 		snap.Kind = Idle

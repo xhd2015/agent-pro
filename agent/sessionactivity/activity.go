@@ -45,6 +45,11 @@ const (
 	NotFound Kind = "not_found"
 )
 
+// PauseDetail is the Detail of a paused phase. It is the very string the log's
+// pause cause carries, so the two depths of this reader and the fold's own
+// comparison name one thing with one word.
+const PauseDetail = dshsessions.PauseReason
+
 // Snapshot is one session's current phase plus durable facts the caller
 // already needed for display.
 type Snapshot struct {
