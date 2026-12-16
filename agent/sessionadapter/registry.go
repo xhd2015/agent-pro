@@ -1,11 +1,13 @@
 package sessionadapter
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
+	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
 )
 
 // ConsumerProvider is the optional half a runner factory implements to hand the
@@ -48,6 +50,9 @@ type Options struct {
 	// Activity is the reader every adapter answers Activity through. Empty
 	// leaves each adapter its own default.
 	Activity ActivityFunc
+	// Warm configures the transcript opening-window cache. Its build and
+	// revision callbacks are routed to the owning adapter by this registry.
+	Warm sessiontranscript.WarmerOptions
 }
 
 // Registry resolves an agent runner id to the adapter bound to that source.
@@ -66,6 +71,7 @@ type Registry struct {
 
 	consumerSets    map[string][]consumers.Consumer
 	legacyConsumers map[string][]string
+	warmer          *sessiontranscript.Warmer
 }
 
 // New builds a registry from sources and factories. Duplicate source ids,
@@ -77,6 +83,7 @@ func New(opts Options) (*Registry, error) {
 		factories: make(map[string]Factory, len(opts.Factories)),
 		adapters:  map[string]Adapter{},
 		activity:  opts.Activity,
+		warmer:    sessiontranscript.NewWarmer(opts.Warm),
 	}
 	for _, factory := range opts.Factories {
 		if factory == nil {
@@ -118,6 +125,7 @@ func New(opts Options) (*Registry, error) {
 		r.sources[src.ID] = src
 		r.order = append(r.order, src.ID)
 	}
+	r.SetWarmerBuilders()
 	return r, nil
 }
 
@@ -191,4 +199,80 @@ func (r *Registry) LegacyConsumers() map[string][]string {
 		out[kind] = append([]string(nil), ids...)
 	}
 	return out
+}
+
+// Transcript is the one read door for a session's transcript. An opening query
+// consults the warm cache first and schedules a background build on a miss.
+func (r *Registry) Transcript(ctx context.Context, sourceID, sessionID string, q sessiontranscript.Query) (sessiontranscript.Page, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiontranscript.Page{}, err
+	}
+	reader, ok := adapter.(TranscriptReader)
+	if !ok {
+		return sessiontranscript.Page{}, fmt.Errorf("%w: transcript for %s", ErrUnsupportedRunner, sourceID)
+	}
+	if q.Opening {
+		if page, hit := r.warmer.Lookup(sourceID, sessionID); hit {
+			return page, nil
+		}
+		page, err := reader.Transcript(ctx, sessionID, q)
+		if err != nil {
+			return sessiontranscript.Page{}, err
+		}
+		r.warmer.Enqueue(sourceID, sessionID)
+		return page, nil
+	}
+	return reader.Transcript(ctx, sessionID, q)
+}
+
+// ObserveTranscripts feeds one listing's product states to the warm state
+// machine. The cacheable predicate is the product's policy.
+func (r *Registry) ObserveTranscripts(entries []sessiontranscript.Observed) {
+	r.warmer.Observe(entries)
+}
+
+// ForgetTranscript drops one session's warm window.
+func (r *Registry) ForgetTranscript(sourceID, sessionID string) {
+	r.warmer.Forget(sourceID, sessionID)
+}
+
+// ForgetTranscriptAny drops a session's warm window in every source.
+func (r *Registry) ForgetTranscriptAny(sessionID string) {
+	r.warmer.ForgetAny(sessionID)
+}
+
+// SetWarmerBuilders wires build and revision to the adapters. It is called by
+// New and exists for tests that build a registry by hand.
+func (r *Registry) SetWarmerBuilders() {
+	r.warmer.SetBuilders(func(ctx context.Context, sourceID, sessionID string) (sessiontranscript.Page, string, error) {
+		adapter, err := r.Adapter(sourceID)
+		if err != nil {
+			return sessiontranscript.Page{}, "", err
+		}
+		reader, ok := adapter.(TranscriptReader)
+		if !ok {
+			return sessiontranscript.Page{}, "", fmt.Errorf("%w: transcript for %s", ErrUnsupportedRunner, sourceID)
+		}
+		page, err := reader.Transcript(ctx, sessionID, sessiontranscript.Query{Opening: true, IncludeTools: true, Tail: 400})
+		if err != nil {
+			return sessiontranscript.Page{}, "", err
+		}
+		revision := page.Revision
+		if rev, ok := adapter.(TranscriptRevisioner); ok {
+			if fresh, rerr := rev.TranscriptRevision(sessionID); rerr == nil {
+				revision = fresh
+			}
+		}
+		return page, revision, nil
+	}, func(sourceID, sessionID string) (string, error) {
+		adapter, err := r.Adapter(sourceID)
+		if err != nil {
+			return "", err
+		}
+		if rev, ok := adapter.(TranscriptRevisioner); ok {
+			return rev.TranscriptRevision(sessionID)
+		}
+		return "", nil
+	})
 }

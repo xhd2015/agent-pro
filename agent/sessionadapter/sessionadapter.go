@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
 )
 
 var (
@@ -82,6 +83,17 @@ type Adapter interface {
 	// Unanswered when the runner has not caught up yet, which callers must read
 	// as absence of evidence rather than as a phase.
 	Activity(ctx context.Context, sessionID string) (sessionactivity.Snapshot, error)
+}
+
+// TranscriptReader is the transcript capability a runner adapter implements.
+type TranscriptReader interface {
+	Transcript(ctx context.Context, sessionID string, q sessiontranscript.Query) (sessiontranscript.Page, error)
+}
+
+// TranscriptRevisioner answers the cheap artifact identity a warm window is
+// validated against without decoding a row.
+type TranscriptRevisioner interface {
+	TranscriptRevision(sessionID string) (string, error)
 }
 
 // ActivityFunc is the runner-side answer an adapter is opened with.

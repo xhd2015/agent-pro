@@ -24,6 +24,7 @@ const RunnerKind = "dsh"
 type Adapter struct {
 	src      sessionadapter.Source
 	activity sessionadapter.ActivityFunc
+	stores   storeCache
 }
 
 // Source returns the agent runner source this adapter was opened for.
