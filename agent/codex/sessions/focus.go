@@ -24,6 +24,9 @@ type FocusCandidate struct {
 
 // FocusOpts drives DiscoverFocusHosting. Nil hooks use production probes.
 type FocusOpts struct {
+	// CodexHome is the directory that owns the session. Empty keeps the default
+	// home, which is what a caller holding only an id has.
+	CodexHome  string
 	Index      *int
 	ListProcs  func() []FocusProc
 	Lsof       func(int) []string
@@ -89,7 +92,7 @@ func DiscoverFocusHosting(sessionID string, opts *FocusOpts) (*FocusDiscovery, e
 	}
 	procs := listProcs()
 
-	live, err := LivePIDsForSession(sessionID, &LiveOptions{
+	liveOpts := &LiveOptions{
 		ListProcs: func() []procresolve.Proc {
 			out := make([]procresolve.Proc, 0, len(procs))
 			for _, p := range procs {
@@ -98,7 +101,14 @@ func DiscoverFocusHosting(sessionID string, opts *FocusOpts) (*FocusDiscovery, e
 			return out
 		},
 		Lsof: lsof,
-	})
+	}
+	var live []LivePID
+	var err error
+	if home := strings.TrimSpace(opts.CodexHome); home != "" {
+		live, err = LivePIDsForSessionIn(home, sessionID, liveOpts)
+	} else {
+		live, err = LivePIDsForSession(sessionID, liveOpts)
+	}
 	if err != nil {
 		return nil, err
 	}
