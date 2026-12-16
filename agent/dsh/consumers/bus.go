@@ -40,6 +40,10 @@ type Options struct {
 	// Dir overrides where records are cached. Empty uses Home when it is set,
 	// and the user cache dir otherwise.
 	Dir string
+	// SessionDir resolves the projected cache directory from the current artifact.
+	SessionDir func(sessions.LogRef) (string, error)
+	// Projection uses transactional per-batch storage in SessionDir.
+	Projection Projection
 	// Home pins the DSH home whose sessions this bus folds. When set and Dir is
 	// empty, records live under <home>/consumers, so two backends never share a
 	// record keyed by a session id only one of them has.
@@ -155,9 +159,12 @@ type counters struct {
 // consumer. It is safe for concurrent use; concurrent Sync calls for the same
 // session serialize behind that session's stream.
 type Bus struct {
-	log       Log
-	cache     recordStore
-	consumers []Consumer
+	log             Log
+	cache           recordStore
+	sessionDir      func(sessions.LogRef) (string, error)
+	projection      Projection
+	projectionLocks [64]sync.Mutex
+	consumers       []Consumer
 	// types maps consumer ID to the event types it watches.
 	types map[string]map[string]bool
 	// interest is the union of every watched type.
@@ -195,8 +202,14 @@ func New(log Log, opts Options) (*Bus, error) {
 	if err := validate(opts.Consumers); err != nil {
 		return nil, fmt.Errorf("consumers: %w", err)
 	}
+	if (opts.Projection == nil) != (opts.SessionDir == nil) {
+		return nil, fmt.Errorf("consumers: projection and session cache directory must be supplied together")
+	}
+	if opts.Projection != nil && len(opts.Consumers) != 0 {
+		return nil, fmt.Errorf("consumers: a projected bus uses its own batch consumer")
+	}
 	dir := strings.TrimSpace(opts.Dir)
-	if dir == "" {
+	if dir == "" && opts.Projection == nil {
 		var err error
 		dir, err = CacheDirFor(opts.Home)
 		if err != nil {
@@ -206,6 +219,8 @@ func New(log Log, opts Options) (*Bus, error) {
 	bus := &Bus{
 		log:        log,
 		cache:      recordStore{dir: dir},
+		sessionDir: opts.SessionDir,
+		projection: opts.Projection,
 		consumers:  opts.Consumers,
 		types:      make(map[string]map[string]bool, len(opts.Consumers)),
 		interest:   make(map[string]bool),
@@ -354,7 +369,9 @@ func (b *Bus) Sync(id string) (Snapshot, error) {
 	if err != nil {
 		return snapshot, err
 	}
-	b.publish(snapshot)
+	if b.projection == nil {
+		b.publish(snapshot)
+	}
 	return snapshot, nil
 }
 
@@ -370,10 +387,15 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 	defer func() { <-b.sem }()
 
 	b.counters.syncs.Add(1)
-	rec, err := b.load(id)
-	if err != nil {
-		b.counters.errors.Add(1)
-		return Snapshot{}, err
+	var rec *record
+	var dir string
+	var err error
+	if b.projection == nil {
+		rec, err = b.load(id)
+		if err != nil {
+			b.counters.errors.Add(1)
+			return Snapshot{}, err
+		}
 	}
 	ref, err := b.log.StatLog(id)
 	if err != nil {
@@ -383,7 +405,27 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 		}
 		return Snapshot{SessionID: id}, err
 	}
-	if !rec.valid(id, ref) {
+	if b.projection != nil {
+		dir, err = b.sessionDir(ref)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		if dir == "" {
+			return Snapshot{}, fmt.Errorf("consumers: empty session cache directory")
+		}
+		checkpoint, err := b.projection.Load(dir)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		if len(checkpoint) > 0 {
+			rec = new(record)
+			if err := json.Unmarshal(checkpoint, rec); err != nil {
+				rec = nil
+			}
+		}
+	}
+	reset := !rec.valid(id, ref)
+	if reset {
 		if rec != nil {
 			b.counters.resets.Add(1)
 		}
@@ -394,7 +436,7 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 	}
 
 	// The artifact did not change: no file read at all.
-	if rec.Next == ref.Size && rec.CaughtUp {
+	if !reset && rec.Next == ref.Size && rec.CaughtUp {
 		b.counters.cacheHits.Add(1)
 		b.remember(id, rec)
 		return b.finishSnapshot(rec, 0, 0, 0), nil
@@ -427,60 +469,69 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 		}
 		if batch.Rewound || !batch.Ref.SameArtifact(sessions.LogRef{
 			Path:          rec.ArtifactPath,
+			Identity:      rec.ArtifactIdentity,
 			Encoding:      batch.Ref.Encoding,
 			FormatVersion: rec.FormatVersion,
 		}) {
+			if b.projection != nil && !batch.Ref.SameArtifact(ref) {
+				return rec.snapshot(readBytes, folded, skipped), fmt.Errorf("consumers: artifact changed during projection")
+			}
+			reset = true
 			// A different artifact now occupies the path: its rows are a
 			// different stream, so every consumer restarts.
 			rec = newRecord(id, batch.Ref, b.consumers)
 			b.counters.resets.Add(1)
 			continue
 		}
-		if len(batch.Events) == 0 {
-			rec.Next = batch.Next
-			rec.Size = batch.Ref.Size
-			rec.ModTimeUnixNano = batch.Ref.ModTimeUnixNano
-			rec.CaughtUp = batch.Done
-			dirty = true
-			break
-		}
-		// The origin read accepts any first seq: a log that was rotated or
-		// truncated can start mid-sequence. Every later read requires a dense
-		// sequence, which is what catches an artifact rewritten under the
-		// cache.
-		expected := rec.LastSeq + 1
-		if rec.LastSeq < 0 {
-			expected = batch.Events[0].Seq
-		}
-		if got, want, bad := seqGap(expected, batch.Events); bad {
-			if resynced {
-				b.counters.errors.Add(1)
-				b.forget(id)
-				return rec.snapshot(readBytes, folded, skipped),
-					fmt.Errorf("consumers: session %s: event %d where %d was expected", id, got, want)
+		if len(batch.Events) > 0 {
+			expected := rec.LastSeq + 1
+			if rec.LastSeq < 0 {
+				expected = batch.Events[0].Seq
 			}
-			// The artifact was rewritten under the cache. Start over once.
-			resynced = true
-			rec = newRecord(id, batch.Ref, b.consumers)
-			b.counters.resets.Add(1)
-			continue
+			if got, want, bad := seqGap(expected, batch.Events); bad {
+				if resynced {
+					b.counters.errors.Add(1)
+					b.forget(id)
+					return rec.snapshot(readBytes, folded, skipped),
+						fmt.Errorf("consumers: session %s: event %d where %d was expected", id, got, want)
+				}
+				resynced, reset = true, true
+				rec = newRecord(id, batch.Ref, b.consumers)
+				b.counters.resets.Add(1)
+				continue
+			}
+			if b.projection == nil {
+				batchFolded, batchSkipped, err := b.apply(rec, batch.Events, batch.Ref.Size)
+				if err != nil {
+					b.counters.errors.Add(1)
+					b.forget(id)
+					return rec.snapshot(readBytes, folded, skipped), fmt.Errorf("consumers: session %s: %w", id, err)
+				}
+				folded += batchFolded
+				skipped += batchSkipped
+			} else {
+				folded += int64(len(batch.Events))
+			}
+			rec.LastSeq = batch.Events[len(batch.Events)-1].Seq
 		}
-		batchFolded, batchSkipped, err := b.apply(rec, batch.Events, batch.Ref.Size)
-		if err != nil {
-			b.counters.errors.Add(1)
-			b.forget(id)
-			return rec.snapshot(readBytes, folded, skipped), fmt.Errorf("consumers: session %s: %w", id, err)
-		}
-		folded += batchFolded
-		skipped += batchSkipped
 		readBytes += batch.Next - from
 		rec.Next = batch.Next
-		rec.LastSeq = batch.Events[len(batch.Events)-1].Seq
 		rec.Size = batch.Ref.Size
 		rec.ModTimeUnixNano = batch.Ref.ModTimeUnixNano
 		rec.CaughtUp = batch.Done
 		dirty = true
-		if batch.Done || !batch.More {
+		if b.projection != nil {
+			checkpoint, err := json.Marshal(rec)
+			if err != nil {
+				return Snapshot{}, err
+			}
+			if err := b.projection.Commit(dir, batch, checkpoint, reset); err != nil {
+				return Snapshot{}, fmt.Errorf("consumers: commit projection for %s: %w", id, err)
+			}
+			b.counters.writes.Add(1)
+			reset, dirty = false, false
+		}
+		if len(batch.Events) == 0 || batch.Done || !batch.More {
 			break
 		}
 	}
@@ -514,7 +565,7 @@ func (b *Bus) finishSnapshot(rec *record, readBytes, folded, skipped int64) Snap
 		return snap
 	}
 	snap.Modified = time.Unix(0, ref.ModTimeUnixNano)
-	snap.Fresh = rec.CaughtUp && ref.Size == rec.Size && ref.ModTimeUnixNano == rec.ModTimeUnixNano
+	snap.Fresh = rec.CaughtUp && rec.valid(rec.SessionID, ref) && ref.Size == rec.Size && ref.ModTimeUnixNano == rec.ModTimeUnixNano
 	return snap
 }
 
@@ -561,6 +612,9 @@ func (b *Bus) SyncAll(ids []string) map[string]Snapshot {
 
 // Forget drops one session's cached state, in memory and on disk.
 func (b *Bus) Forget(id string) error {
+	if b.projection != nil {
+		return fmt.Errorf("consumers: projected cache lifecycle belongs to its storage")
+	}
 	lock := b.sessionLock(id)
 	lock.Lock()
 	defer lock.Unlock()
@@ -641,6 +695,13 @@ func (b *Bus) apply(rec *record, events []sessions.LogEvent, size int64) (folded
 }
 
 func (b *Bus) sessionLock(id string) *sync.Mutex {
+	if b.projection != nil {
+		var hash uint32
+		for i := range len(id) {
+			hash = 31*hash + uint32(id[i])
+		}
+		return &b.projectionLocks[hash%uint32(len(b.projectionLocks))]
+	}
 	if lock, ok := b.locks.Load(id); ok {
 		return lock.(*sync.Mutex)
 	}
@@ -659,6 +720,9 @@ func (b *Bus) load(id string) (*record, error) {
 }
 
 func (b *Bus) remember(id string, rec *record) {
+	if b.projection != nil {
+		return
+	}
 	b.mu.Lock()
 	b.records[id] = rec
 	b.mu.Unlock()

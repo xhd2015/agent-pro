@@ -23,6 +23,7 @@ const (
 // format generation, so a generation change is a new artifact, not a rewrite.
 type LogRef struct {
 	Path            string `json:"path"`
+	Identity        string `json:"identity,omitempty"`
 	Encoding        string `json:"encoding"`
 	FormatVersion   int    `json:"format_version"`
 	Size            int64  `json:"size"`
@@ -31,7 +32,7 @@ type LogRef struct {
 
 // SameArtifact reports whether two refs name the same readable artifact.
 func (r LogRef) SameArtifact(other LogRef) bool {
-	return r.Path == other.Path && r.FormatVersion == other.FormatVersion && r.Encoding == other.Encoding
+	return r.Path == other.Path && r.FormatVersion == other.FormatVersion && r.Encoding == other.Encoding && r.Identity == other.Identity
 }
 
 // StatLog resolves a session's artifact without decoding any event. A consumer
@@ -68,6 +69,12 @@ type LogEvent struct {
 	Type string          `json:"type"`
 	Time int64           `json:"time"`
 	Data json.RawMessage `json:"data,omitempty"`
+	// Optional location and envelope supplied by readers that index payloads.
+	Offset    int64           `json:"-"`
+	FrameEnd  int64           `json:"-"`
+	Line      int             `json:"-"`
+	Length    int64           `json:"-"`
+	SurfaceOp json.RawMessage `json:"-"`
 }
 
 // ReadLogOptions controls one bounded read.

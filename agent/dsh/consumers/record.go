@@ -12,12 +12,13 @@ import (
 // record is the per-session cache. It holds the stream cursor plus one small
 // state per consumer, which is what lets the next run read only new bytes.
 type record struct {
-	Schema          int    `json:"schema"`
-	SessionID       string `json:"sessionId"`
-	ArtifactPath    string `json:"artifactPath"`
-	FormatVersion   int    `json:"formatVersion"`
-	Size            int64  `json:"size"`
-	ModTimeUnixNano int64  `json:"modTimeUnixNano"`
+	Schema           int    `json:"schema"`
+	SessionID        string `json:"sessionId"`
+	ArtifactPath     string `json:"artifactPath"`
+	ArtifactIdentity string `json:"artifactIdentity,omitempty"`
+	FormatVersion    int    `json:"formatVersion"`
+	Size             int64  `json:"size"`
+	ModTimeUnixNano  int64  `json:"modTimeUnixNano"`
 	// Next is the frame boundary the stream resumes from.
 	Next int64 `json:"next"`
 	// LastSeq is the last row read from the stream, so a gap is detectable.
@@ -46,14 +47,15 @@ type consumerRecord struct {
 // origin.
 func newRecord(id string, ref sessions.LogRef, consumers []Consumer) *record {
 	rec := &record{
-		Schema:          recordSchema,
-		SessionID:       id,
-		ArtifactPath:    ref.Path,
-		FormatVersion:   ref.FormatVersion,
-		Size:            ref.Size,
-		ModTimeUnixNano: ref.ModTimeUnixNano,
-		Next:            0,
-		LastSeq:         -1,
+		Schema:           recordSchema,
+		SessionID:        id,
+		ArtifactPath:     ref.Path,
+		ArtifactIdentity: ref.Identity,
+		FormatVersion:    ref.FormatVersion,
+		Size:             ref.Size,
+		ModTimeUnixNano:  ref.ModTimeUnixNano,
+		Next:             0,
+		LastSeq:          -1,
 	}
 	rec.ensure(consumers)
 	return rec
@@ -66,7 +68,7 @@ func (r *record) valid(id string, ref sessions.LogRef) bool {
 	if r == nil || r.Schema != recordSchema || r.SessionID != id {
 		return false
 	}
-	if r.ArtifactPath != ref.Path || r.FormatVersion != ref.FormatVersion {
+	if r.ArtifactPath != ref.Path || r.ArtifactIdentity != ref.Identity || r.FormatVersion != ref.FormatVersion {
 		return false
 	}
 	if ref.Size < r.Size || r.Next > ref.Size {
