@@ -12,6 +12,7 @@ import (
 	"time"
 
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
+	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 )
 
@@ -20,9 +21,10 @@ const RunnerKind = "codex"
 
 // Adapter is one Codex source bound to the adapter contract.
 type Adapter struct {
-	src     sessionadapter.Source
-	mu      sync.Mutex
-	cursors map[string]*codexsessions.ActivityCursor
+	src      sessionadapter.Source
+	activity sessionadapter.ActivityFunc
+	mu       sync.Mutex
+	cursors  map[string]*codexsessions.ActivityCursor
 }
 
 // Source returns the agent runner source this adapter was opened for.
@@ -32,20 +34,45 @@ func (a *Adapter) Source() sessionadapter.Source { return a.src }
 // retains, matching the catalogue's own cursor budget.
 const activityCursorsMax = 4096
 
-// LastActivityAt answers this session's newest rollout event time. It advances
-// an incremental cursor over appended bytes and never returns StartedAt or the
-// rollout file's mtime.
-func (a *Adapter) LastActivityAt(ctx context.Context, sessionID string) (time.Time, bool, error) {
+// SetActivity installs the caller's activity reader.
+func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn }
+
+// Activity answers this session's Codex activity snapshot. The installed
+// reader (the fold-first registry read) answers when present; otherwise the
+// chat reader is used with the incremental activity cursor supplying the
+// activity clock, so a cold read never reports the rollout's StartedAt.
+func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivity.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
-		return time.Time{}, false, err
+		return sessionactivity.Snapshot{}, err
 	}
+	if a.activity != nil {
+		return a.activity(a.src, sessionID)
+	}
+	snap, err := sessionactivity.ReadSource(sessionactivity.Source{
+		ID: a.src.ID, Runner: RunnerKind, Home: a.src.Home,
+	}, sessionID)
+	if err != nil {
+		return snap, err
+	}
+	if at, ok := a.lastActivityAt(sessionID); ok {
+		snap.UpdatedAt = at.UnixMilli()
+		snap.LastEventAt = at.UnixMilli()
+	}
+	return snap, nil
+}
+
+// lastActivityAt advances an incremental cursor over appended bytes and never
+// returns StartedAt or the rollout file's mtime.
+func (a *Adapter) lastActivityAt(sessionID string) (time.Time, bool) {
 	path, err := codexsessions.Find(a.src.Home, sessionID)
 	if err != nil {
-		// Find answers only the definitive miss: this home holds no rollout
-		// with that id.
-		return time.Time{}, false, nil
+		return time.Time{}, false
 	}
-	return a.cursor(sessionID).Sync(path)
+	at, ok, err := a.cursor(sessionID).Sync(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return at, ok
 }
 
 func (a *Adapter) cursor(sessionID string) *codexsessions.ActivityCursor {

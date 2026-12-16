@@ -9,11 +9,9 @@ package adapter
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"time"
 
-	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
+	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 )
 
@@ -22,29 +20,29 @@ const RunnerKind = "dsh"
 
 // Adapter is one DSH source bound to the adapter contract.
 type Adapter struct {
-	src sessionadapter.Source
+	src      sessionadapter.Source
+	activity sessionadapter.ActivityFunc
 }
 
 // Source returns the agent runner source this adapter was opened for.
 func (a *Adapter) Source() sessionadapter.Source { return a.src }
 
-// LastActivityAt answers the newest event row's own time in this session's
-// DSH log. It reads the log through the incremental summary cursor, never the
-// file's write time and never the header's createdAt.
-func (a *Adapter) LastActivityAt(ctx context.Context, sessionID string) (time.Time, bool, error) {
+// Activity answers this session's DSH activity snapshot through the runner's own
+// reader (the fold, the tail and the liveness answer).
+func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivity.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
-		return time.Time{}, false, err
+		return sessionactivity.Snapshot{}, err
 	}
-	store, err := dshsessions.NewStore(dshsessions.Options{Home: a.src.Home})
-	if err != nil {
-		return time.Time{}, false, err
+	if a.activity != nil {
+		return a.activity(a.src, sessionID)
 	}
-	at, ok, err := store.LastEventTime(sessionID)
-	if errors.Is(err, dshsessions.ErrSessionNotFound) {
-		return time.Time{}, false, nil
-	}
-	return at, ok, err
+	return sessionactivity.ReadSource(sessionactivity.Source{
+		ID: a.src.ID, Runner: RunnerKind, Home: a.src.Home,
+	}, sessionID)
 }
+
+// SetActivity installs the caller's activity reader.
+func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn }
 
 type factory struct{}
 

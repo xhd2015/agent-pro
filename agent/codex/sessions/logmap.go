@@ -79,6 +79,7 @@ func TranslateRow(line []byte) (typ string, at int64, data json.RawMessage, ok b
 		}
 		return EventSessionHeader, at, objectJSON(map[string]any{
 			"cwd":       meta.CWD,
+			"provider":  meta.ModelProvider,
 			"startedAt": parseRolloutTimestamp(meta.Timestamp).UnixMilli(),
 		}), true
 

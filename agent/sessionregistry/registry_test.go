@@ -73,11 +73,50 @@ func TestRegistryListsCodexRowsThroughTheSharedFolds(t *testing.T) {
 	if row.Title != "travel-map 项目用途" {
 		t.Fatalf("title = %q", row.Title)
 	}
+
 	if row.Outcome != dshconsumers.OutcomeCompleted {
 		t.Fatalf("outcome = %q", row.Outcome)
 	}
 	if row.SourceID != "codex" || row.Runner != sessionactivity.RunnerCodex || row.Home != home {
 		t.Fatalf("row lost its source: %+v", row)
+	}
+}
+
+// A Codex session's activity is answered from its own fold: workspace, title,
+// outcome and the activity clock all come from folded rows. The clock proves it:
+// the chat reader reported the rollout's StartedAt, the fold reports the newest
+// event's own time.
+func TestRegistryCodexReadAnswersFromTheFold(t *testing.T) {
+	home := t.TempDir()
+	id := "01a27cac-5e05-7791-b85d-c6b7413494f3"
+	codexHome(t, home, id, "Parser", "task_complete")
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+		CodexLive: func(string) (map[string]bool, error) { return map[string]bool{}, nil },
+	})
+	snap, err := registry.Read("codex", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind != sessionactivity.Idle || snap.Unanswered {
+		t.Fatalf("kind=%q unanswered=%v", snap.Kind, snap.Unanswered)
+	}
+	if snap.Title != "Parser" {
+		t.Fatalf("title = %q", snap.Title)
+	}
+	if snap.Workspace != "/tmp/"+id {
+		t.Fatalf("workspace = %q", snap.Workspace)
+	}
+	if snap.Outcome != dshconsumers.OutcomeCompleted {
+		t.Fatalf("outcome = %q", snap.Outcome)
+	}
+	wantLast := time.Date(2026, 1, 2, 3, 4, 8, 0, time.UTC).UnixMilli()
+	if snap.LastEventAt != wantLast {
+		t.Fatalf("lastEventAt = %d, want the newest row's time %d", snap.LastEventAt, wantLast)
+	}
+	if snap.UpdatedAt != wantLast {
+		t.Fatalf("updatedAt = %d, want the newest row's time %d (not StartedAt)", snap.UpdatedAt, wantLast)
 	}
 }
 
@@ -932,6 +971,83 @@ func TestOpenCodexTurnWithAWorkingProcessStaysRunning(t *testing.T) {
 	}
 	if row.Outcome != "running" {
 		t.Fatalf("outcome = %q", row.Outcome)
+	}
+}
+
+// A running Codex turn's phase is read from the last chat row the rollout drew,
+// the same way the chat transcript classifies it: a tool call is the tool phase
+// and names the tool, an assistant message is responding.
+func TestRunningCodexTurnPhaseFollowsTheLastChatRow(t *testing.T) {
+	cases := []struct {
+		name string
+		rows []map[string]any
+		kind string
+		tool string
+	}{
+		{
+			name: "tool call",
+			rows: []map[string]any{{"timestamp": "2026-01-02T03:04:07.000Z", "type": "response_item",
+				"payload": map[string]any{"type": "function_call", "name": "shell", "call_id": "c1", "arguments": "{}"}}},
+			kind: string(sessionactivity.ToolCalling),
+			tool: "shell",
+		},
+		{
+			name: "assistant message",
+			rows: []map[string]any{{"timestamp": "2026-01-02T03:04:07.000Z", "type": "response_item",
+				"payload": map[string]any{"type": "message", "role": "assistant",
+					"content": []map[string]any{{"type": "output_text", "text": "working on it"}}}}},
+			kind: string(sessionactivity.Responding),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			id := "01a23065-4444-7d82-b902-5aa346a9519b"
+			dir := filepath.Join(home, "sessions", "2026", "01", "02")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rows := []map[string]any{
+				{"timestamp": "2026-01-02T03:04:05.000Z", "type": "session_meta",
+					"payload": map[string]any{"id": id, "timestamp": "2026-01-02T03:04:05.000Z", "cwd": "/tmp/" + id}},
+				{"timestamp": "2026-01-02T03:04:06.000Z", "type": "event_msg",
+					"payload": map[string]any{"type": "task_started", "turn_id": "t1"}},
+			}
+			rows = append(rows, tc.rows...)
+			var body strings.Builder
+			for _, row := range rows {
+				raw, err := json.Marshal(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body.Write(raw)
+				body.WriteString("\n")
+			}
+			path := filepath.Join(dir, "rollout-2026-01-02T03-04-05-"+id+".jsonl")
+			if err := os.WriteFile(path, []byte(body.String()), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			registry := New(Options{
+				Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+				CacheRoot: t.TempDir(),
+				CodexLive: codexLiveFake(id),
+			})
+			warmRegistry(t, registry)
+			snap, err := registry.Read("codex", id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(snap.Kind) != tc.kind || snap.Detail != tc.tool || !snap.Live {
+				t.Fatalf("snap = %+v, want kind=%q detail=%q live", snap, tc.kind, tc.tool)
+			}
+			rowsList, err := registry.List("codex", 10)
+			if err != nil || len(rowsList) != 1 {
+				t.Fatalf("rows = %+v err=%v", rowsList, err)
+			}
+			if rowsList[0].Phase != tc.kind {
+				t.Fatalf("listing phase = %q, want %q", rowsList[0].Phase, tc.kind)
+			}
+		})
 	}
 }
 

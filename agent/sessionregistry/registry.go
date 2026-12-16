@@ -206,6 +206,15 @@ func (r *Registry) Read(sourceID, sessionID string) (sessionactivity.Snapshot, e
 	if !capabilitiesFor(src.Runner).Live {
 		return sessionactivity.Snapshot{}, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
 	}
+	// A runner with no daemon decides from its own fold first; the chat/rollout
+	// reader is the cold-cache fallback. Reading it first on every probe
+	// re-parsed the whole rollout just to hand back a workspace and a title the
+	// fold already knew.
+	if src.Runner != sessionactivity.RunnerDSH {
+		if folded, ok := r.foldActivity(src, sessionID, r.workFor(src, sessionID, sessionactivity.Snapshot{})); ok {
+			return folded, nil
+		}
+	}
 	snap, err := sessionactivity.ReadSource(sessionactivitySource(src), sessionID)
 	if err != nil {
 		return snap, err
@@ -269,6 +278,62 @@ func (r *Registry) Read(sourceID, sessionID string) (sessionactivity.Snapshot, e
 		}
 	}
 	return snap, nil
+}
+
+// foldActivity builds one session's whole activity snapshot from its source's
+// fold: the phase and outcome from the turn fold, the title from the title
+// fold, the route and directory from the context fold, and the activity clock
+// from the newest folded row. It answers false when the fold has not caught up,
+// so the caller keeps its chat reader as the cold-cache answer.
+func (r *Registry) foldActivity(src Source, sessionID string, work workAnswer) (sessionactivity.Snapshot, bool) {
+	entry, err := r.entryFor(src.ID)
+	if err != nil {
+		return sessionactivity.Snapshot{}, false
+	}
+	snap, syncErr := entry.bus.Sync(sessionID)
+	if syncErr != nil || !snap.Fresh {
+		return sessionactivity.Snapshot{}, false
+	}
+	kind, detail, live, decided := phaseFromOutcome(snap, work)
+	if !decided {
+		return sessionactivity.Snapshot{}, false
+	}
+	out := sessionactivity.Snapshot{
+		Runner:    src.Runner,
+		SessionID: sessionID,
+		Home:      src.Home,
+		Kind:      kind,
+		Detail:    detail,
+		Live:      live,
+		Outcome:   outcomeOf(snap, work),
+		Title:     foldTitle(snap),
+	}
+	if at, ok := snap.LastEventAt(); ok {
+		out.LastEventAt = at
+		out.UpdatedAt = at
+	}
+	env := snap.Context()
+	out.Workspace = env.CWD
+	out.Provider = env.Provider
+	out.Model = env.Model
+	if out.Workspace == "" {
+		// The header the catalogue read is the other place a workspace lives,
+		// and it costs one stat instead of a rollout read.
+		if item, resolveErr := entry.driver.Resolve(context.Background(), sessionID); resolveErr == nil {
+			out.Workspace = item.Workspace
+		}
+	}
+	return out, true
+}
+
+// foldTitle is the name a folded session carries: the shared title fold first,
+// and the Codex fallback (an opening message when the thread was never renamed)
+// when that is empty.
+func foldTitle(snap consumers.Snapshot) string {
+	if title := snap.Title(); title != "" {
+		return title
+	}
+	return CodexTitle(snap)
 }
 
 // phaseOf answers a session's phase from its own directory's fold.
@@ -666,6 +731,9 @@ func phaseFromOutcome(snap consumers.Snapshot, work workAnswer) (kind sessionact
 	hasOutcome := snap.Value(consumers.OutcomeID, &outcome)
 	if hasOutcome && outcome.Running {
 		if !work.known || work.working {
+			if kind, detail, ok := chatTailPhase(snap); ok {
+				return kind, detail, true, true
+			}
 			return sessionactivity.Thinking, "", true, true
 		}
 		return sessionactivity.ErrorKind, consumers.OutcomeInterrupted, false, true
@@ -690,6 +758,27 @@ func phaseFromOutcome(snap consumers.Snapshot, work workAnswer) (kind sessionact
 	default:
 		return sessionactivity.Idle, "", false, true
 	}
+}
+
+// chatTailPhase reads a running turn's phase from the last chat row the runner
+// drew, the way `ClassifyChat` reads a chat transcript: a tool call is the tool
+// phase (and a question tool is the one that is waiting on the user), an
+// assistant message is responding, anything else is still thinking. It answers
+// false for a runner whose log carries no chat rows, so DSH keeps its own word.
+func chatTailPhase(snap consumers.Snapshot) (sessionactivity.Kind, string, bool) {
+	tail := snap.ChatTail()
+	switch tail.Kind {
+	case "tool":
+		if tail.Tool == "ask_user_question" {
+			return sessionactivity.Waiting, tail.Tool, true
+		}
+		return sessionactivity.ToolCalling, tail.Tool, true
+	case "response":
+		return sessionactivity.Responding, "", true
+	case "thinking", "user":
+		return sessionactivity.Thinking, "", true
+	}
+	return "", "", false
 }
 
 // outcomeOf renders the last durable turn verdict of a fold.
@@ -792,7 +881,11 @@ func (r *Registry) buildEntry(src Source) (*entry, error) {
 	// caller because it describes a gap in that runner's vocabulary.
 	registered := append(consumers.Defaults(), r.extra...)
 	if src.Runner == sessionactivity.RunnerCodex {
-		registered = append(registered, codexTitle())
+		// The chat tail and the session environment are what let a Codex
+		// activity read cost the appended bytes instead of the whole rollout:
+		// without them the reader re-parses the file for the last message kind,
+		// the workspace and the route on every probe.
+		registered = append(registered, codexTitle(), consumers.ChatTail(), consumers.Context())
 	}
 	bus, err := consumers.New(log, consumers.Options{
 		Dir:         cache,

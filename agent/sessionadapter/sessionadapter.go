@@ -18,7 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
+
+	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 )
 
 var (
@@ -71,16 +72,31 @@ func (s Source) Validate() error {
 // they are introduced with the calls they serve rather than declared up front.
 type Adapter interface {
 	Source() Source
-	// LastActivityAt returns the instant of the last event in this session's
-	// own log, as that log records it. It is never the file's write time, the
-	// session's start time, or the time of the read. It is the clock settlement
-	// uses to identify one finished round: a new instant is a new round, and a
-	// round shorter than one scan interval is still news.
+	// Activity answers one session's current activity snapshot: the phase, the
+	// durable outcome, the workspace and route, and the activity clock (the
+	// newest event row's own time in the session's log -- never the file write
+	// time, the session start, or the time of the read).
 	//
-	// ok is false when the session has no event timestamp to report. An error
-	// means the read failed; the caller keeps what it had rather than
-	// substituting another timestamp.
-	LastActivityAt(ctx context.Context, sessionID string) (at time.Time, ok bool, err error)
+	// The snapshot's Kind/Detail/Live/Outcome are the runner's own folded facts;
+	// its LastEventAt and UpdatedAt are that activity clock. A snapshot may be
+	// Unanswered when the runner has not caught up yet, which callers must read
+	// as absence of evidence rather than as a phase.
+	Activity(ctx context.Context, sessionID string) (sessionactivity.Snapshot, error)
+}
+
+// ActivityFunc is the runner-side answer an adapter is opened with.
+//
+// The adapter layer binds a Source to the implementation that can answer for
+// its kind; the implementation (the DSH fold, the Codex consumer bus, the Grok
+// chat reader) is supplied by the package that owns it, so this package carries
+// no runner knowledge of its own.
+type ActivityFunc func(src Source, sessionID string) (sessionactivity.Snapshot, error)
+
+// activitySetter is the optional half a concrete adapter implements so a
+// registry can hand it the caller's activity reader. A runner adapter that has
+// no setter keeps its own default reader.
+type activitySetter interface {
+	SetActivity(fn ActivityFunc)
 }
 
 // Factory builds the adapter for one runner kind.

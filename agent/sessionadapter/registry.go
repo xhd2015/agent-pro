@@ -12,6 +12,9 @@ type Options struct {
 	Sources []Source
 	// Factories are the runner implementations available to this registry.
 	Factories []Factory
+	// Activity is the reader every adapter answers Activity through. Empty
+	// leaves each adapter its own default.
+	Activity ActivityFunc
 }
 
 // Registry resolves an agent runner id to the adapter bound to that source.
@@ -26,6 +29,7 @@ type Registry struct {
 	order     []string
 	factories map[string]Factory
 	adapters  map[string]Adapter
+	activity  ActivityFunc
 }
 
 // New builds a registry from sources and factories. Duplicate source ids,
@@ -36,6 +40,7 @@ func New(opts Options) (*Registry, error) {
 		sources:   make(map[string]Source, len(opts.Sources)),
 		factories: make(map[string]Factory, len(opts.Factories)),
 		adapters:  map[string]Adapter{},
+		activity:  opts.Activity,
 	}
 	for _, factory := range opts.Factories {
 		if factory == nil {
@@ -105,6 +110,11 @@ func (r *Registry) Adapter(sourceID string) (Adapter, error) {
 	}
 	if got := adapter.Source().Normalize(); got != src {
 		return nil, fmt.Errorf("sessionadapter: adapter source %+v does not match %+v", got, src)
+	}
+	if r.activity != nil {
+		if setter, ok := adapter.(activitySetter); ok {
+			setter.SetActivity(r.activity)
+		}
 	}
 	r.adapters[id] = adapter
 	return adapter, nil

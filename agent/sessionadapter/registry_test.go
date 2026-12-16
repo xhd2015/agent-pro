@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
+
+	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 )
 
 type fakeAdapter struct{ src Source }
 
 func (a *fakeAdapter) Source() Source { return a.src }
-func (a *fakeAdapter) LastActivityAt(context.Context, string) (time.Time, bool, error) {
-	return time.Time{}, false, nil
+func (a *fakeAdapter) Activity(context.Context, string) (sessionactivity.Snapshot, error) {
+	return sessionactivity.Snapshot{}, nil
 }
 
 type fakeFactory struct {

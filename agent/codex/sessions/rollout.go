@@ -20,6 +20,10 @@ type sessionMetaPayload struct {
 	ID        string `json:"id"`
 	Timestamp string `json:"timestamp"`
 	CWD       string `json:"cwd"`
+	// ModelProvider is the route provider the session was opened with. The
+	// header is the only row that carries it, so the context fold reads it
+	// here instead of re-reading the rollout for its metadata.
+	ModelProvider string `json:"model_provider"`
 }
 
 type eventMsgPayload struct {

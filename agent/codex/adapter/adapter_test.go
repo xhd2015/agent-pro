@@ -8,6 +8,7 @@ import (
 	"time"
 
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
+	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 )
 
@@ -37,9 +38,9 @@ func TestCodexAdapterUsesNewestEventTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	at, ok, err := adapter.LastActivityAt(context.Background(), id)
-	if err != nil || !ok {
-		t.Fatalf("at=%v ok=%v err=%v", at, ok, err)
+	at, ok := adapter.(*Adapter).lastActivityAt(id)
+	if !ok {
+		t.Fatal("no activity time")
 	}
 	want, _ := time.Parse(time.RFC3339Nano, "2026-12-16T10:10:00.000Z")
 	if !at.Equal(want) {
@@ -55,16 +56,28 @@ func TestCodexAdapterUsesNewestEventTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	at, ok, err = adapter.LastActivityAt(context.Background(), id)
-	if err != nil || !ok {
-		t.Fatalf("append: at=%v ok=%v err=%v", at, ok, err)
+	at, ok = adapter.(*Adapter).lastActivityAt(id)
+	if !ok {
+		t.Fatal("no activity time after append")
 	}
 	want2, _ := time.Parse(time.RFC3339Nano, "2026-12-16T10:20:00.000Z")
 	if !at.Equal(want2) {
 		t.Fatalf("after append at=%v want %v", at, want2)
 	}
 
-	if at, ok, err := adapter.LastActivityAt(context.Background(), "missing-id"); err != nil || ok || !at.IsZero() {
-		t.Fatalf("missing: at=%v ok=%v err=%v", at, ok, err)
+	if at, ok := adapter.(*Adapter).lastActivityAt("missing-id"); ok || !at.IsZero() {
+		t.Fatalf("missing: at=%v ok=%v", at, ok)
+	}
+
+	// A reader installed by the registry answers Activity in the fold-first
+	// path; without one the adapter falls back to the chat reader.
+	adapter.(interface {
+		SetActivity(sessionadapter.ActivityFunc)
+	}).SetActivity(func(sessionadapter.Source, string) (sessionactivity.Snapshot, error) {
+		return sessionactivity.Snapshot{Kind: sessionactivity.Idle, LastEventAt: 7, UpdatedAt: 7}, nil
+	})
+	snap, err := adapter.Activity(context.Background(), id)
+	if err != nil || snap.Kind != sessionactivity.Idle || snap.LastEventAt != 7 {
+		t.Fatalf("snap=%+v err=%v", snap, err)
 	}
 }

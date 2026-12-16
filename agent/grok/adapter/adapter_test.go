@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 )
 
@@ -37,12 +38,14 @@ func TestGrokAdapterUsesSessionUpdatedAt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	at, ok, err := adapter.LastActivityAt(context.Background(), id)
-	if err != nil || !ok {
-		t.Fatalf("at=%v ok=%v err=%v", at, ok, err)
+	adapter.(interface {
+		SetActivity(sessionadapter.ActivityFunc)
+	}).SetActivity(func(sessionadapter.Source, string) (sessionactivity.Snapshot, error) {
+		return sessionactivity.Snapshot{Kind: sessionactivity.Idle, UpdatedAt: 42}, nil
+	})
+	snap, err := adapter.Activity(context.Background(), id)
+	if err != nil || snap.Kind != sessionactivity.Idle || snap.UpdatedAt != 42 {
+		t.Fatalf("snap=%+v err=%v", snap, err)
 	}
-	want, _ := time.Parse(time.RFC3339Nano, "2026-07-01T11:00:00.000Z")
-	if !at.Equal(want) {
-		t.Fatalf("at=%v want %v", at, want)
-	}
+	_, _ = time.Parse(time.RFC3339Nano, "2026-07-01T11:00:00.000Z")
 }

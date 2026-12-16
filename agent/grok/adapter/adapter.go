@@ -8,9 +8,8 @@ package adapter
 import (
 	"context"
 	"fmt"
-	"time"
 
-	groksessions "github.com/xhd2015/agent-pro/agent/grok/sessions"
+	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 )
 
@@ -19,26 +18,28 @@ const RunnerKind = "grok"
 
 // Adapter is one Grok source bound to the adapter contract.
 type Adapter struct {
-	src sessionadapter.Source
+	src      sessionadapter.Source
+	activity sessionadapter.ActivityFunc
 }
 
 // Source returns the agent runner source this adapter was opened for.
 func (a *Adapter) Source() sessionadapter.Source { return a.src }
 
-// LastActivityAt answers this session's newest activity instant from the Grok
-// session's own summary. A missing or timeless session answers ok=false.
-func (a *Adapter) LastActivityAt(ctx context.Context, sessionID string) (time.Time, bool, error) {
+// SetActivity installs the caller's activity reader.
+func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn }
+
+// Activity answers this session's Grok activity snapshot through the runner's
+// own chat reader.
+func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivity.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
-		return time.Time{}, false, err
+		return sessionactivity.Snapshot{}, err
 	}
-	info, err := groksessions.Info(a.src.Home, sessionID)
-	if err != nil {
-		return time.Time{}, false, err
+	if a.activity != nil {
+		return a.activity(a.src, sessionID)
 	}
-	if info == nil || info.UpdatedAt.IsZero() {
-		return time.Time{}, false, nil
-	}
-	return info.UpdatedAt, true, nil
+	return sessionactivity.ReadSource(sessionactivity.Source{
+		ID: a.src.ID, Runner: RunnerKind, Home: a.src.Home,
+	}, sessionID)
 }
 
 type factory struct{}
