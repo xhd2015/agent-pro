@@ -14,9 +14,11 @@
 package sessionadapter
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 var (
@@ -69,6 +71,16 @@ func (s Source) Validate() error {
 // they are introduced with the calls they serve rather than declared up front.
 type Adapter interface {
 	Source() Source
+	// LastActivityAt returns the instant of the last event in this session's
+	// own log, as that log records it. It is never the file's write time, the
+	// session's start time, or the time of the read. It is the clock settlement
+	// uses to identify one finished round: a new instant is a new round, and a
+	// round shorter than one scan interval is still news.
+	//
+	// ok is false when the session has no event timestamp to report. An error
+	// means the read failed; the caller keeps what it had rather than
+	// substituting another timestamp.
+	LastActivityAt(ctx context.Context, sessionID string) (at time.Time, ok bool, err error)
 }
 
 // Factory builds the adapter for one runner kind.

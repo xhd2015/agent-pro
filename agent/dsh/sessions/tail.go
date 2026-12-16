@@ -9,6 +9,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -69,6 +70,20 @@ type Tail struct {
 	// summaryOnly keeps only the newest turn event and drops transcript rows,
 	// so a listing reads a smaller suffix than a transcript poll.
 	summaryOnly bool
+	// sawEvent and lastEventTime record the newest event row's own timestamp.
+	// Summary.UpdatedAt starts at the header's createdAt, so it cannot say
+	// whether any event row exists; this pair can.
+	sawEvent      bool
+	lastEventTime int64
+}
+
+// LastEventAt returns the newest event row's own time this cursor has parsed.
+// ok is false before any event row: the header's createdAt is not an event.
+func (t *Tail) LastEventAt() (time.Time, bool) {
+	if !t.sawEvent {
+		return time.Time{}, false
+	}
+	return time.UnixMilli(t.lastEventTime), true
 }
 
 // SyncTail reads only bytes after the previous offset (new jsonl lines or
@@ -516,6 +531,10 @@ func (t *Tail) consumeLine(line []byte) error {
 	}
 	if event.Time > t.Summary.UpdatedAt {
 		t.Summary.UpdatedAt = event.Time
+	}
+	t.sawEvent = true
+	if event.Time > t.lastEventTime {
+		t.lastEventTime = event.Time
 	}
 	t.fold.add(event)
 	if tailAnchor(event.Type) {

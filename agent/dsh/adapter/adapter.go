@@ -8,8 +8,12 @@
 package adapter
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"time"
 
+	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 )
 
@@ -23,6 +27,24 @@ type Adapter struct {
 
 // Source returns the agent runner source this adapter was opened for.
 func (a *Adapter) Source() sessionadapter.Source { return a.src }
+
+// LastActivityAt answers the newest event row's own time in this session's
+// DSH log. It reads the log through the incremental summary cursor, never the
+// file's write time and never the header's createdAt.
+func (a *Adapter) LastActivityAt(ctx context.Context, sessionID string) (time.Time, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, false, err
+	}
+	store, err := dshsessions.NewStore(dshsessions.Options{Home: a.src.Home})
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	at, ok, err := store.LastEventTime(sessionID)
+	if errors.Is(err, dshsessions.ErrSessionNotFound) {
+		return time.Time{}, false, nil
+	}
+	return at, ok, err
+}
 
 type factory struct{}
 

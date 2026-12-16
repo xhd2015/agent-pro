@@ -6,8 +6,11 @@
 package adapter
 
 import (
+	"context"
 	"fmt"
+	"time"
 
+	groksessions "github.com/xhd2015/agent-pro/agent/grok/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 )
 
@@ -21,6 +24,22 @@ type Adapter struct {
 
 // Source returns the agent runner source this adapter was opened for.
 func (a *Adapter) Source() sessionadapter.Source { return a.src }
+
+// LastActivityAt answers this session's newest activity instant from the Grok
+// session's own summary. A missing or timeless session answers ok=false.
+func (a *Adapter) LastActivityAt(ctx context.Context, sessionID string) (time.Time, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, false, err
+	}
+	info, err := groksessions.Info(a.src.Home, sessionID)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if info == nil || info.UpdatedAt.IsZero() {
+		return time.Time{}, false, nil
+	}
+	return info.UpdatedAt, true, nil
+}
 
 type factory struct{}
 

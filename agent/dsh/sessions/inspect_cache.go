@@ -149,7 +149,7 @@ func (s *Store) lookupArtifact(id string) (artifact, error) {
 	if len(idx.failures) > 0 {
 		detail = "; unreadable entries: " + strings.Join(idx.failures, "; ")
 	}
-	return artifact{}, fmt.Errorf("DSH session %q was not found under %s%s", id, s.Root, detail)
+	return artifact{}, fmt.Errorf("%w: DSH session %q was not found under %s%s", ErrSessionNotFound, id, s.Root, detail)
 }
 
 // findArtifactOnDisk resolves one session id by looking only at the directory it

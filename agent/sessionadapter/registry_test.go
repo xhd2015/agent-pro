@@ -1,13 +1,18 @@
 package sessionadapter
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 type fakeAdapter struct{ src Source }
 
 func (a *fakeAdapter) Source() Source { return a.src }
+func (a *fakeAdapter) LastActivityAt(context.Context, string) (time.Time, bool, error) {
+	return time.Time{}, false, nil
+}
 
 type fakeFactory struct {
 	kind  string

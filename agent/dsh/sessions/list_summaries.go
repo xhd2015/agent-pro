@@ -29,6 +29,9 @@ const summaryCursorsMax = 4096
 type summaryCursor struct {
 	mu   sync.Mutex
 	tail *Tail
+	// info is the file identity last observed, so a replacement at the same
+	// path resets the cursor even when the new file is larger.
+	info os.FileInfo
 	// lastUsed orders eviction. It is a logical clock rather than a timestamp:
 	// two cursors touched in the same millisecond still order deterministically.
 	lastUsed int64
