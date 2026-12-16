@@ -90,6 +90,12 @@ type TranscriptReader interface {
 	Transcript(ctx context.Context, sessionID string, q sessiontranscript.Query) (sessiontranscript.Page, error)
 }
 
+// ToolPartReader is the transcript-detail capability: one tool call read in
+// full by its call row's seq.
+type ToolPartReader interface {
+	ToolPart(ctx context.Context, sessionID string, seq, limit int64) (sessiontranscript.ToolPart, error)
+}
+
 // TranscriptRevisioner answers the cheap artifact identity a warm window is
 // validated against without decoding a row.
 type TranscriptRevisioner interface {

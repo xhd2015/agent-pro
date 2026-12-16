@@ -1,5 +1,7 @@
 package sessiontranscript
 
+import "errors"
+
 // Neutral transcript DTOs. Runner adapters map their own storage types onto
 // these; no runner package is imported here.
 type Message struct {
@@ -167,4 +169,40 @@ type Ask struct {
 type Todo struct {
 	Content string `json:"content"`
 	Status  string `json:"status"`
+}
+
+// ToolPart is one tool call read in full, mapped onto neutral DTOs.
+type ToolPart struct {
+	CallID    string       `json:"callId,omitempty"`
+	Tool      string       `json:"tool,omitempty"`
+	State     string       `json:"state"`
+	StartedAt int64        `json:"startedAt,omitempty"`
+	SettledAt int64        `json:"settledAt,omitempty"`
+	Args      ToolPartText `json:"args"`
+	Result    ToolPartText `json:"result"`
+	Image     *ToolImage   `json:"image,omitempty"`
+}
+
+type ToolPartText struct {
+	Text      string `json:"text"`
+	Bytes     int64  `json:"bytes"`
+	Lines     int    `json:"lines"`
+	Truncated bool   `json:"truncated"`
+}
+
+var (
+	ErrToolPartNotFound = errors.New("tool call not found")
+	ErrToolPartTooOld   = errors.New("tool call is further back than one read scans")
+)
+
+const (
+	ToolPartDefaultCap = 1 << 10
+	ToolPartMaxCap     = 2 << 20
+)
+
+// ModelSelection is one provider/model/reasoning-effort route.
+type ModelSelection struct {
+	Provider        string `json:"provider,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 }
