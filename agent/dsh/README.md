@@ -47,6 +47,10 @@ A missing root produces an empty listing. Unsupported or malformed session artif
 - Inspection observes persisted bytes, not unflushed live events. It is not an atomic snapshot across multiple sessions.
 - `send`, `open`, `focus`, `snapshot`, `fork`, and `backup` are not implemented. `ListLive` reports sessions whose `session.lock` write lease is open; it does not acquire that lock, and it does not require an iTerm tab.
 
+## Queue projection
+
+Session registry consumers can register `consumers.Inbox()` to read the pending turn and step queues from durable splices. The projection keeps text and attachment counts for previews, and resumes from the bus's saved log position. A malformed splice makes the queue unavailable while other registered projections remain readable.
+
 ## Development checks
 
 From the agent-pro repository root:
