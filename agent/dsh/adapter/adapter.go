@@ -11,6 +11,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
+	"github.com/xhd2015/agent-pro/agent/dsh/folds"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 )
@@ -50,6 +52,27 @@ type factory struct{}
 func NewFactory() sessionadapter.Factory { return factory{} }
 
 func (factory) Kind() string { return RunnerKind }
+
+// Consumers is the DSH fold set. The caller never registers these: a runner's
+// vocabulary belongs to its adapter.
+func (factory) Consumers() []consumers.Consumer {
+	return []consumers.Consumer{
+		folds.Context(),
+		folds.Tail(),
+		folds.WorkingDir(),
+		folds.TouchMain(),
+		folds.Goal(),
+		folds.UserRow(),
+		folds.Permission(),
+		folds.Presence(),
+		folds.Steering(),
+	}
+}
+
+// LegacyConsumers are the unprefixed IDs eluc registered before the move.
+func (factory) LegacyConsumers() []string {
+	return []string{"tail", "context", "working-directory", "touchmain", "goal", "user-rows", "permission", "presence", "steering"}
+}
 
 func (factory) Open(src sessionadapter.Source) (sessionadapter.Adapter, error) {
 	src = src.Normalize()

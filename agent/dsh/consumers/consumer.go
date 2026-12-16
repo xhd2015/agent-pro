@@ -108,6 +108,7 @@ func Defaults() []Consumer {
 		Usage(),
 		Model(),
 		SessionStats(),
+		Inbox(),
 	}
 }
 
