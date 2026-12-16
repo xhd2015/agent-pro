@@ -68,6 +68,11 @@ type Capabilities struct {
 	Live bool
 	// Transcript reports whether a session's rows can be projected.
 	Transcript bool
+	// StreamTranscript reports whether a session's transcript can be pushed as it
+	// grows. A runner can be readable and still require polling: a rollout is a
+	// file with no live feed, and a pane that asks for one is asking for something
+	// this runner does not have.
+	StreamTranscript bool
 	// Send reports whether a prompt can be delivered into a running session.
 	Send bool
 	// Command reports whether a slash command can be run in a session.
@@ -93,7 +98,7 @@ type Capabilities struct {
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {
 	case sessionactivity.RunnerDSH:
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true, Command: true, Swap: true, Model: true, Pause: true, Web: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, Command: true, Swap: true, Model: true, Pause: true, Web: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a
@@ -101,7 +106,8 @@ func capabilitiesFor(runner string) Capabilities {
 		// first. The other write capabilities stay off: swapping, model changes
 		// and pausing a turn are not wired. Codex has no web application either:
 		// its interface is a terminal, so there is no address for a preview to
-		// frame.
+		// frame. Its transcript is a rollout file, so it is read by polling and has
+		// no live feed to subscribe to.
 		return Capabilities{List: true, Live: true, Transcript: true, Send: true}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no

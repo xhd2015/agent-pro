@@ -180,12 +180,15 @@ func TestRegistryRefusesARunnerWithoutAnAdapter(t *testing.T) {
 // The capability table is the whole per-runner difference the UI sees.
 func TestCapabilitiesArePerRunner(t *testing.T) {
 	dsh := CapsForRunner(sessionactivity.RunnerDSH)
-	if !dsh.Send || !dsh.Command || !dsh.Swap || !dsh.Model || !dsh.List {
+	if !dsh.Send || !dsh.Command || !dsh.Swap || !dsh.Model || !dsh.List || !dsh.StreamTranscript {
 		t.Fatalf("dsh caps = %+v", dsh)
 	}
 	codex := CapsForRunner(sessionactivity.RunnerCodex)
 	if !codex.List || !codex.Live || !codex.Transcript || !codex.Send {
 		t.Fatalf("codex caps = %+v", codex)
+	}
+	if codex.StreamTranscript {
+		t.Fatalf("codex advertises a live feed this build cannot serve: %+v", codex)
 	}
 	if codex.Command || codex.Swap || codex.Model {
 		t.Fatalf("codex advertises a write this build cannot do: %+v", codex)
