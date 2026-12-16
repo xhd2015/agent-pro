@@ -336,3 +336,145 @@ func TestHolderTreeKeepsTrueParentChildOrder(t *testing.T) {
 		t.Fatalf("owner=%+v", owner)
 	}
 }
+
+func holderAppServerProcs() []FocusProc {
+	return []FocusProc{
+		{PID: 1, PPID: 0, TTY: "??", Cmd: "/sbin/launchd"},
+		{PID: 1250, PPID: 1, TTY: "??", Cmd: "/Applications/iTerm.app/Contents/MacOS/iTerm2"},
+		{PID: 1574, PPID: 1250, TTY: "??", Cmd: "iTermServer-3.6.11 iTerm2-daemon.socket"},
+		{PID: 68201, PPID: 1574, TTY: "ttys020", Cmd: "/usr/bin/login -fpl xhd2015 /Applications/iTerm.app/Contents/Resources/ShellLauncher"},
+		{PID: 68234, PPID: 68201, TTY: "ttys020", Cmd: "-bash"},
+		{PID: 69109, PPID: 68234, TTY: "ttys020", Cmd: "codex resume 019d90cc-bc63-7ea0-be7e-9270c519331f"},
+		{PID: 69292, PPID: 69109, TTY: "??", Cmd: "/Users/x/.codex/bin/codex app-server daemon pid-update-loop"},
+		{PID: 12461, PPID: 69292, TTY: "??", Cmd: "codex app-server --managed-daemon"},
+		{PID: 1023, PPID: 12461, TTY: "??", Cmd: "node /opt/homebrew/bin/skynet-mcp --mcp=skynet-base"},
+	}
+}
+
+func TestInspectHolderKillsTheCodexCLINotTheSharedAppServer(t *testing.T) {
+	home := t.TempDir()
+	id := "019d90cc-bc63-7ea0-be7e-9270c519331f"
+	path := holderRollout(t, home, id)
+	other := holderRollout(t, home, "019d90cc-bc63-7ea0-be7e-9270c5193310")
+	procs := holderAppServerProcs()
+	holder, err := InspectHolder(home, id, &HolderOpts{
+		ListProcs: func() []FocusProc { return procs },
+		Lsof: func(pid int) []string {
+			if pid == 12461 {
+				return []string{path, other}
+			}
+			return nil
+		},
+		SkipITerm: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holder.OwnerPid != 69109 || holder.Shared {
+		t.Fatalf("ownerPid=%d shared=%v", holder.OwnerPid, holder.Shared)
+	}
+	if node := findHolderNode(holder.Tree[0], 69109); node == nil || !node.Owner {
+		t.Fatalf("CLI owner=%+v", node)
+	}
+	appServer := findHolderNode(holder.Tree[0], 12461)
+	if appServer == nil || appServer.Owner || appServer.Role != "daemon" || appServer.SharedSessions != 2 {
+		t.Fatalf("app-server=%+v", appServer)
+	}
+	var signals []int
+	result, err := KillHolder(home, id, &HolderOpts{
+		ListProcs: func() []FocusProc { return procs },
+		Lsof: func(pid int) []string {
+			if pid == 12461 {
+				return []string{path, other}
+			}
+			return nil
+		},
+		SkipITerm: true,
+		Kill: func(pid int, sig syscall.Signal) error {
+			signals = append(signals, pid)
+			return nil
+		},
+		WaitDead: func(pid int, timeout time.Duration) bool { return true },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Killed) != 1 || result.Killed[0] != 69109 {
+		t.Fatalf("killed=%v", result.Killed)
+	}
+	if len(signals) != 1 || signals[0] != 69109 {
+		t.Fatalf("signals=%v", signals)
+	}
+}
+
+func TestSharedAppServerWithoutCLIYieldsNoKillTarget(t *testing.T) {
+	home := t.TempDir()
+	id := "019d90cc-bc63-7ea0-be7e-9270c519331f"
+	path := holderRollout(t, home, id)
+	other := holderRollout(t, home, "019d90cc-bc63-7ea0-be7e-9270c5193310")
+	procs := []FocusProc{
+		{PID: 1, PPID: 0, TTY: "??", Cmd: "/sbin/launchd"},
+		{PID: 12461, PPID: 1, TTY: "??", Cmd: "codex app-server --managed-daemon"},
+	}
+	holder, err := InspectHolder(home, id, &HolderOpts{
+		ListProcs: func() []FocusProc { return procs },
+		Lsof: func(pid int) []string {
+			if pid == 12461 {
+				return []string{path, other}
+			}
+			return nil
+		},
+		SkipITerm: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holder.OwnerPid != 0 || !holder.Shared || holder.SharedSessions != 2 {
+		t.Fatalf("holder=%+v", holder)
+	}
+	node := findHolderNode(holder.Tree[0], 12461)
+	if node == nil || node.Owner || node.SharedSessions != 2 {
+		t.Fatalf("node=%+v", node)
+	}
+	killed := 0
+	_, err = KillHolder(home, id, &HolderOpts{
+		ListProcs: func() []FocusProc { return procs },
+		Lsof: func(pid int) []string {
+			if pid == 12461 {
+				return []string{path, other}
+			}
+			return nil
+		},
+		SkipITerm: true,
+		Kill:      func(pid int, sig syscall.Signal) error { killed++; return nil },
+		WaitDead:  func(pid int, timeout time.Duration) bool { return true },
+	})
+	if !errors.Is(err, ErrHolderShared) {
+		t.Fatalf("err=%v", err)
+	}
+	if killed != 0 {
+		t.Fatalf("killed=%d", killed)
+	}
+}
+
+func TestHolderLoginWithTerminalArgumentIsLogin(t *testing.T) {
+	home := t.TempDir()
+	id := "019d90cc-bc63-7ea0-be7e-9270c519331f"
+	path := holderRollout(t, home, id)
+	holder, err := InspectHolder(home, id, &HolderOpts{
+		ListProcs: func() []FocusProc { return holderAppServerProcs() },
+		Lsof: func(pid int) []string {
+			if pid == 12461 {
+				return []string{path}
+			}
+			return nil
+		},
+		SkipITerm: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node := findHolderNode(holder.Tree[0], 68201); node == nil || node.Role != "login" {
+		t.Fatalf("login node=%+v", node)
+	}
+}

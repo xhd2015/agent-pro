@@ -137,26 +137,39 @@ func LivePIDsForSession(sessionID string, opts *LiveOptions) ([]LivePID, error) 
 
 // LivePIDsForSessionIn is LivePIDsForSession for one Codex directory.
 func LivePIDsForSessionIn(home, sessionID string, opts *LiveOptions) ([]LivePID, error) {
+	live, _, err := livePIDsAndCountsForSessionIn(home, sessionID, opts)
+	return live, err
+}
+
+// livePIDsAndCountsForSessionIn is the same scan with the per-PID session
+// counts. The holder sheet needs both: PIDs answer "who holds this session's
+// files", while the counts say whether such a holder is a shared Codex server
+// that one session must not kill.
+func livePIDsAndCountsForSessionIn(home, sessionID string, opts *LiveOptions) ([]LivePID, map[int]int, error) {
 	want := strings.ToLower(strings.TrimSpace(sessionID))
 	if want == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	hits, procs, err := scanLiveSessions(home, opts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	counts := make(map[int]int)
+	var out []LivePID
 	for _, hit := range hits {
+		for _, pid := range hit.PIDs {
+			counts[pid]++
+		}
 		if hit.SessionID != want {
 			continue
 		}
-		out := make([]LivePID, 0, len(hit.PIDs))
+		out = make([]LivePID, 0, len(hit.PIDs))
 		for _, pid := range hit.PIDs {
 			p := procs[pid]
 			out = append(out, LivePID{PID: pid, Name: argv0Base(p.Cmd), Cmd: p.Cmd})
 		}
-		return out, nil
 	}
-	return nil, nil
+	return out, counts, nil
 }
 
 // scanLiveSessions is the one scan: live codex runners, their open files, and

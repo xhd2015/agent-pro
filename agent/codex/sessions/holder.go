@@ -20,18 +20,26 @@ import (
 // into that PTY instead.
 var ErrHolderManaged = errors.New("codex session is managed by agent-run")
 
+// ErrHolderShared reports a session held only by a shared Codex app-server.
+// Killing that server would disconnect every other session it serves, so the
+// sheet must not offer Kill for this state.
+var ErrHolderShared = errors.New("codex session is held by a shared app-server")
+
 // HolderNode is one process in a holder's tree. Children are the processes that
 // list it as their parent; a flat depth-ordered list cannot say which sibling
 // belongs to which parent, which is the difference between a tree and a pile.
 type HolderNode struct {
-	PID      int          `json:"pid"`
-	PPID     int          `json:"ppid"`
-	Name     string       `json:"name,omitempty"`
-	Cmd      string       `json:"cmd"`
-	Role     string       `json:"role"`
-	TTY      string       `json:"tty,omitempty"`
-	Owner    bool         `json:"owner,omitempty"`
-	Children []HolderNode `json:"children,omitempty"`
+	PID   int    `json:"pid"`
+	PPID  int    `json:"ppid"`
+	Name  string `json:"name,omitempty"`
+	Cmd   string `json:"cmd"`
+	Role  string `json:"role"`
+	TTY   string `json:"tty,omitempty"`
+	Owner bool   `json:"owner,omitempty"`
+	// SharedSessions is how many Codex sessions this process serves, when it is
+	// an app-server daemon shared by several sessions.
+	SharedSessions int          `json:"sharedSessions,omitempty"`
+	Children       []HolderNode `json:"children,omitempty"`
 }
 
 // Holder is the live owner of one Codex session: the Codex processes holding
@@ -41,16 +49,21 @@ type HolderNode struct {
 // every call, because a terminal that closed a second ago must not still be
 // offered as the owner.
 type Holder struct {
-	SessionID  string           `json:"sessionId"`
-	Live       bool             `json:"live"`
-	Terminal   string           `json:"terminal,omitempty"`
-	Window     string           `json:"window,omitempty"`
-	Tab        int              `json:"tab,omitempty"`
-	TTYS       []string         `json:"tty,omitempty"`
-	PIDs       []LivePID        `json:"pids,omitempty"`
-	OwnerPid   int              `json:"ownerPid,omitempty"`
-	Tree       []HolderNode     `json:"tree,omitempty"`
-	Candidates []FocusCandidate `json:"candidates,omitempty"`
+	SessionID string    `json:"sessionId"`
+	Live      bool      `json:"live"`
+	Terminal  string    `json:"terminal,omitempty"`
+	Window    string    `json:"window,omitempty"`
+	Tab       int       `json:"tab,omitempty"`
+	TTYS      []string  `json:"tty,omitempty"`
+	PIDs      []LivePID `json:"pids,omitempty"`
+	// OwnerPid is the Codex CLI process that owns the session, which is the
+	// process Kill stops. PIDs above stay the file holders, because a shared
+	// app-server can hold several sessions and must not be killed for one.
+	OwnerPid       int              `json:"ownerPid,omitempty"`
+	Shared         bool             `json:"shared,omitempty"`
+	SharedSessions int              `json:"sharedSessions,omitempty"`
+	Tree           []HolderNode     `json:"tree,omitempty"`
+	Candidates     []FocusCandidate `json:"candidates,omitempty"`
 }
 
 // HolderKill is what a kill did: the holder after the signal, and the PIDs the
@@ -100,7 +113,7 @@ func InspectHolder(codexHome, sessionID string, opts *HolderOpts) (Holder, error
 		return holder, nil
 	}
 
-	live, err := LivePIDsForSessionIn(codexHome, sessionID, &LiveOptions{
+	live, sessionCounts, err := livePIDsAndCountsForSessionIn(codexHome, sessionID, &LiveOptions{
 		ListProcs: func() []procresolve.Proc { return procRowsOf(procs) },
 		Lsof:      opts.Lsof,
 	})
@@ -118,10 +131,8 @@ func InspectHolder(codexHome, sessionID string, opts *HolderOpts) (Holder, error
 	sort.Ints(pids)
 	holder.Live = true
 	holder.PIDs = live
-	if len(pids) > 0 {
-		holder.OwnerPid = pids[0]
-	}
-	holder.Tree = holderProcessTree(procs, pids)
+	holder.OwnerPid, holder.Shared, holder.SharedSessions = holderOwner(procs, live, sessionCounts)
+	holder.Tree = holderProcessTree(procs, pids, holder.OwnerPid, sessionCounts)
 	holder.TTYS = holderTTYs(holder.Tree)
 	holder.Terminal = holderTerminal(procs, pids)
 
@@ -146,11 +157,12 @@ func InspectHolder(codexHome, sessionID string, opts *HolderOpts) (Holder, error
 	return holder, nil
 }
 
-// KillHolder terminates the live Codex holders of one session.
+// KillHolder terminates the Codex CLI process that owns one session.
 //
-// It kills only the PIDs that hold the session, never the terminal or shell
-// above them: the terminal stays open and the session's draft stays in eluc.
-// A process agent-run already owns is refused rather than killed.
+// It never kills a shared app-server (other sessions would reconnect), the
+// terminal or the shell above it: the terminal stays open and the session's
+// draft stays in eluc. A process agent-run already owns, or a session held only
+// by a shared server, is refused rather than killed.
 func KillHolder(codexHome, sessionID string, opts *HolderOpts) (HolderKill, error) {
 	if opts == nil {
 		opts = &HolderOpts{}
@@ -175,21 +187,19 @@ func KillHolder(codexHome, sessionID string, opts *HolderOpts) (HolderKill, erro
 	if waitDead == nil {
 		waitDead = waitHolderDead
 	}
-	for _, p := range before.PIDs {
-		if p.PID <= 0 {
-			continue
+	if before.Shared || before.OwnerPid <= 0 {
+		return result, ErrHolderShared
+	}
+	pid := before.OwnerPid
+	if err := kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return result, fmt.Errorf("stop codex pid %d: %w", pid, err)
+	}
+	result.Killed = append(result.Killed, pid)
+	if !waitDead(pid, 2*time.Second) {
+		if err := kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return result, fmt.Errorf("kill codex pid %d: %w", pid, err)
 		}
-		if err := kill(p.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-			return result, fmt.Errorf("stop codex pid %d: %w", p.PID, err)
-		}
-		result.Killed = append(result.Killed, p.PID)
-		if waitDead(p.PID, 2*time.Second) {
-			continue
-		}
-		if err := kill(p.PID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-			return result, fmt.Errorf("kill codex pid %d: %w", p.PID, err)
-		}
-		_ = waitDead(p.PID, 500*time.Millisecond)
+		_ = waitDead(pid, 500*time.Millisecond)
 	}
 
 	after, err := InspectHolder(codexHome, sessionID, opts)
@@ -199,16 +209,16 @@ func KillHolder(codexHome, sessionID string, opts *HolderOpts) (HolderKill, erro
 	return result, nil
 }
 
-func holderProcessTree(procs []FocusProc, holderPIDs []int) []HolderNode {
+func holderProcessTree(procs []FocusProc, holderPIDs []int, ownerPid int, sessionCounts map[int]int) []HolderNode {
 	byPID := make(map[int]FocusProc, len(procs))
 	children := make(map[int][]int, len(procs))
 	for _, p := range procs {
 		byPID[p.PID] = p
 		children[p.PPID] = append(children[p.PPID], p.PID)
 	}
-	ownerSet := make(map[int]bool, len(holderPIDs))
-	for _, pid := range holderPIDs {
-		ownerSet[pid] = true
+	ownerSet := map[int]bool{}
+	if ownerPid > 0 {
+		ownerSet[ownerPid] = true
 	}
 
 	// Retain exactly the owner chains plus the descendants of each owner. The
@@ -260,6 +270,9 @@ func holderProcessTree(procs []FocusProc, holderPIDs []int) []HolderNode {
 	build = func(pid int) HolderNode {
 		p := byPID[pid]
 		node := holderNodeOf(p, ownerSet[pid], "")
+		if count := sessionCounts[pid]; count > 1 {
+			node.SharedSessions = count
+		}
 		seen[pid] = true
 		var kids []int
 		for _, child := range children[pid] {
@@ -281,6 +294,58 @@ func holderProcessTree(procs []FocusProc, holderPIDs []int) []HolderNode {
 		out = append(out, build(root))
 	}
 	return out
+}
+
+// holderOwner chooses the process the sheet should stop.
+//
+// A Codex session's file lock may be held by the shared app-server daemon, not
+// by the interactive CLI: killing that daemon drops every other session's
+// connection. The CLI on the holder's ancestor chain is the per-session owner,
+// so it wins whenever it exists. Only when no CLI is present is a live holder
+// considered, and then only if it serves this one session.
+func holderOwner(procs []FocusProc, live []LivePID, sessionCounts map[int]int) (ownerPid int, shared bool, sharedSessions int) {
+	byPID := make(map[int]FocusProc, len(procs))
+	for _, p := range procs {
+		byPID[p.PID] = p
+	}
+	type candidate struct {
+		pid int
+		tty string
+	}
+	var candidates []candidate
+	for _, holderPID := range live {
+		chain := holderAncestorChain(byPID, holderPID.PID)
+		for _, p := range chain {
+			// The first CLI on the ancestor path is the user-facing codex process,
+			// not a server or an agent-run wrapper below it.
+			if holderRole(p, false) == "agent" {
+				candidates = append(candidates, candidate{pid: p.PID, tty: strings.TrimSpace(p.TTY)})
+				break
+			}
+		}
+	}
+	if len(candidates) > 0 {
+		best := candidates[0]
+		for _, c := range candidates[1:] {
+			bestHasTTY := best.tty != "" && best.tty != "??"
+			cHasTTY := c.tty != "" && c.tty != "??"
+			if cHasTTY && !bestHasTTY || (cHasTTY == bestHasTTY && c.pid < best.pid) {
+				best = c
+			}
+		}
+		return best.pid, false, 0
+	}
+	for _, holderPID := range live {
+		count := sessionCounts[holderPID.PID]
+		if count <= 1 {
+			return holderPID.PID, false, count
+		}
+		if count > sharedSessions {
+			sharedSessions = count
+		}
+		shared = true
+	}
+	return 0, shared, sharedSessions
 }
 
 func holderNodeOf(p FocusProc, owner bool, role string) HolderNode {
@@ -408,26 +473,30 @@ func terminalAppName(cmd string) (string, int) {
 	if len(fields) == 0 {
 		return "", 0
 	}
-	base := strings.ToLower(filepath.Base(fields[0]))
-	lower := strings.ToLower(cmd)
+	// Match the executable, not its arguments. A `login -fpl ... /Applications/
+	// iTerm.app/.../ShellLauncher` line carries a terminal path as an argument
+	// and is still a login shell, not the terminal itself.
+	exe := fields[0]
+	base := strings.ToLower(filepath.Base(exe))
+	lowerExe := strings.ToLower(exe)
 	switch {
-	case strings.Contains(lower, "iterm.app") || base == "iterm2":
+	case strings.Contains(lowerExe, "iterm.app") || base == "iterm2":
 		return "iTerm2", 10
-	case strings.Contains(lower, "terminal.app") || base == "terminal":
+	case strings.Contains(lowerExe, "terminal.app") || base == "terminal":
 		return "Terminal", 10
-	case strings.Contains(lower, "warp.app") || base == "warp":
+	case strings.Contains(lowerExe, "warp.app") || base == "warp":
 		return "Warp", 10
-	case strings.Contains(lower, "ghostty.app") || base == "ghostty":
+	case strings.Contains(lowerExe, "ghostty.app") || base == "ghostty":
 		return "Ghostty", 10
-	case strings.Contains(lower, "wezterm"):
+	case strings.Contains(lowerExe, "wezterm"):
 		return "WezTerm", 10
 	case base == "kitty":
 		return "kitty", 10
 	case base == "alacritty":
 		return "Alacritty", 10
-	case strings.Contains(lower, "code helper") || strings.Contains(lower, "/code.app/") || base == "code":
+	case strings.Contains(lowerExe, "code helper") || strings.Contains(lowerExe, "/code.app/") || base == "code":
 		return "VS Code", 10
-	case strings.Contains(lower, "tmux"):
+	case base == "tmux" || strings.Contains(lowerExe, "tmux"):
 		return "tmux", 5
 	case base == "sshd" || strings.HasPrefix(base, "sshd:"):
 		return "SSH", 5
