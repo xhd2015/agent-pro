@@ -63,3 +63,32 @@ func TestDSHAdapterTranscriptPagesAndReportsTruncated(t *testing.T) {
 		t.Fatalf("revision=%q err=%v, want %q", r, err, page.Revision)
 	}
 }
+
+// The opening query picks the newest user row out of the scan and the recent
+// tail after it, reporting the rows between them as a gap.
+func TestDSHAdapterOpeningPageShape(t *testing.T) {
+	home := t.TempDir()
+	const id = "s-transcript-opening"
+	rows := []string{
+		`{"type":"user/message","seq":0,"time":100,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"first"}]}}`,
+		`{"type":"assistant/message","seq":1,"time":101,"data":{"turn":0,"step":0,"message":{"role":"assistant","content":[{"type":"text","text":"a"}]}}}`,
+	}
+	for seq := 2; seq < 30; seq++ {
+		rows = append(rows, fmt.Sprintf(`{"type":"assistant/message","seq":%d,"time":%d,"data":{"turn":0,"step":0,"message":{"role":"assistant","content":[{"type":"text","text":"line-%d"}]}}}`, seq, 100+seq, seq))
+	}
+	writeDSHLogForTranscript(t, home, id, rows...)
+	a, err := NewFactory().Open(sessionadapter.Source{ID: "dsh-go", Runner: RunnerKind, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := a.(sessionadapter.TranscriptReader).Transcript(context.Background(), id, sessiontranscript.Query{Opening: true, IncludeTools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Rows[0].Kind != "user" || page.Rows[0].Seq != 0 {
+		t.Fatalf("opening rows=%+v, want the opening user row first", page.Rows[:1])
+	}
+	if page.Omitted == nil || page.Omitted.FromSeq != 1 || page.Omitted.ToSeq != 9 {
+		t.Fatalf("omitted=%+v", page.Omitted)
+	}
+}
