@@ -184,10 +184,10 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 		t.Fatalf("dsh caps = %+v", dsh)
 	}
 	codex := CapsForRunner(sessionactivity.RunnerCodex)
-	if !codex.List || !codex.Live || !codex.Transcript {
+	if !codex.List || !codex.Live || !codex.Transcript || !codex.Send {
 		t.Fatalf("codex caps = %+v", codex)
 	}
-	if codex.Send || codex.Command || codex.Swap || codex.Model {
+	if codex.Command || codex.Swap || codex.Model {
 		t.Fatalf("codex advertises a write this build cannot do: %+v", codex)
 	}
 	if unknown := CapsForRunner("execlaude"); unknown.List {

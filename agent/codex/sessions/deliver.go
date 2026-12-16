@@ -1,0 +1,465 @@
+package sessions
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/xhd2015/agent-pro/pkgs/agentdriver"
+	"github.com/xhd2015/agent-pro/pkgs/agentrunapi"
+	"github.com/xhd2015/agent-pro/pkgs/agentsend"
+	"github.com/xhd2015/agent-pro/pkgs/agentstorage"
+	"github.com/xhd2015/agent-pro/pkgs/agenttty"
+	"github.com/xhd2015/agent-pro/pkgs/agentui"
+	"github.com/xhd2015/tty-watch/pkgs/ttywatch"
+)
+
+// Codex session delivery through the Codex TUI.
+//
+// A Codex session is a terminal conversation: the only live writer is the TUI
+// process that owns it. Deliver therefore has two safe shapes and one refusal:
+//
+//   - an agent-run owned codex-tty PTY is live: type into that PTY's send queue;
+//   - no live process owns the session: resume it under a managed codex-tty PTY
+//     first (keep-alive), then type into that PTY;
+//   - a live Codex process exists that this store does not own: refuse. Resuming
+//     again would create a second agent loop on the same rollout.
+
+// ErrDeliverLiveElsewhere reports a Codex session held by a live process that
+// this store does not manage. Refusing to resume is the single-writer guard.
+var ErrDeliverLiveElsewhere = errors.New("codex session is running in another terminal")
+
+// ErrDeliverSessionNotFound reports a session id no rollout in the home answers.
+var ErrDeliverSessionNotFound = errors.New("codex session not found")
+
+// DefaultDeliverTimeout bounds the wait for the submitted prompt to appear as a
+// user message in the session's rollout.
+const DefaultDeliverTimeout = 2 * time.Minute
+
+// DefaultDeliverPollInterval is how often the rollout is reread while waiting.
+const DefaultDeliverPollInterval = 200 * time.Millisecond
+
+// DeliverOpts configures Deliver. Nil hooks use production probes.
+type DeliverOpts struct {
+	// AgentRunHome is the agent-run store that owns codex-tty PTYs. Empty uses
+	// AGENT_RUN_HOME or ~/.agent-run.
+	AgentRunHome string
+	// Workspace and Model, when empty, are read from the session's rollout.
+	Workspace string
+	Model     string
+	// Timeout bounds the submit confirmation. Zero uses DefaultDeliverTimeout.
+	Timeout time.Duration
+	// PollInterval is the confirmation poll gap. Zero uses DefaultDeliverPollInterval.
+	PollInterval time.Duration
+	Stdout       io.Writer
+	Stderr       io.Writer
+	// Driver is the binary that re-execs the tty-watch serve child. Empty
+	// resolves the installed agent-run binary (or AGENT_RUN_BIN); a host without
+	// agent-run on PATH can pass one explicitly.
+	Driver agentdriver.Driver
+
+	// Test hooks. Nil means the production path.
+	LiveHits func(codexHome string) ([]LiveHit, error)
+	Probe    func(store agentstorage.Store, meta agentstorage.SessionMeta) (agentrunapi.ProbeReport, error)
+	Launch   func(ctx context.Context, opts agentui.RunOptions) error
+	Send     func(ctx context.Context, store agentstorage.Store, meta agentstorage.SessionMeta, prompt string) error
+	Confirm  func(ctx context.Context, codexHome, sessionID string, baseline int) error
+}
+
+// Deliver sends prompt into one Codex session as the next user message.
+//
+// It never starts a second Codex process for a live session. The session's
+// rollout must exist; its cwd and model are restored from that rollout.
+func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *DeliverOpts) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if opts == nil {
+		opts = &DeliverOpts{}
+	}
+	codexHome = strings.TrimSpace(codexHome)
+	sessionID = strings.TrimSpace(sessionID)
+	prompt = strings.TrimSpace(prompt)
+	if codexHome == "" {
+		return fmt.Errorf("codex home is required")
+	}
+	if sessionID == "" {
+		return fmt.Errorf("session id is required")
+	}
+	if prompt == "" {
+		return fmt.Errorf("prompt is required")
+	}
+
+	unlock := lockDeliverSession(codexHome, sessionID)
+	defer unlock()
+
+	path, err := Find(codexHome, sessionID)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrDeliverSessionNotFound, err)
+	}
+	workspace := strings.TrimSpace(opts.Workspace)
+	model := strings.TrimSpace(opts.Model)
+	if workspace == "" || model == "" {
+		if info, infoErr := Messages(codexHome, sessionID, &MessagesOpts{LimitSet: true, Limit: 0}); infoErr == nil {
+			if workspace == "" {
+				workspace = strings.TrimSpace(info.CWD)
+			}
+			if model == "" {
+				model = strings.TrimSpace(info.Model)
+			}
+		}
+	}
+	if workspace == "" {
+		return fmt.Errorf("codex session %s has no recorded workspace; pass --dir", sessionID)
+	}
+
+	agentRunHome, err := resolveAgentRunHome(opts.AgentRunHome)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(agentRunHome) == "" {
+		return fmt.Errorf("agent-run home is required")
+	}
+	store, err := agentstorage.NewFileStore(agentRunHome)
+	if err != nil {
+		return err
+	}
+
+	metas, err := agentstorage.ListByRunnerSessionID(store, sessionID, "codex", "codex-tty")
+	if err != nil {
+		return err
+	}
+	if len(metas) > 1 {
+		ids := make([]string, 0, len(metas))
+		for _, m := range metas {
+			ids = append(ids, m.SessionID)
+		}
+		return fmt.Errorf("ambiguous agent-run sessions bound to codex session %s: %s", sessionID, strings.Join(ids, ", "))
+	}
+	found := len(metas) == 1
+	var meta agentstorage.SessionMeta
+	if found {
+		meta = metas[0]
+	}
+
+	liveHits := opts.LiveHits
+	if liveHits == nil {
+		liveHits = func(home string) ([]LiveHit, error) {
+			return LiveHits(home, nil)
+		}
+	}
+	hits, err := liveHits(codexHome)
+	if err != nil {
+		// A liveness read that failed is not "nothing is live": starting a
+		// resume here would risk the second loop this guard exists to stop.
+		return fmt.Errorf("cannot tell whether codex session is live: %w", err)
+	}
+	sessionLive := false
+	for _, hit := range hits {
+		if strings.EqualFold(strings.TrimSpace(hit.SessionID), sessionID) {
+			sessionLive = true
+			break
+		}
+	}
+
+	probe := opts.Probe
+	if probe == nil {
+		probe = agentrunapi.LifecycleProbe
+	}
+	if found {
+		if strings.TrimSpace(meta.Runner) != "codex-tty" {
+			return fmt.Errorf("codex session %s is bound to agent-run runner %q; only codex-tty can receive a message", sessionID, meta.Runner)
+		}
+		// A live process that is this binding's own managed PTY is not "somewhere
+		// else": the codex child holds the rollout while its serve keeps the PTY.
+		// Only a holder outside our registry is a second writer.
+		ownPIDs := map[int]bool{}
+		ownAlive := false
+		if term, termErr := agenttty.ResolveRunnerTerminal(store, meta.Runner, meta.SessionID); termErr == nil {
+			if term.Registry.PID > 0 {
+				ownPIDs[term.Registry.PID] = true
+			}
+			if term.Registry.CommandPID > 0 {
+				ownPIDs[term.Registry.CommandPID] = true
+				ownAlive = !term.Registry.CommandExited && ttywatch.ProcessAlive(term.Registry.CommandPID)
+			}
+		}
+		liveElsewhere := false
+		for _, hit := range hits {
+			if !strings.EqualFold(strings.TrimSpace(hit.SessionID), sessionID) {
+				continue
+			}
+			if len(hit.PIDs) == 0 {
+				liveElsewhere = true
+				continue
+			}
+			for _, pid := range hit.PIDs {
+				if !ownPIDs[pid] {
+					liveElsewhere = true
+				}
+			}
+		}
+		report, probeErr := probe(store, meta)
+		if probeErr != nil {
+			return probeErr
+		}
+		if ownAlive || (report.RunnerExited != nil && !*report.RunnerExited) {
+			// A live PTY bound in this store is ours: send into it.
+			return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, prompt, opts, path)
+		}
+		if liveElsewhere {
+			return fmt.Errorf("%w: %s", ErrDeliverLiveElsewhere, sessionID)
+		}
+		if err := launchCodexPTY(ctx, store, meta, workspace, model, codexHome, opts); err != nil {
+			return err
+		}
+		meta = refreshMeta(store, meta)
+		return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, prompt, opts, path)
+	}
+
+	if sessionLive {
+		return fmt.Errorf("%w: %s", ErrDeliverLiveElsewhere, sessionID)
+	}
+
+	// No agent-run binding yet: create one bound to the existing Codex session
+	// so later sends reuse the same PTY and single writer.
+	agentRunID := "codex-" + sessionID
+	created := agentstorage.SessionMeta{
+		Runner:                "codex-tty",
+		SessionID:             agentRunID,
+		RunnerSessionID:       sessionID,
+		Status:                "running",
+		Workspace:             workspace,
+		Model:                 model,
+		AgentRunnerConfigHome: codexHome,
+	}
+	if err := store.CreateSession(agentRunID, created); err != nil {
+		if sess, getErr := store.GetSession(agentRunID); getErr == nil {
+			meta = sess.Meta
+		} else {
+			return err
+		}
+	} else {
+		meta = created
+	}
+	if err := launchCodexPTY(ctx, store, meta, workspace, model, codexHome, opts); err != nil {
+		return err
+	}
+	meta = refreshMeta(store, meta)
+	return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, prompt, opts, path)
+}
+
+func refreshMeta(store agentstorage.Store, meta agentstorage.SessionMeta) agentstorage.SessionMeta {
+	if sess, err := store.GetSession(meta.SessionID); err == nil {
+		return sess.Meta
+	}
+	return meta
+}
+
+func launchCodexPTY(ctx context.Context, store agentstorage.Store, meta agentstorage.SessionMeta, workspace, model, codexHome string, opts *DeliverOpts) error {
+	launch := opts.Launch
+	if launch == nil {
+		launch = agentui.Run
+	}
+	stdout := opts.Stdout
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	stderr := opts.Stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	driver := opts.Driver
+	if strings.TrimSpace(driver.Binary) == "" && len(driver.Args) == 0 {
+		driver = deliverDriver()
+	}
+	// Detach starts a keep-alive codex-tty serve and returns once the TUI is
+	// registered. The prompt is injected through the queue after the composer
+	// is ready, so a first-launch modal cannot swallow it.
+	return launch(ctx, agentui.RunOptions{
+		SessionID:             meta.SessionID,
+		Runner:                "codex-tty",
+		Workspace:             workspace,
+		Model:                 model,
+		AgentRunnerConfigHome: codexHome,
+		Detach:                true,
+		Store:                 store,
+		Stdout:                stdout,
+		Stderr:                stderr,
+		PreferAutoTerminal:    true,
+		Driver:                driver,
+	})
+}
+
+// deliverDriver resolves the binary that handles the tty-watch __serve__ child.
+// The tty-watch serve re-execs argv[0]; an embedding host such as the eluc
+// server does not implement that subcommand itself, so it points at the
+// installed agent-run CLI.
+func deliverDriver() agentdriver.Driver {
+	if bin := strings.TrimSpace(os.Getenv("AGENT_RUN_BIN")); bin != "" {
+		return agentdriver.Driver{Binary: bin}
+	}
+	if path, err := exec.LookPath("agent-run"); err == nil {
+		return agentdriver.Driver{Binary: path}
+	}
+	return agentdriver.Driver{}
+}
+
+func deliverIntoPTY(ctx context.Context, codexHome, sessionID string, store agentstorage.Store, meta agentstorage.SessionMeta, prompt string, opts *DeliverOpts, rolloutPath string) error {
+	baseline, err := codexUserMessageCount(rolloutPath)
+	if err != nil {
+		return fmt.Errorf("read codex rollout baseline: %w", err)
+	}
+	send := opts.Send
+	if send == nil {
+		timeout := opts.Timeout
+		if timeout <= 0 {
+			timeout = DefaultDeliverTimeout
+		}
+		send = func(ctx context.Context, store agentstorage.Store, meta agentstorage.SessionMeta, prompt string) error {
+			return sendIntoPTY(store, meta, prompt, timeout)
+		}
+	}
+	if err := send(ctx, store, meta, prompt); err != nil {
+		return err
+	}
+	confirm := opts.Confirm
+	if confirm == nil {
+		timeout := opts.Timeout
+		if timeout <= 0 {
+			timeout = DefaultDeliverTimeout
+		}
+		interval := opts.PollInterval
+		if interval <= 0 {
+			interval = DefaultDeliverPollInterval
+		}
+		confirm = func(ctx context.Context, codexHome, sessionID string, baseline int) error {
+			return waitCodexUserMessage(ctx, codexHome, sessionID, baseline, timeout, interval)
+		}
+	}
+	return confirm(ctx, codexHome, sessionID, baseline)
+}
+
+// sendIntoPTY enqueues one message on the managed codex-tty PTY and waits for
+// the queue to accept it. codex-tty's own submit confirmation retries Enter
+// until the rollout records the prompt.
+func sendIntoPTY(store agentstorage.Store, meta agentstorage.SessionMeta, prompt string, timeout time.Duration) error {
+	termID := strings.TrimSpace(meta.TerminalSessionID)
+	if termID == "" {
+		termID = strings.TrimSpace(meta.SessionID)
+	}
+	if termID == "" {
+		return fmt.Errorf("codex session has no terminal session id")
+	}
+	home := store.Home()
+	// Resolve through this session's own runner registry. ResolveByTerminalID
+	// searches every provider by terminal id, and terminal ids are allocated per
+	// provider: a stale grok-tty session-23 can shadow the codex-tty session-23
+	// that this binding actually owns.
+	runnerID := strings.TrimSpace(meta.Runner)
+	if runnerID == "" {
+		runnerID = "codex-tty"
+	}
+	ttySess, err := agenttty.ResolveByAgentSession(store, runnerID, meta.SessionID)
+	if err != nil {
+		return err
+	}
+	if !ttySess.TCPReachable {
+		return fmt.Errorf("codex terminal unreachable at %s", ttySess.Registry.ListenAddr)
+	}
+	provider, ok := agenttty.Get(runnerID)
+	if !ok {
+		return fmt.Errorf("unknown tty runner: %s", runnerID)
+	}
+	sess := agentsend.Session{
+		Home:              home,
+		Runner:            runnerID,
+		TerminalSessionID: termID,
+		ListenAddr:        ttySess.Registry.ListenAddr,
+	}
+	enqueuedAt := time.Now()
+	id, err := agentsend.EnqueueWith(home, sess, prompt, agentsend.EnqueueOptions{})
+	if err != nil {
+		return err
+	}
+	agentsend.StartDrainer(home, sess, provider)
+	waitOpts := agentsend.WaitOptions{EnqueuedAt: enqueuedAt, Mode: agentsend.WaitDefault, StartDrainer: true}
+	if timeout > 0 {
+		waitOpts.Mode = agentsend.WaitMaxWait
+		waitOpts.MaxWait = timeout
+	}
+	return agentsend.WaitForDelivery(home, sess, id, waitOpts)
+}
+
+// waitCodexUserMessage waits for a new event_msg/user_message in the session's
+// rollout after baseline. A new user message in this serialized session is the
+// proof the TUI actually submitted the prompt.
+func waitCodexUserMessage(ctx context.Context, codexHome, sessionID string, baseline int, timeout, interval time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		path, err := Find(codexHome, sessionID)
+		if err == nil {
+			count, countErr := codexUserMessageCount(path)
+			if countErr == nil && count > baseline {
+				return nil
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("codex message was not recorded in session %s within %s", sessionID, timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+func codexUserMessageCount(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 16<<20)
+	count := 0
+	for scanner.Scan() {
+		var row struct {
+			Type    string          `json:"type"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &row) != nil || row.Type != "event_msg" {
+			continue
+		}
+		var payload struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(row.Payload, &payload) != nil || payload.Type != "user_message" {
+			continue
+		}
+		count++
+	}
+	if err := scanner.Err(); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+var deliverSessionLocks sync.Map
+
+func lockDeliverSession(codexHome, sessionID string) func() {
+	key := strings.TrimSpace(codexHome) + "\x00" + strings.TrimSpace(sessionID)
+	value, _ := deliverSessionLocks.LoadOrStore(key, &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}

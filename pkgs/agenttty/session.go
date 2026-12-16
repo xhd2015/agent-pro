@@ -108,7 +108,33 @@ func findRegistryEntry(home, terminalSessionID string) (*ttywatch.RegistryEntry,
 
 // ResolveByAgentSession resolves via meta.terminal_session_id then live registry.
 func ResolveByAgentSession(store agentstorage.Store, runner, agentSessionID string) (*TTYSession, error) {
+	result, err := ResolveRunnerTerminal(store, runner, agentSessionID)
+	if err != nil {
+		return nil, err
+	}
+	if !result.TCPReachable {
+		// Do not RemoveRegistry here: status probes need the mapped id, and a
+		// transient TCP blip must not destroy the mapping for follow-up inject.
+		return nil, fmt.Errorf("tty session not found or expired")
+	}
+	return result, nil
+}
+
+// ResolveRunnerTerminal resolves a session through one runner's own registry,
+// whether or not the serve is reachable right now.
+//
+// Terminal ids are allocated per provider: codex-tty and grok-tty both have a
+// session-23, and they are different sessions. ResolveByTerminalID searches
+// every provider and can therefore answer with another provider's entry (a
+// stale one from another run), which made a live codex PTY read as exited.
+// Callers that know the binding must resolve through this function, never by
+// terminal id alone.
+func ResolveRunnerTerminal(store agentstorage.Store, runner, agentSessionID string) (*TTYSession, error) {
 	ensureStubRegistered()
+	runner = strings.TrimSpace(runner)
+	if runner == "" {
+		return nil, fmt.Errorf("runner is required")
+	}
 	sess, err := store.GetSession(agentSessionID)
 	if err != nil {
 		return nil, err
@@ -130,11 +156,6 @@ func ResolveByAgentSession(store agentstorage.Store, runner, agentSessionID stri
 		}
 		return nil, err
 	}
-	if !ttywatch.TCPReachable(entry.ListenAddr) {
-		// Do not RemoveRegistry here: status probes need the mapped id, and a
-		// transient TCP blip must not destroy the mapping for follow-up inject.
-		return nil, fmt.Errorf("tty session not found or expired")
-	}
 	provider, _ := Get(runner)
 	result := &TTYSession{
 		RunnerID:          runner,
@@ -142,7 +163,7 @@ func ResolveByAgentSession(store agentstorage.Store, runner, agentSessionID stri
 		TerminalSessionID: terminalSessionID,
 		Registry:          *entry,
 		Meta:              &sess.Meta,
-		TCPReachable:      true,
+		TCPReachable:      ttywatch.TCPReachable(entry.ListenAddr),
 	}
 	if snap := readTTYJSON(store.Home(), runner, agentSessionID); snap != nil {
 		result.TTY = snap

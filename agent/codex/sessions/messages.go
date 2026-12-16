@@ -436,10 +436,90 @@ func filterMessagesByGrep(msgs []ChatMessage, greps []string) []ChatMessage {
 	return out
 }
 
+// rolloutChatChannels records which copy of a conversation a rollout carries.
+//
+// Codex writes each chat row twice: response_item/message is the model's copy,
+// and event_msg/user_message + agent_message are the terminal's copy. They are
+// the same message, not two messages. The parser has to read one channel: using
+// both drew every user row twice and, on rollouts whose agent_message phase is
+// one of the accepted values, every assistant row twice as well. The rule is
+// per role, so a rollout that has response items for one side and only event
+// copies for the other still reads both.
+type rolloutChatChannels struct {
+	responseUser      bool
+	responseAssistant bool
+}
+
+// detectRolloutChatChannels scans a rollout for eligible response_item message
+// rows. It uses the same eligibility rules as the parser, so a preamble-only
+// response_item (environment_context, AGENTS.md) cannot suppress a real
+// event_msg user_message behind it.
+func detectRolloutChatChannels(path string) (rolloutChatChannels, error) {
+	var channels rolloutChatChannels
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return channels, nil
+		}
+		return channels, err
+	}
+	defer f.Close()
+	sc := newRolloutScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var row struct {
+			Type    string          `json:"type"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if json.Unmarshal([]byte(line), &row) != nil || row.Type != "response_item" {
+			continue
+		}
+		var p responseItemPayload
+		if json.Unmarshal(row.Payload, &p) != nil || p.Type != "message" {
+			continue
+		}
+		role := strings.ToLower(strings.TrimSpace(p.Role))
+		if role == "developer" || role == "system" {
+			continue
+		}
+		if chatResponseItemText(p) == "" {
+			continue
+		}
+		if role == "user" {
+			if isTitlePreamble(chatResponseItemText(p)) {
+				continue
+			}
+			channels.responseUser = true
+		} else {
+			channels.responseAssistant = true
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return channels, err
+	}
+	return channels, nil
+}
+
+// chatResponseItemText is the text of one response_item message row.
+func chatResponseItemText(p responseItemPayload) string {
+	text := strings.TrimSpace(p.Text)
+	if text == "" {
+		text = strings.TrimSpace(textFromMessageContent(p.Content))
+	}
+	return text
+}
+
 func loadChatMessagesFromRollout(path string) ([]ChatMessage, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, nil
+	}
+	channels, err := detectRolloutChatChannels(path)
+	if err != nil {
+		return nil, err
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -454,7 +534,7 @@ func loadChatMessagesFromRollout(path string) ([]ChatMessage, error) {
 	var out []ChatMessage
 	for sc.Scan() {
 		line := sc.Text()
-		msg, ok := chatMessageFromRolloutLine(line)
+		msg, ok := chatMessageFromRolloutLine(line, channels)
 		if !ok {
 			continue
 		}
@@ -466,7 +546,7 @@ func loadChatMessagesFromRollout(path string) ([]ChatMessage, error) {
 	return out, nil
 }
 
-func chatMessageFromRolloutLine(line string) (ChatMessage, bool) {
+func chatMessageFromRolloutLine(line string, channels rolloutChatChannels) (ChatMessage, bool) {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
 		return ChatMessage{}, false
@@ -489,6 +569,11 @@ func chatMessageFromRolloutLine(line string) (ChatMessage, bool) {
 		}
 		switch p.Type {
 		case "agent_message":
+			if channels.responseAssistant {
+				// response_item/message carries the same reply; folding both would
+				// show two assistant rows for one turn.
+				return ChatMessage{}, false
+			}
 			if p.Phase != "commentary" && p.Phase != "final" && p.Phase != "" {
 				return ChatMessage{}, false
 			}
@@ -499,6 +584,11 @@ func chatMessageFromRolloutLine(line string) (ChatMessage, bool) {
 			body, trunc := capMessageBody(text, MessagesCapResponse)
 			return ChatMessage{Kind: MessageKindResponse, Text: body, Truncated: trunc, Timestamp: ts}, true
 		case "user_message":
+			if channels.responseUser {
+				// The terminal's copy of a response_item user message; the parser
+				// already reads the response_item itself.
+				return ChatMessage{}, false
+			}
 			text := strings.TrimSpace(p.Message)
 			if text == "" || isTitlePreamble(text) {
 				return ChatMessage{}, false
@@ -531,10 +621,7 @@ func chatMessageFromRolloutLine(line string) (ChatMessage, bool) {
 			if role == "developer" || role == "system" {
 				return ChatMessage{}, false
 			}
-			text := strings.TrimSpace(p.Text)
-			if text == "" {
-				text = strings.TrimSpace(textFromMessageContent(p.Content))
-			}
+			text := chatResponseItemText(p)
 			if text == "" {
 				return ChatMessage{}, false
 			}

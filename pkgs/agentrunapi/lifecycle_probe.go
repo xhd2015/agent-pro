@@ -73,7 +73,14 @@ func probeLifecycleLayers(store agentstorage.Store, meta agentstorage.SessionMet
 	termID := strings.TrimSpace(meta.TerminalSessionID)
 	var ttySess *agenttty.TTYSession
 	if termID != "" {
-		if s, err := agenttty.ResolveByTerminalID(store.Home(), termID); err == nil {
+		// Prefer this binding's own runner registry: terminal ids are allocated
+		// per provider, so a stale grok-tty session-24 must not answer for a live
+		// codex-tty session-24. The id-only lookup stays as a fallback for a
+		// record whose agent session cannot be read.
+		if s, err := agenttty.ResolveRunnerTerminal(store, meta.Runner, meta.SessionID); err == nil {
+			ttySess = s
+			termID = s.TerminalSessionID
+		} else if s, err := agenttty.ResolveByTerminalID(store.Home(), termID); err == nil {
 			ttySess = s
 		}
 	}

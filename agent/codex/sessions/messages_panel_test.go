@@ -134,3 +134,108 @@ func TestMessagesResultJSONCarriesTurns(t *testing.T) {
 		t.Fatalf("payload=%s", raw)
 	}
 }
+
+// A modern rollout writes every chat row twice: response_item/message for the
+// model and event_msg for the terminal. The pane must draw one row per message
+// and read the response_item copy, which carries the model's own text.
+func TestMessagesPairedChannelsEmitOneRowPerMessage(t *testing.T) {
+	home, id := writePanelRollout(t, []string{
+		`{"timestamp":"2026-12-08T10:00:00Z","type":"session_meta","payload":{"id":"x","cwd":"/w/x","model_provider":"openai"}}`,
+		`{"timestamp":"2026-12-08T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}}`,
+		`{"timestamp":"2026-12-08T10:00:01.100Z","type":"event_msg","payload":{"type":"user_message","message":"hello"}}`,
+		`{"timestamp":"2026-12-08T10:00:02Z","type":"event_msg","payload":{"type":"agent_message","message":"done","phase":"final"}}`,
+		`{"timestamp":"2026-12-08T10:00:02.100Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}`,
+	})
+	res, err := Messages(home, id, &MessagesOpts{Limit: 0, LimitSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := chatKinds(res)
+	want := []string{MessageKindUser, MessageKindResponse}
+	if len(kinds) != len(want) || kinds[0] != want[0] || kinds[1] != want[1] {
+		t.Fatalf("kinds=%v want %v", kinds, want)
+	}
+	if res.Messages[0].Text != "hello" || res.Messages[1].Text != "done" {
+		t.Fatalf("rows=%+v", res.Messages)
+	}
+}
+
+// The copies can differ (response_item carries an image marker the terminal
+// copy drops). The response_item copy wins, and the event copy does not add a
+// second row.
+func TestMessagesPairedChannelsPreferResponseItemText(t *testing.T) {
+	home, id := writePanelRollout(t, []string{
+		`{"timestamp":"2026-12-08T10:00:00Z","type":"session_meta","payload":{"id":"x","cwd":"/w/x","model_provider":"openai"}}`,
+		`{"timestamp":"2026-12-08T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"look at this\n <image>  </image>"}]}}`,
+		`{"timestamp":"2026-12-08T10:00:01.100Z","type":"event_msg","payload":{"type":"user_message","message":"look at this"}}`,
+	})
+	res, err := Messages(home, id, &MessagesOpts{Limit: 0, LimitSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Messages) != 1 || res.Messages[0].Kind != MessageKindUser {
+		t.Fatalf("rows=%+v", res.Messages)
+	}
+	if res.Messages[0].Text != "look at this\n <image>  </image>" {
+		t.Fatalf("text=%q", res.Messages[0].Text)
+	}
+}
+
+// A legacy rollout has only the terminal channel. A harness-only response_item
+// (environment_context) must not suppress the real event_msg user message.
+func TestMessagesLegacyEventChannelStillReadsAfterPreambleResponseItem(t *testing.T) {
+	home, id := writePanelRollout(t, []string{
+		`{"timestamp":"2026-12-08T10:00:00Z","type":"session_meta","payload":{"id":"x","cwd":"/w/x","model_provider":"openai"}}`,
+		`{"timestamp":"2026-12-08T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/w/x</cwd>\n</environment_context>"}]}}`,
+		`{"timestamp":"2026-12-08T10:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"legacy question"}}`,
+		`{"timestamp":"2026-12-08T10:00:03Z","type":"event_msg","payload":{"type":"agent_message","message":"legacy answer","phase":"final"}}`,
+	})
+	res, err := Messages(home, id, &MessagesOpts{Limit: 0, LimitSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := chatKinds(res)
+	want := []string{MessageKindUser, MessageKindResponse}
+	if len(kinds) != len(want) {
+		t.Fatalf("kinds=%v want %v", kinds, want)
+	}
+	if res.Messages[0].Text != "legacy question" || res.Messages[1].Text != "legacy answer" {
+		t.Fatalf("rows=%+v", res.Messages)
+	}
+}
+
+// Compaction and rollback live only on event_msg, so selecting the response_item
+// channel for chat must not hide them.
+func TestMessagesPairedChannelsKeepCompactionAndRollback(t *testing.T) {
+	home, id := writePanelRollout(t, []string{
+		`{"timestamp":"2026-12-08T10:00:00Z","type":"session_meta","payload":{"id":"x","cwd":"/w/x","model_provider":"openai"}}`,
+		`{"timestamp":"2026-12-08T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}}`,
+		`{"timestamp":"2026-12-08T10:00:01.100Z","type":"event_msg","payload":{"type":"user_message","message":"hello"}}`,
+		`{"timestamp":"2026-12-08T10:00:02Z","type":"event_msg","payload":{"type":"context_compacted"}}`,
+		`{"timestamp":"2026-12-08T10:00:03Z","type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":1}}`,
+		`{"timestamp":"2026-12-08T10:00:04Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}`,
+		`{"timestamp":"2026-12-08T10:00:04.100Z","type":"event_msg","payload":{"type":"agent_message","message":"done","phase":"final"}}`,
+	})
+	res, err := Messages(home, id, &MessagesOpts{Limit: 0, LimitSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := chatKinds(res)
+	want := []string{MessageKindUser, MessageKindCompaction, MessageKindRollback, MessageKindResponse}
+	if len(kinds) != len(want) {
+		t.Fatalf("kinds=%v want %v", kinds, want)
+	}
+	for i := range want {
+		if kinds[i] != want[i] {
+			t.Fatalf("kinds=%v want %v", kinds, want)
+		}
+	}
+}
+
+func chatKinds(res *MessagesResult) []string {
+	kinds := make([]string, 0, len(res.Messages))
+	for _, m := range res.Messages {
+		kinds = append(kinds, m.Kind)
+	}
+	return kinds
+}

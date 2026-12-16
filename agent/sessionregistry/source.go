@@ -95,12 +95,14 @@ func capabilitiesFor(runner string) Capabilities {
 	case sessionactivity.RunnerDSH:
 		return Capabilities{List: true, Live: true, Transcript: true, Send: true, Command: true, Swap: true, Model: true, Pause: true, Web: true}
 	case sessionactivity.RunnerCodex:
-		// Codex is readable end to end in this round: its rows and its phase.
-		// Writing into a Codex session is not wired yet, so the four write
-		// capabilities stay off and the UI has nothing to offer by mistake. It
-		// has no web application either: its interface is a terminal, so there
-		// is no address for a preview to frame.
-		return Capabilities{List: true, Live: true, Transcript: true}
+		// Codex is readable end to end, and a message can be delivered into its
+		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a
+		// session with no live process is resumed under a managed codex-tty PTY
+		// first. The other write capabilities stay off: swapping, model changes
+		// and pausing a turn are not wired. Codex has no web application either:
+		// its interface is a terminal, so there is no address for a preview to
+		// frame.
+		return Capabilities{List: true, Live: true, Transcript: true, Send: true}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table
