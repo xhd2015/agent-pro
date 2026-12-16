@@ -82,6 +82,69 @@ func TestRegistryListsCodexRowsThroughTheSharedFolds(t *testing.T) {
 	}
 }
 
+// A rollout the runner is still writing is the normal case, not an edge: the
+// fold must keep answering after rows are appended, and the activity clock must
+// move to the appended row. Falling back to the chat reader on an append parses
+// the whole rollout again, which is what a growing 34MB Codex log made visible as
+// a CPU peak.
+func TestCodexReadStaysOnTheFoldWhileTheRolloutGrows(t *testing.T) {
+	home := t.TempDir()
+	id := "01a27cac-5e05-7791-b85d-c6b7413494f3"
+	codexHome(t, home, id, "growing", "task_complete")
+	dir := filepath.Join(home, "sessions", "2026", "01", "02")
+	path := filepath.Join(dir, "rollout-2026-01-02T03-04-05-"+id+".jsonl")
+
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+		CodexLive: codexLiveFake(id),
+	})
+	first, err := registry.Read("codex", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.UpdatedAt == 0 || first.UpdatedAt != first.LastEventAt {
+		t.Fatalf("settled read: updated=%d last=%d, want one folded clock", first.UpdatedAt, first.LastEventAt)
+	}
+
+	appendRow := func(row map[string]any) {
+		t.Helper()
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		if _, err := file.Write(append(raw, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendRow(map[string]any{"timestamp": "2026-01-02T03:05:00.000Z", "type": "event_msg",
+		"payload": map[string]any{"type": "task_started", "turn_id": "t2"}})
+	appendRow(map[string]any{"timestamp": "2026-01-02T03:05:01.000Z", "type": "response_item",
+		"payload": map[string]any{"type": "function_call", "name": "shell", "call_id": "c1", "arguments": "{}"}})
+	wantLast := time.Date(2026, 1, 2, 3, 5, 1, 0, time.UTC).UnixMilli()
+
+	for i := 0; i < 3; i++ {
+		snap, err := registry.Read("codex", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.UpdatedAt != wantLast || snap.LastEventAt != wantLast {
+			t.Fatalf("read %d: updated=%d last=%d, want the appended row's time %d", i, snap.UpdatedAt, snap.LastEventAt, wantLast)
+		}
+		if !snap.Live || snap.Detail != "shell" {
+			t.Fatalf("read %d: kind=%q detail=%q live=%v, want a live tool phase", i, snap.Kind, snap.Detail, snap.Live)
+		}
+	}
+	if rows, err := registry.List("codex", 10); err != nil || len(rows) != 1 {
+		t.Fatalf("rows = %+v err=%v", rows, err)
+	}
+}
+
 // A Codex session's activity is answered from its own fold: workspace, title,
 // outcome and the activity clock all come from folded rows. The clock proves it:
 // the chat reader reported the rollout's StartedAt, the fold reports the newest

@@ -291,8 +291,19 @@ func (r *Registry) foldActivity(src Source, sessionID string, work workAnswer) (
 		return sessionactivity.Snapshot{}, false
 	}
 	snap, syncErr := entry.bus.Sync(sessionID)
-	if syncErr != nil || !snap.Fresh {
+	if syncErr != nil || !snap.CaughtUp {
 		return sessionactivity.Snapshot{}, false
+	}
+	// A rollout a runner is still writing is appended to between the fold's
+	// read and its final stat, so one sync can land short of fresh. Sync resumes
+	// from its checkpoint and reads only what was appended, so catching up again
+	// costs the new bytes: falling back to the chat reader instead would parse
+	// the whole file, which is the cost this read exists to avoid.
+	for retry := 0; retry < 2 && !snap.Fresh; retry++ {
+		snap, syncErr = entry.bus.Sync(sessionID)
+		if syncErr != nil || !snap.CaughtUp {
+			return sessionactivity.Snapshot{}, false
+		}
 	}
 	kind, detail, live, decided := phaseFromOutcome(snap, work)
 	if !decided {
@@ -312,7 +323,7 @@ func (r *Registry) foldActivity(src Source, sessionID string, work workAnswer) (
 		out.LastEventAt = at
 		out.UpdatedAt = at
 	}
-	env := snap.Context()
+	env := snap.ChatContext()
 	out.Workspace = env.CWD
 	out.Provider = env.Provider
 	out.Model = env.Model
@@ -885,7 +896,7 @@ func (r *Registry) buildEntry(src Source) (*entry, error) {
 		// activity read cost the appended bytes instead of the whole rollout:
 		// without them the reader re-parses the file for the last message kind,
 		// the workspace and the route on every probe.
-		registered = append(registered, codexTitle(), consumers.ChatTail(), consumers.Context())
+		registered = append(registered, codexTitle(), consumers.ChatTail(), consumers.ChatContext())
 	}
 	bus, err := consumers.New(log, consumers.Options{
 		Dir:         cache,
