@@ -399,9 +399,9 @@ func sendIntoPTY(store agentstorage.Store, meta agentstorage.SessionMeta, prompt
 	return agentsend.WaitForDelivery(home, sess, id, waitOpts)
 }
 
-// waitCodexUserMessage waits for a new event_msg/user_message in the session's
-// rollout after baseline. A new user message in this serialized session is the
-// proof the TUI actually submitted the prompt.
+// waitCodexUserMessage waits for a new user message in the session's rollout
+// after baseline. A new user message in this serialized session is the proof the
+// TUI actually submitted the prompt.
 func waitCodexUserMessage(ctx context.Context, codexHome, sessionID string, baseline int, timeout, interval time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
@@ -423,6 +423,11 @@ func waitCodexUserMessage(ctx context.Context, codexHome, sessionID string, base
 	}
 }
 
+// codexUserMessageCount counts the user-side records a rollout can write for one
+// submitted prompt. Codex has used more than one shape: older TUIs write
+// event_msg/user_message, current ones write event_msg/item_completed with a
+// UserMessage item and response_item/message with role user. Counting all of
+// them keeps the baseline comparison honest across versions.
 func codexUserMessageCount(path string) (int, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -433,20 +438,41 @@ func codexUserMessageCount(path string) (int, error) {
 	scanner.Buffer(make([]byte, 0, 64*1024), 16<<20)
 	count := 0
 	for scanner.Scan() {
-		var row struct {
-			Type    string          `json:"type"`
-			Payload json.RawMessage `json:"payload"`
-		}
-		if json.Unmarshal(scanner.Bytes(), &row) != nil || row.Type != "event_msg" {
+		var row rolloutLine
+		if json.Unmarshal(scanner.Bytes(), &row) != nil {
 			continue
 		}
-		var payload struct {
-			Type string `json:"type"`
+		switch row.Type {
+		case "event_msg":
+			var payload struct {
+				Type    string `json:"type"`
+				Message string `json:"message"`
+				Item    struct {
+					Type string `json:"type"`
+				} `json:"item"`
+			}
+			if json.Unmarshal(row.Payload, &payload) != nil {
+				continue
+			}
+			switch {
+			case payload.Type == "user_message":
+				count++
+			case payload.Type == "item_completed" && strings.EqualFold(strings.TrimSpace(payload.Item.Type), "UserMessage"):
+				count++
+			}
+		case "response_item":
+			var payload responseItemPayload
+			if json.Unmarshal(row.Payload, &payload) != nil || payload.Type != "message" {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(payload.Role), "user") {
+				continue
+			}
+			if IsHarnessPreamble(chatResponseItemText(payload)) {
+				continue
+			}
+			count++
 		}
-		if json.Unmarshal(row.Payload, &payload) != nil || payload.Type != "user_message" {
-			continue
-		}
-		count++
 	}
 	if err := scanner.Err(); err != nil {
 		return 0, err

@@ -234,9 +234,12 @@ func TestDeliver_SessionNotFound(t *testing.T) {
 
 func TestCodexUserMessageCountOnlyCountsSubmittedPrompts(t *testing.T) {
 	_, _, path := deliverFixture(t)
-	body := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"context"}]}}` + "\n" +
+	body := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>context</environment_context>"}]}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"second prompt"}]}}` + "\n" +
 		`{"type":"event_msg","payload":{"type":"agent_message","message":"reply"}}` + "\n" +
-		`{"type":"event_msg","payload":{"type":"user_message","message":"second prompt"}}` + "\n"
+		`{"type":"event_msg","payload":{"type":"user_message","message":"second prompt"}}` + "\n" +
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"third prompt"}]}}}` + "\n" +
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"text","text":"reply"}]}}}` + "\n"
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -249,7 +252,25 @@ func TestCodexUserMessageCountOnlyCountsSubmittedPrompts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count != 2 {
-		t.Fatalf("user_message count = %d, want 2 (first turn + appended prompt)", count)
+	if count != 4 {
+		t.Fatalf("user_message count = %d, want 4 (first turn + old + response + item_completed)", count)
+	}
+}
+
+func TestWaitCodexUserMessageAcceptsItemCompleted(t *testing.T) {
+	codexHome, _, path := deliverFixture(t)
+	baseline, err := codexUserMessageCount(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"new prompt"}]}}}` + "\n")
+	_ = f.Close()
+	// The new event is the TUI's actual confirmation shape.
+	if err := waitCodexUserMessage(context.Background(), codexHome, deliverTestSessionID, baseline, time.Second, time.Millisecond); err != nil {
+		t.Fatalf("wait did not accept item_completed: %v", err)
 	}
 }
