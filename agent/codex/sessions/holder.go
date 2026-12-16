@@ -20,14 +20,18 @@ import (
 // into that PTY instead.
 var ErrHolderManaged = errors.New("codex session is managed by agent-run")
 
-// HolderProcess is one row of a holder's process tree.
-type HolderProcess struct {
-	PID   int    `json:"pid"`
-	PPID  int    `json:"ppid"`
-	Depth int    `json:"depth"`
-	Role  string `json:"role"`
-	Cmd   string `json:"cmd"`
-	TTY   string `json:"tty,omitempty"`
+// HolderNode is one process in a holder's tree. Children are the processes that
+// list it as their parent; a flat depth-ordered list cannot say which sibling
+// belongs to which parent, which is the difference between a tree and a pile.
+type HolderNode struct {
+	PID      int          `json:"pid"`
+	PPID     int          `json:"ppid"`
+	Name     string       `json:"name,omitempty"`
+	Cmd      string       `json:"cmd"`
+	Role     string       `json:"role"`
+	TTY      string       `json:"tty,omitempty"`
+	Owner    bool         `json:"owner,omitempty"`
+	Children []HolderNode `json:"children,omitempty"`
 }
 
 // Holder is the live owner of one Codex session: the Codex processes holding
@@ -44,7 +48,8 @@ type Holder struct {
 	Tab        int              `json:"tab,omitempty"`
 	TTYS       []string         `json:"tty,omitempty"`
 	PIDs       []LivePID        `json:"pids,omitempty"`
-	Tree       []HolderProcess  `json:"tree,omitempty"`
+	OwnerPid   int              `json:"ownerPid,omitempty"`
+	Tree       []HolderNode     `json:"tree,omitempty"`
 	Candidates []FocusCandidate `json:"candidates,omitempty"`
 }
 
@@ -113,6 +118,9 @@ func InspectHolder(codexHome, sessionID string, opts *HolderOpts) (Holder, error
 	sort.Ints(pids)
 	holder.Live = true
 	holder.PIDs = live
+	if len(pids) > 0 {
+		holder.OwnerPid = pids[0]
+	}
 	holder.Tree = holderProcessTree(procs, pids)
 	holder.TTYS = holderTTYs(holder.Tree)
 	holder.Terminal = holderTerminal(procs, pids)
@@ -191,85 +199,149 @@ func KillHolder(codexHome, sessionID string, opts *HolderOpts) (HolderKill, erro
 	return result, nil
 }
 
-func holderProcessTree(procs []FocusProc, holderPIDs []int) []HolderProcess {
+func holderProcessTree(procs []FocusProc, holderPIDs []int) []HolderNode {
 	byPID := make(map[int]FocusProc, len(procs))
 	children := make(map[int][]int, len(procs))
 	for _, p := range procs {
 		byPID[p.PID] = p
 		children[p.PPID] = append(children[p.PPID], p.PID)
 	}
-
-	nodes := map[int]HolderProcess{}
-	add := func(p FocusProc, depth int, role string) {
-		if p.PID <= 0 {
-			return
-		}
-		if current, ok := nodes[p.PID]; ok && current.Depth <= depth {
-			return
-		}
-		nodes[p.PID] = HolderProcess{
-			PID: p.PID, PPID: p.PPID, Depth: depth, Role: role,
-			Cmd: strings.TrimSpace(p.Cmd), TTY: strings.TrimSpace(p.TTY),
-		}
+	ownerSet := make(map[int]bool, len(holderPIDs))
+	for _, pid := range holderPIDs {
+		ownerSet[pid] = true
 	}
 
+	// Retain exactly the owner chains plus the descendants of each owner. The
+	// terminal's other tabs, iTerm's helpers and sibling shells are not this
+	// session's story and must not be dragged in by including all children of an
+	// ancestor.
+	keep := map[int]bool{}
 	for _, holderPID := range holderPIDs {
 		chain := holderAncestorChain(byPID, holderPID)
-		// Start at the terminal (or multiplexer) rather than launchd: the reader
-		// is identifying who holds the session, not drawing the whole machine.
 		for i, p := range chain {
 			if _, score := terminalAppName(p.Cmd); score > 0 {
 				chain = chain[i:]
 				break
 			}
 		}
-		for i, p := range chain {
-			role := "other"
-			if i == len(chain)-1 {
-				role = "codex"
-			} else if i == 0 {
-				role = "terminal"
-			}
-			add(p, i, role)
+		for _, p := range chain {
+			keep[p.PID] = true
 		}
-		baseDepth := len(chain) - 1
-		queue := []struct {
-			pid   int
-			depth int
-		}{{holderPID, baseDepth}}
-		seen := map[int]bool{holderPID: true}
+		queue := []int{holderPID}
 		for len(queue) > 0 {
-			cur := queue[0]
+			pid := queue[0]
 			queue = queue[1:]
-			for _, child := range children[cur.pid] {
-				if seen[child] {
+			for _, child := range children[pid] {
+				if keep[child] {
 					continue
 				}
-				p, ok := byPID[child]
-				if !ok {
-					continue
-				}
-				seen[child] = true
-				add(p, cur.depth+1, "child")
-				queue = append(queue, struct {
-					pid   int
-					depth int
-				}{child, cur.depth + 1})
+				keep[child] = true
+				queue = append(queue, child)
 			}
 		}
 	}
 
-	out := make([]HolderProcess, 0, len(nodes))
-	for _, node := range nodes {
-		out = append(out, node)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Depth != out[j].Depth {
-			return out[i].Depth < out[j].Depth
+	// Build the retained forest from the real PPID links. A node is a root when
+	// its parent is not retained; that keeps the terminal at the top and lets a
+	// second owner in the same terminal share the same root without duplicating
+	// it.
+	var roots []int
+	for pid := range keep {
+		if p, ok := byPID[pid]; !ok {
+			continue
+		} else if !keep[p.PPID] {
+			roots = append(roots, pid)
 		}
-		return out[i].PID < out[j].PID
-	})
+	}
+	sort.Ints(roots)
+
+	var build func(pid int) HolderNode
+	seen := map[int]bool{}
+	build = func(pid int) HolderNode {
+		p := byPID[pid]
+		node := holderNodeOf(p, ownerSet[pid], "")
+		seen[pid] = true
+		var kids []int
+		for _, child := range children[pid] {
+			if keep[child] && !seen[child] {
+				kids = append(kids, child)
+			}
+		}
+		sort.Ints(kids)
+		for _, child := range kids {
+			if seen[child] {
+				continue
+			}
+			node.Children = append(node.Children, build(child))
+		}
+		return node
+	}
+	out := make([]HolderNode, 0, len(roots))
+	for _, root := range roots {
+		out = append(out, build(root))
+	}
 	return out
+}
+
+func holderNodeOf(p FocusProc, owner bool, role string) HolderNode {
+	if role == "" {
+		role = holderRole(p, owner)
+	}
+	name := ""
+	if fields := strings.Fields(p.Cmd); len(fields) > 0 {
+		name = filepath.Base(fields[0])
+	}
+	return HolderNode{
+		PID: p.PID, PPID: p.PPID, Name: name, Cmd: strings.TrimSpace(p.Cmd),
+		Role: role, TTY: strings.TrimSpace(p.TTY), Owner: owner,
+	}
+}
+
+func holderRole(p FocusProc, owner bool) string {
+	if owner {
+		return "owner"
+	}
+	fields := strings.Fields(p.Cmd)
+	base := ""
+	if len(fields) > 0 {
+		base = strings.ToLower(filepath.Base(fields[0]))
+	}
+	lower := strings.ToLower(p.Cmd)
+	trimmedBase := strings.TrimPrefix(base, "-")
+	switch {
+	case terminalAppNameScore(p.Cmd) >= 10 || trimmedBase == "sshd" || strings.HasPrefix(trimmedBase, "sshd:"):
+		return "terminal"
+	case strings.Contains(lower, "itermserver") || strings.Contains(lower, "terminal-server"):
+		return "server"
+	case base == "login" || strings.HasPrefix(base, "login"):
+		return "login"
+	case strings.Contains(lower, "codex app-server") || strings.Contains(lower, "codex-code-mode-host"):
+		return "daemon"
+	case base == "codex":
+		return "agent"
+	case strings.Contains(lower, "skynet-mcp") || strings.Contains(lower, "--mcp=") || strings.Contains(base, "mcp"):
+		return "mcp"
+	case isShellName(base) && !strings.Contains(lower, "-c ") && len(fields) == 1:
+		return "shell"
+	case base == "bash" || base == "sh" || base == "zsh" || strings.HasPrefix(base, "python") || base == "dsh-go":
+		return "tool"
+	default:
+		return "other"
+	}
+}
+
+func isShellName(base string) bool {
+	base = strings.TrimPrefix(base, "-")
+	switch base {
+	case "bash", "zsh", "sh", "fish", "dash", "ksh":
+		return true
+	}
+	return false
+}
+
+func terminalAppNameScore(cmd string) int {
+	_, score := terminalAppName(cmd)
+	return score
 }
 
 func holderAncestorChain(byPID map[int]FocusProc, pid int) []FocusProc {
@@ -293,21 +365,23 @@ func holderAncestorChain(byPID map[int]FocusProc, pid int) []FocusProc {
 	return chain
 }
 
-func holderTTYs(tree []HolderProcess) []string {
+func holderTTYs(tree []HolderNode) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, node := range tree {
-		raw := strings.TrimSpace(node.TTY)
-		if raw == "" || raw == "??" {
-			continue
+	var walk func(nodes []HolderNode)
+	walk = func(nodes []HolderNode) {
+		for _, node := range nodes {
+			raw := strings.TrimSpace(node.TTY)
+			if raw != "" && raw != "??" {
+				if tty := iterm2.NormalizeTTY(raw); tty != "" && !seen[tty] {
+					seen[tty] = true
+					out = append(out, tty)
+				}
+			}
+			walk(node.Children)
 		}
-		tty := iterm2.NormalizeTTY(raw)
-		if tty == "" || seen[tty] {
-			continue
-		}
-		seen[tty] = true
-		out = append(out, tty)
 	}
+	walk(tree)
 	return out
 }
 
@@ -362,18 +436,24 @@ func terminalAppName(cmd string) (string, int) {
 	}
 }
 
-func holderManagedByAgentRun(tree []HolderProcess) bool {
-	for _, node := range tree {
-		fields := strings.Fields(node.Cmd)
-		if len(fields) == 0 {
-			continue
+func holderManagedByAgentRun(tree []HolderNode) bool {
+	var walk func(nodes []HolderNode) bool
+	walk = func(nodes []HolderNode) bool {
+		for _, node := range nodes {
+			fields := strings.Fields(node.Cmd)
+			if len(fields) > 0 {
+				base := strings.ToLower(filepath.Base(fields[0]))
+				if base == "agent-run" || base == "agent-run-serve" {
+					return true
+				}
+			}
+			if walk(node.Children) {
+				return true
+			}
 		}
-		base := strings.ToLower(filepath.Base(fields[0]))
-		if base == "agent-run" || base == "agent-run-serve" {
-			return true
-		}
+		return false
 	}
-	return false
+	return walk(tree)
 }
 
 func signalHolderPID(pid int, sig syscall.Signal) error {

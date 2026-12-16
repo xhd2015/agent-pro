@@ -70,16 +70,57 @@ func TestInspectHolderFindsTerminalAndTree(t *testing.T) {
 	if len(holder.Candidates) != 1 || holder.Candidates[0].SessionID != "iterm-session" {
 		t.Fatalf("candidates=%+v", holder.Candidates)
 	}
-	if len(holder.Tree) != 4 {
-		t.Fatalf("tree=%+v", holder.Tree)
+	if holder.OwnerPid != 5012 {
+		t.Fatalf("ownerPid=%d", holder.OwnerPid)
 	}
-	if holder.Tree[0].PID != 640 || holder.Tree[0].Depth != 0 || holder.Tree[0].Role != "terminal" {
-		t.Fatalf("tree root=%+v", holder.Tree[0])
+	if len(holder.Tree) != 1 {
+		t.Fatalf("roots=%+v", holder.Tree)
 	}
-	last := holder.Tree[len(holder.Tree)-1]
-	if last.PID != 5012 || last.Role != "codex" || last.Depth != 3 {
-		t.Fatalf("tree codex=%+v", last)
+	root := holder.Tree[0]
+	if root.PID != 640 || root.Role != "terminal" || len(root.Children) != 1 {
+		t.Fatalf("tree root=%+v", root)
 	}
+	owner := findHolderNode(root, 5012)
+	if owner == nil || owner.Role != "owner" || !owner.Owner {
+		t.Fatalf("owner node=%+v", owner)
+	}
+	if node := findHolderNode(root, 4810); node == nil || node.Role != "login" {
+		t.Fatalf("login node=%+v", node)
+	}
+	if node := findHolderNode(root, 4821); node == nil || node.Role != "shell" {
+		t.Fatalf("shell node=%+v", node)
+	}
+	// The chain is nested root -> login -> shell -> owner, not flat.
+	chain := []int{root.PID, root.Children[0].PID}
+	cur := root.Children[0]
+	for len(cur.Children) > 0 {
+		cur = cur.Children[0]
+		chain = append(chain, cur.PID)
+	}
+	if len(chain) != 4 || chain[1] != 4810 || chain[2] != 4821 || chain[3] != 5012 {
+		t.Fatalf("chain=%v", chain)
+	}
+}
+
+func findHolderNode(node HolderNode, pid int) *HolderNode {
+	if node.PID == pid {
+		return &node
+	}
+	for i := range node.Children {
+		if found := findHolderNode(node.Children[i], pid); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func flattenHolderTree(nodes []HolderNode) []HolderNode {
+	var out []HolderNode
+	for _, node := range nodes {
+		out = append(out, node)
+		out = append(out, flattenHolderTree(node.Children)...)
+	}
+	return out
 }
 
 func TestInspectHolderReportsOtherTerminals(t *testing.T) {
@@ -108,8 +149,11 @@ func TestInspectHolderReportsOtherTerminals(t *testing.T) {
 	if holder.Terminal != "SSH" {
 		t.Fatalf("terminal=%q", holder.Terminal)
 	}
-	if len(holder.Tree) != 3 || holder.Tree[0].PID != 900 {
+	if len(holder.Tree) != 1 || holder.Tree[0].PID != 900 {
 		t.Fatalf("tree=%+v", holder.Tree)
+	}
+	if holder.Tree[0].Role != "terminal" {
+		t.Fatalf("root role=%q", holder.Tree[0].Role)
 	}
 }
 
@@ -223,5 +267,72 @@ func TestKillHolderRefusesManagedSession(t *testing.T) {
 	}
 	if killed != 0 {
 		t.Fatalf("killed=%d", killed)
+	}
+}
+
+func TestHolderTreeKeepsTrueParentChildOrder(t *testing.T) {
+	home := t.TempDir()
+	id := "019d90cc-bc63-7ea0-be7e-9270c519331f"
+	path := holderRollout(t, home, id)
+	procs := []FocusProc{
+		{PID: 1, PPID: 0, TTY: "??", Cmd: "/sbin/launchd"},
+		{PID: 1250, PPID: 1, TTY: "??", Cmd: "/Applications/iTerm.app/Contents/MacOS/iTerm2"},
+		{PID: 1574, PPID: 1250, TTY: "??", Cmd: "iTermServer-3.6.11 iTerm2-daemon.socket"},
+		{PID: 68201, PPID: 1574, TTY: "ttys020", Cmd: "/usr/bin/login -fpl xhd2015"},
+		{PID: 68234, PPID: 68201, TTY: "ttys020", Cmd: "-bash"},
+		{PID: 69109, PPID: 68234, TTY: "ttys020", Cmd: "codex resume " + id},
+		{PID: 69292, PPID: 69109, TTY: "??", Cmd: "/Users/x/.codex/bin/codex app-server daemon pid-update-loop"},
+		{PID: 12461, PPID: 69292, TTY: "??", Cmd: "codex app-server --managed-daemon"},
+		{PID: 1023, PPID: 12461, TTY: "??", Cmd: "node /opt/homebrew/bin/skynet-mcp --mcp=skynet-base"},
+		{PID: 22999, PPID: 12461, TTY: "??", Cmd: "codex-code-mode-host --listen grpc+stdio://"},
+		{PID: 59470, PPID: 12461, TTY: "??", Cmd: "/opt/homebrew/bin/bash -c python3 tool.py"},
+		{PID: 59487, PPID: 59470, TTY: "??", Cmd: "python3 /tmp/tool.py"},
+		{PID: 65466, PPID: 12461, TTY: "??", Cmd: "node /opt/homebrew/bin/skynet-mcp --mcp=skynet-base"},
+	}
+	holder, err := InspectHolder(home, id, &HolderOpts{
+		ListProcs: func() []FocusProc { return procs },
+		Lsof: func(pid int) []string {
+			if pid == 69109 {
+				return []string{path}
+			}
+			return nil
+		},
+		SkipITerm: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(holder.Tree) != 1 {
+		t.Fatalf("roots=%+v", holder.Tree)
+	}
+	root := holder.Tree[0]
+	if root.PID != 1250 || root.Role != "terminal" {
+		t.Fatalf("root=%+v", root)
+	}
+	appServer := findHolderNode(root, 12461)
+	if appServer == nil || appServer.Role != "daemon" || len(appServer.Children) != 4 {
+		t.Fatalf("app-server=%+v", appServer)
+	}
+	var childPIDs []int
+	for _, child := range appServer.Children {
+		childPIDs = append(childPIDs, child.PID)
+	}
+	if want := []int{1023, 22999, 59470, 65466}; len(childPIDs) != len(want) ||
+		childPIDs[0] != want[0] || childPIDs[1] != want[1] || childPIDs[2] != want[2] || childPIDs[3] != want[3] {
+		t.Fatalf("children=%v want %v", childPIDs, want)
+	}
+	tool := findHolderNode(root, 59470)
+	if tool == nil || tool.Role != "tool" || len(tool.Children) != 1 || tool.Children[0].PID != 59487 {
+		t.Fatalf("tool chain=%+v", tool)
+	}
+	if mcp := findHolderNode(root, 1023); mcp == nil || mcp.Role != "mcp" {
+		t.Fatalf("mcp=%+v", mcp)
+	}
+	if host := findHolderNode(root, 22999); host == nil || host.Role != "daemon" {
+		t.Fatalf("code-mode-host=%+v", host)
+	}
+	owner := findHolderNode(root, 69109)
+	if owner == nil || !owner.Owner || owner.Role != "owner" {
+		t.Fatalf("owner=%+v", owner)
 	}
 }
