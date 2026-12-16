@@ -226,6 +226,32 @@ func (r *Registry) Transcript(ctx context.Context, sourceID, sessionID string, q
 	return reader.Transcript(ctx, sessionID, q)
 }
 
+// PrimeTranscript builds and stores one opening page synchronously. It exists
+// for callers that already have the listing and want the next open warm, and
+// for tests; a normal open never blocks on a build.
+func (r *Registry) PrimeTranscript(ctx context.Context, sourceID, sessionID string) (sessiontranscript.Page, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiontranscript.Page{}, err
+	}
+	reader, ok := adapter.(TranscriptReader)
+	if !ok {
+		return sessiontranscript.Page{}, fmt.Errorf("%w: transcript for %s", ErrUnsupportedRunner, sourceID)
+	}
+	page, err := reader.Transcript(ctx, sessionID, sessiontranscript.Query{Opening: true, IncludeTools: true, Tail: 400})
+	if err != nil {
+		return sessiontranscript.Page{}, err
+	}
+	revision := page.Revision
+	if rev, ok := adapter.(TranscriptRevisioner); ok {
+		if fresh, rerr := rev.TranscriptRevision(sessionID); rerr == nil {
+			revision = fresh
+		}
+	}
+	r.warmer.SetPage(sourceID, sessionID, page, revision)
+	return page, nil
+}
+
 // ObserveTranscripts feeds one listing's product states to the warm state
 // machine. The cacheable predicate is the product's policy.
 func (r *Registry) ObserveTranscripts(entries []sessiontranscript.Observed) {
