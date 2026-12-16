@@ -31,14 +31,14 @@ type eventMsgPayload struct {
 }
 
 type responseItemPayload struct {
-	Type             string `json:"type"`
-	Name             string `json:"name"`
-	Arguments        string `json:"arguments"`
-	Input            string `json:"input"`
-	CallID           string `json:"call_id"`
-	Output           string `json:"output"`
-	EncryptedContent string `json:"encrypted_content"`
-	Text             string `json:"text"`
+	Type             string          `json:"type"`
+	Name             string          `json:"name"`
+	Arguments        string          `json:"arguments"`
+	Input            string          `json:"input"`
+	CallID           string          `json:"call_id"`
+	Output           json.RawMessage `json:"output"`
+	EncryptedContent string          `json:"encrypted_content"`
+	Text             string          `json:"text"`
 	// Summary and Content are arrays of content blocks, not strings: a reasoning
 	// row carries `summary: [{"type":"text","text":"..."}]` or `[]`, and every
 	// sampled rollout has the array shape. Declaring Summary as a string made
@@ -142,7 +142,7 @@ func responseItemToTraceLines(payload json.RawMessage) []string {
 			},
 		})}
 	case "function_call_output":
-		output := p.Output
+		output := responseItemOutputText(p)
 		if output == "" {
 			return nil
 		}
@@ -210,6 +210,38 @@ func extractExecCommand(arguments string) string {
 		return ""
 	}
 	return strings.TrimSpace(args.Cmd)
+}
+
+// responseItemOutputText reads a tool result's output. Codex writes a plain
+// string in older rollouts and an array of content blocks in newer ones; both
+// are the same text and neither may be dropped by a single-typed field.
+func responseItemOutputText(p responseItemPayload) string {
+	raw := strings.TrimSpace(string(p.Output))
+	if raw == "" || raw == "null" {
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(p.Output, &text); err == nil {
+		return strings.TrimSpace(text)
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(p.Output, &blocks); err == nil {
+		var b strings.Builder
+		for _, block := range blocks {
+			if block.Text == "" {
+				continue
+			}
+			b.WriteString(block.Text)
+		}
+		if out := strings.TrimSpace(b.String()); out != "" {
+			return out
+		}
+		return ""
+	}
+	return ""
 }
 
 func extractPatchPath(input string) string {
@@ -487,7 +519,7 @@ func countDisplayableResponseItem(payload json.RawMessage) int {
 		}
 		return 1
 	case "function_call_output":
-		if strings.TrimSpace(p.Output) == "" {
+		if strings.TrimSpace(responseItemOutputText(p)) == "" {
 			return 0
 		}
 		return 1

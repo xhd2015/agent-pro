@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -100,6 +101,15 @@ type ChatMessage struct {
 	// inferring a state from a missing price.
 	Pending   bool      `json:"pending"`
 	Timestamp time.Time `json:"-"`
+
+	// Tool call detail, kept on the row until ToolPart asks for it. The row's
+	// Text is only the short summary a transcript line draws; the full input and
+	// the result stay out of the polling payload.
+	callID     string
+	argsText   string
+	resultText string
+	resultAt   time.Time
+	toolState  string
 }
 
 // MessagesResult is the outcome of Messages.
@@ -532,11 +542,22 @@ func loadChatMessagesFromRollout(path string) ([]ChatMessage, error) {
 
 	sc := newRolloutScanner(f)
 	var out []ChatMessage
+	toolIndex := map[string]int{}
 	for sc.Scan() {
 		line := sc.Text()
 		msg, ok := chatMessageFromRolloutLine(line, channels)
 		if !ok {
+			if callID, output, at, state, isOutput := toolOutputFromRolloutLine(line); isOutput {
+				if idx, found := toolIndex[callID]; found {
+					out[idx].resultText = output
+					out[idx].resultAt = at
+					out[idx].toolState = state
+				}
+			}
 			continue
+		}
+		if msg.Kind == MessageKindTool && msg.callID != "" {
+			toolIndex[msg.callID] = len(out)
 		}
 		out = append(out, msg)
 	}
@@ -544,6 +565,130 @@ func loadChatMessagesFromRollout(path string) ([]ChatMessage, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// toolOutputFromRolloutLine reads one tool result row and associates it with
+// its call by call_id. It is not a chat row of its own: the detail card opens
+// the call and shows both halves.
+func toolOutputFromRolloutLine(line string) (callID, output string, at time.Time, state string, ok bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return "", "", time.Time{}, "", false
+	}
+	var row struct {
+		Type      string          `json:"type"`
+		Timestamp string          `json:"timestamp"`
+		Payload   json.RawMessage `json:"payload"`
+	}
+	if json.Unmarshal([]byte(trimmed), &row) != nil || row.Type != "response_item" {
+		return "", "", time.Time{}, "", false
+	}
+	var p responseItemPayload
+	if json.Unmarshal(row.Payload, &p) != nil {
+		return "", "", time.Time{}, "", false
+	}
+	switch p.Type {
+	case "function_call_output", "custom_tool_call_output":
+	default:
+		return "", "", time.Time{}, "", false
+	}
+	callID = strings.TrimSpace(p.CallID)
+	if callID == "" {
+		return "", "", time.Time{}, "", false
+	}
+	output = responseItemOutputText(p)
+	if output == "" {
+		return "", "", time.Time{}, "", false
+	}
+	at = parseRolloutTimestamp(row.Timestamp)
+	if codexToolOutputIsError(output) {
+		state = "error"
+	} else {
+		state = "ok"
+	}
+	return callID, output, at, state, true
+}
+
+func codexToolOutputIsError(output string) bool {
+	trimmed := strings.TrimSpace(output)
+	if strings.HasPrefix(strings.ToLower(trimmed), "error:") {
+		return true
+	}
+	for _, match := range exitCodeRe.FindAllStringSubmatch(output, -1) {
+		if len(match) > 1 && match[1] != "0" && match[1] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+var exitCodeRe = regexp.MustCompile(`"exit_code"\s*:\s*([0-9]+)`)
+
+// toolArgsMetadata records the call's address and full input on a tool row.
+func toolArgsMetadata(msg *ChatMessage, callID, args string) {
+	msg.callID = strings.TrimSpace(callID)
+	msg.argsText = args
+	msg.toolState = "running"
+}
+
+// execCommandRe extracts the cmd string from Codex's exec custom tool call,
+// whose input is a JavaScript snippet calling tools.exec_command({cmd: "..."}).
+var execCommandRe = regexp.MustCompile(`(?s)tools\.exec_command\s*\(\s*\{(?:[^{}]|\{[^{}]*\})*?cmd\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
+
+// execSummary is the one-line summary a transcript draws for an exec call:
+// the real shell command (the model's JS wrapper stays in Parameters), plus
+// how many commands the script ran when there is more than one.
+func execSummary(input string) string {
+	matches := execCommandRe.FindAllStringSubmatch(input, -1)
+	var cmds []string
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+		cmd := strings.TrimSpace(jsStringValue(match[1]))
+		if cmd != "" {
+			cmds = append(cmds, flattenExecWhitespace(cmd))
+		}
+	}
+	if len(cmds) == 0 {
+		first := ""
+		for _, line := range strings.Split(input, "\n") {
+			if text := strings.TrimSpace(line); text != "" {
+				first = text
+				break
+			}
+		}
+		return flattenExecWhitespace(first)
+	}
+	summary := cmds[0]
+	if len(cmds) > 1 {
+		summary += " +" + strconv.Itoa(len(cmds)-1)
+	}
+	return summary
+}
+
+func jsStringValue(lit string) string {
+	lit = strings.TrimSpace(lit)
+	if len(lit) < 2 {
+		return lit
+	}
+	if lit[0] == '"' {
+		if value, err := strconv.Unquote(lit); err == nil {
+			return value
+		}
+		return strings.Trim(lit, "\"")
+	}
+	if lit[0] == '\'' {
+		inner := lit[1 : len(lit)-1]
+		inner = strings.ReplaceAll(inner, `\'`, `'`)
+		inner = strings.ReplaceAll(inner, `\\`, `\`)
+		return inner
+	}
+	return lit
+}
+
+func flattenExecWhitespace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }
 
 func chatMessageFromRolloutLine(line string, channels rolloutChatChannels) (ChatMessage, bool) {
@@ -656,24 +801,38 @@ func chatMessageFromRolloutLine(line string, channels rolloutChatChannels) (Chat
 			if detail == "" {
 				detail = strings.TrimSpace(p.Input)
 			}
+			summary := detail
+			if name == "exec_command" {
+				if cmd := extractExecCommand(detail); cmd != "" {
+					summary = flattenExecWhitespace(cmd)
+				}
+			}
 			raw := name
-			if detail != "" {
-				raw = name + " " + detail
+			if summary != "" {
+				raw = name + " " + summary
 			}
 			body, trunc := capMessageBody(raw, MessagesCapTool)
-			return ChatMessage{Kind: MessageKindTool, Text: body, Truncated: trunc, Tool: name, Timestamp: ts}, true
+			msg := ChatMessage{Kind: MessageKindTool, Text: body, Truncated: trunc, Tool: name, Timestamp: ts}
+			toolArgsMetadata(&msg, p.CallID, detail)
+			return msg, true
 		case "custom_tool_call":
 			name := strings.TrimSpace(p.Name)
 			if name == "" {
 				name = "tool"
 			}
 			detail := strings.TrimSpace(p.Input)
+			summary := detail
+			if name == "exec" {
+				summary = execSummary(detail)
+			}
 			raw := name
-			if detail != "" {
-				raw = name + " " + detail
+			if summary != "" {
+				raw = name + " " + summary
 			}
 			body, trunc := capMessageBody(raw, MessagesCapTool)
-			return ChatMessage{Kind: MessageKindTool, Text: body, Truncated: trunc, Tool: name, Timestamp: ts}, true
+			msg := ChatMessage{Kind: MessageKindTool, Text: body, Truncated: trunc, Tool: name, Timestamp: ts}
+			toolArgsMetadata(&msg, p.CallID, detail)
+			return msg, true
 		default:
 			return ChatMessage{}, false
 		}

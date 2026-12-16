@@ -228,7 +228,7 @@ func translateResponseItem(payload json.RawMessage, at int64) (string, int64, js
 	case "function_call_output", "custom_tool_call_output":
 		return EventToolResult, at, objectJSON(map[string]any{
 			"callId": strings.TrimSpace(p.CallID),
-			"output": p.Output,
+			"output": responseItemOutputText(p),
 		}), true
 
 	case "reasoning":
