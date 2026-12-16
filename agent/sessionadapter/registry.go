@@ -4,7 +4,40 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 )
+
+// ConsumerProvider is the optional half a runner factory implements to hand the
+// registry the folds that runner's sources need. The set is owned by the runner
+// package, never by a caller: eluc registers no runner-specific fold.
+type ConsumerProvider interface {
+	Consumers() []consumers.Consumer
+}
+
+// LegacyConsumerProvider lets a runner name fold IDs it used before they moved
+// here, so the registry can drop their stale cache records once.
+type LegacyConsumerProvider interface {
+	LegacyConsumers() []string
+}
+
+func validateConsumerSet(kind string, set []consumers.Consumer) error {
+	seen := map[string]bool{}
+	for _, consumer := range set {
+		if consumer == nil {
+			return fmt.Errorf("sessionadapter: runner %q has a nil consumer", kind)
+		}
+		id := strings.TrimSpace(consumer.ID())
+		if !strings.HasPrefix(id, kind+"/") {
+			return fmt.Errorf("sessionadapter: runner %q consumer id %q must be prefixed %q", kind, id, kind+"/")
+		}
+		if seen[id] {
+			return fmt.Errorf("sessionadapter: runner %q registers duplicate consumer %q", kind, id)
+		}
+		seen[id] = true
+	}
+	return nil
+}
 
 // Options configures a Registry.
 type Options struct {
@@ -30,6 +63,9 @@ type Registry struct {
 	factories map[string]Factory
 	adapters  map[string]Adapter
 	activity  ActivityFunc
+
+	consumerSets    map[string][]consumers.Consumer
+	legacyConsumers map[string][]string
 }
 
 // New builds a registry from sources and factories. Duplicate source ids,
@@ -54,6 +90,22 @@ func New(opts Options) (*Registry, error) {
 			return nil, fmt.Errorf("sessionadapter: duplicate factory for runner %q", kind)
 		}
 		r.factories[kind] = factory
+		if provider, ok := factory.(ConsumerProvider); ok {
+			set := provider.Consumers()
+			if err := validateConsumerSet(kind, set); err != nil {
+				return nil, err
+			}
+			if r.consumerSets == nil {
+				r.consumerSets = map[string][]consumers.Consumer{}
+			}
+			r.consumerSets[kind] = append([]consumers.Consumer(nil), set...)
+		}
+		if legacy, ok := factory.(LegacyConsumerProvider); ok {
+			if r.legacyConsumers == nil {
+				r.legacyConsumers = map[string][]string{}
+			}
+			r.legacyConsumers[kind] = append([]string(nil), legacy.LegacyConsumers()...)
+		}
 	}
 	for _, src := range opts.Sources {
 		src = src.Normalize()
@@ -118,4 +170,25 @@ func (r *Registry) Adapter(sourceID string) (Adapter, error) {
 	}
 	r.adapters[id] = adapter
 	return adapter, nil
+}
+
+// ConsumerSets returns the runner-owned fold sets, keyed by runner kind. The
+// caller passes them to sessionregistry.Options.RunnerConsumers; it never names
+// a runner or a fold itself.
+func (r *Registry) ConsumerSets() map[string][]consumers.Consumer {
+	out := make(map[string][]consumers.Consumer, len(r.consumerSets))
+	for kind, set := range r.consumerSets {
+		out[kind] = append([]consumers.Consumer(nil), set...)
+	}
+	return out
+}
+
+// LegacyConsumers returns the old fold IDs each runner wants dropped from its
+// source cache after the move.
+func (r *Registry) LegacyConsumers() map[string][]string {
+	out := make(map[string][]string, len(r.legacyConsumers))
+	for kind, ids := range r.legacyConsumers {
+		out[kind] = append([]string(nil), ids...)
+	}
+	return out
 }

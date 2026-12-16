@@ -30,6 +30,25 @@ const (
 // may decode, so a click costs a bounded amount of work.
 const beforeSeqGrowSteps = 4
 
+// Per-cursor limits. A cached cursor keeps only the newest rows of its window:
+// rows and retained bytes both have a hard cap, and older pages are read as
+// bounded, stateless segments ending at the offset the cursor already decoded.
+// Without these a cursor could grow to the whole log while the user pages
+// backwards, which is exactly how a 1.2GB transcript turned into a 2GB RSS
+// spike.
+var (
+	// viewTailMaxRows bounds how many projected rows one cursor keeps.
+	viewTailMaxRows = 4096
+	// viewTailMaxRetained bounds the text and struct overhead one cursor keeps.
+	viewTailMaxRetained = 8 << 20
+	// viewTailMaxWindow bounds one cold suffix window for plain JSONL.
+	viewTailMaxWindow int64 = 8 << 20
+	// viewTailPageWindow bounds one earlier-page segment.
+	viewTailPageWindow int64 = 2 << 20
+	// viewTailMaxBackSegments bounds how many earlier segments one page reads.
+	viewTailMaxBackSegments = 4
+)
+
 type viewTailCursor struct {
 	selected  artifact
 	path      string
@@ -72,6 +91,15 @@ type viewTailCursor struct {
 	// the view is rebuilt and read by the cache's byte budget, so eviction does
 	// not have to walk every row on every insert.
 	retained int
+	// droppedOld records that trimTail dropped older rows from this cursor's
+	// window. An earlier page then re-reads from the decoded end so those rows
+	// come back from their line boundary.
+	droppedOld bool
+	// olderAnchorSeq/olderAnchorEnd remember where the last earlier page
+	// stopped scanning, so paging backwards advances from there instead of
+	// re-scanning from the end of the log on every click.
+	olderAnchorSeq int64
+	olderAnchorEnd int64
 }
 
 // viewTailFlight is one in-flight load of one log, and the waiters parked on it.
@@ -83,10 +111,11 @@ type viewTailCursor struct {
 // forever. `once` makes the close idempotent so the epilogue can be deferred
 // without risking a double close.
 type viewTailFlight struct {
-	done chan struct{}
-	once sync.Once
-	view *View
-	err  error
+	done   chan struct{}
+	once   sync.Once
+	view   *View
+	cursor *viewTailCursor
+	err    error
 }
 
 // settle publishes the outcome and wakes the waiters. Safe to call more than
@@ -120,6 +149,10 @@ var ViewTailReads atomic.Int64
 // more than coldTailMaxWindow, or a window held no frame boundary.
 var ViewTailFullFallbacks atomic.Int64
 
+// ViewTailReadBytes counts the bytes a bounded suffix window decoded. Tests use
+// it to prove a cold read stays inside the window instead of reading the log.
+var ViewTailReadBytes atomic.Int64
+
 func resetViewTails() {
 	viewTails.mu.Lock()
 	viewTails.cache = map[string]*viewTailCursor{}
@@ -127,6 +160,7 @@ func resetViewTails() {
 	viewTails.mu.Unlock()
 	ViewTailReads.Store(0)
 	ViewTailFullFallbacks.Store(0)
+	ViewTailReadBytes.Store(0)
 	TailFullFallbacks.Store(0)
 }
 
@@ -137,7 +171,8 @@ func (s *Store) ViewTail(id string, keep int) (*View, error) {
 		keep = 50
 	}
 	want := func(c *viewTailCursor) bool { return len(c.rows) >= keep }
-	return s.viewTail(id, keep, want, false)
+	view, _, err := s.viewTail(id, keep, want, false)
+	return view, err
 }
 
 // ViewTailBefore returns the projection that holds at least keep rows older
@@ -154,21 +189,196 @@ func (s *Store) ViewTailBefore(id string, beforeSeq int64, keep int, eligible fu
 	if eligible == nil {
 		eligible = func(Message) bool { return true }
 	}
-	want := func(c *viewTailCursor) bool { return c.olderRows(beforeSeq, eligible) >= keep }
-	return s.viewTail(id, keep, want, true)
-}
-
-func (s *Store) viewTail(id string, keep int, want func(*viewTailCursor) bool, windowed bool) (*View, error) {
-	selected, err := s.lookupArtifact(id)
+	view, cur, err := s.viewTail(id, keep, func(c *viewTailCursor) bool { return len(c.rows) > 0 }, false)
 	if err != nil {
 		return nil, err
+	}
+	if cur == nil || cur.olderRows(beforeSeq, eligible) >= keep {
+		return view, nil
+	}
+	return s.olderView(cur, beforeSeq, keep, eligible)
+}
+
+// olderView answers one earlier page from bounded segments read backwards from
+// the cursor's decoded end. The segments are merged into a temporary copy only
+// so an ask in the earlier rows still finds the answer that lives in the newer
+// rows; nothing is prepended into the cached cursor, which stays bounded while
+// the user pages to the head.
+func (s *Store) olderView(cur *viewTailCursor, beforeSeq int64, keep int, eligible func(Message) bool) (*View, error) {
+	a := cur.selected
+	comb := *cur
+	if cur.byCall != nil {
+		comb.byCall = make(map[string]*Ask, len(cur.byCall))
+		for k, v := range cur.byCall {
+			comb.byCall[k] = v
+		}
+	}
+	if cur.byCallAt != nil {
+		comb.byCallAt = make(map[string]int, len(cur.byCallAt))
+		for k, v := range cur.byCallAt {
+			comb.byCallAt[k] = v
+		}
+	}
+	if cur.answers != nil {
+		comb.answers = make(map[string][]AskAnswer, len(cur.answers))
+		for k, v := range cur.answers {
+			comb.answers[k] = v
+		}
+	}
+	if cur.toolResults != nil {
+		comb.toolResults = make(map[string]toolFact, len(cur.toolResults))
+		for k, v := range cur.toolResults {
+			comb.toolResults[k] = v
+		}
+	}
+	end := cur.start
+	if cur.droppedOld {
+		end = cur.offset
+	}
+	if cur.olderAnchorEnd > 0 && beforeSeq < cur.olderAnchorSeq && cur.olderAnchorEnd < end {
+		end = cur.olderAnchorEnd
+	}
+	segments := 0
+	more := false
+	for segments < viewTailMaxBackSegments && end > 0 {
+		window := viewTailPageWindow
+		if window > end {
+			window = end
+		}
+		var start int64
+		if end <= viewTailMaxWindow {
+			window = end
+			start = 0
+		} else if a.encoding == "zstd" {
+			found, ok, err := frameStartBefore(a.path, end, window)
+			if err != nil {
+				return nil, err
+			}
+			if ok && found < end {
+				start = found
+			}
+		} else {
+			var err error
+			start, err = lineStartBefore(a.path, end-window)
+			if err != nil {
+				return nil, err
+			}
+			if start > end {
+				start = 0
+			}
+		}
+		if end-start > viewTailMaxWindow {
+			// A single giant line: never decode more than the cap.
+			start = end - viewTailMaxWindow
+		}
+		probe := &viewTailCursor{
+			selected:  a,
+			path:      a.path,
+			offset:    start,
+			start:     start,
+			summary:   cur.summary,
+			header:    start > 0,
+			resyncSeq: start > 0,
+			truncated: start > 0,
+		}
+		ViewTailReads.Add(1)
+		if err := probe.readRange(a, start, end); err != nil {
+			return nil, err
+		}
+		if cur.droppedOld && segments == 0 {
+			filtered := probe.rows[:0]
+			for i := range probe.rows {
+				if probe.rows[i].Seq < beforeSeq {
+					filtered = append(filtered, probe.rows[i])
+				}
+			}
+			probe.rows = filtered
+		}
+		comb.prepend(probe)
+		segments++
+		count := 0
+		for i := range comb.rows {
+			if comb.rows[i].Seq < beforeSeq && eligible(comb.rows[i]) {
+				count++
+			}
+		}
+		if count >= keep {
+			more = start > 0
+			break
+		}
+		if start <= 0 {
+			end = 0
+			more = false
+			break
+		}
+		end = start
+		more = true
+	}
+	comb.truncated = more
+	comb.olderAnchorSeq = beforeSeq
+	comb.olderAnchorEnd = end
+	comb.droppedOld = true
+	// A page that fits the cursor caps becomes the cursor's new window, so a
+	// repeat request and a later append reuse it instead of re-reading. Pages
+	// larger than the caps stay ephemeral: that is what keeps paging to the head
+	// bounded on a huge log.
+	if len(comb.rows) <= viewTailMaxRows && comb.estimateRetained() <= viewTailMaxRetained {
+		comb.rebuild(0)
+		viewTails.mu.Lock()
+		if viewTails.cache[comb.path] == cur {
+			*cur = comb
+		}
+		viewTails.mu.Unlock()
+		return comb.view, nil
+	}
+	rows := make([]Message, 0, len(comb.rows))
+	for i := range comb.rows {
+		if comb.rows[i].Seq < beforeSeq {
+			rows = append(rows, comb.rows[i])
+		}
+	}
+	if len(rows) > viewTailMaxRows {
+		rows = append([]Message(nil), rows[len(rows)-viewTailMaxRows:]...)
+		more = true
+	}
+	viewTails.mu.Lock()
+	if viewTails.cache[cur.path] == cur {
+		cur.olderAnchorSeq = beforeSeq
+		cur.olderAnchorEnd = end
+		cur.droppedOld = true
+	}
+	viewTails.mu.Unlock()
+	view := *cur.view
+	view.Rows = rows
+	view.Truncated = more
+	return &view, nil
+}
+
+// estimateRetained is retainedBytes for a cursor that has not rebuilt its View
+// yet (an older page merged into a copy).
+func (c *viewTailCursor) estimateRetained() int {
+	total := 0
+	for i := range c.rows {
+		row := &c.rows[i]
+		total += len(row.Text) + len(row.Sum) + len(row.Tool) + len(row.Kind) + 120
+	}
+	for _, todo := range c.todos {
+		total += len(todo.Content) + len(todo.Status) + 40
+	}
+	return total
+}
+
+func (s *Store) viewTail(id string, keep int, want func(*viewTailCursor) bool, windowed bool) (*View, *viewTailCursor, error) {
+	selected, err := s.lookupArtifact(id)
+	if err != nil {
+		return nil, nil, err
 	}
 	info, err := os.Lstat(selected.path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("selected artifact is not a regular file")
+		return nil, nil, fmt.Errorf("selected artifact is not a regular file")
 	}
 	size := info.Size()
 	key := selected.path
@@ -178,33 +388,23 @@ func (s *Store) viewTail(id string, keep int, want func(*viewTailCursor) bool, w
 		if cur != nil && (cur.path != selected.path || size < cur.size) {
 			cur = nil
 		}
-		// A loader outside the lock mutates the cached cursor, so only a key
-		// with no in-flight load may be inspected or served here.
 		if flight, busy := viewTails.inflight[key]; busy {
 			viewTails.mu.Unlock()
 			<-flight.done
-			// A concurrent load may have kept a narrower window than this
-			// caller needs; retry so the request still gets its older rows.
 			if attempt >= 1 {
-				return flight.view, flight.err
+				return flight.view, flight.cursor, flight.err
 			}
 			continue
 		}
-		if cur != nil && cur.size == size && cur.view != nil && (!windowed || want(cur)) {
+		if cur != nil && cur.size == size && cur.view != nil && (!windowed || want == nil || want(cur)) {
 			cur.lastUsed = viewTailClock.Add(1)
 			view := cur.view
 			viewTails.mu.Unlock()
-			return view, nil
+			return view, cur, nil
 		}
 		flight := &viewTailFlight{done: make(chan struct{})}
 		viewTails.inflight[key] = flight
 		viewTails.mu.Unlock()
-		// Every way out of this load releases the flight, including a panic.
-		// Writing the release at the end instead is what let a recovered panic
-		// leave the entry behind with its `done` unclosed, and every later reader
-		// of this one log then waited on that channel until its client gave up.
-		// A panicking load publishes no view: the waiters retry and build it
-		// themselves, which is the same answer the error path gives.
 		defer func() {
 			viewTails.mu.Lock()
 			if viewTails.inflight[key] == flight {
@@ -223,13 +423,6 @@ func (s *Store) viewTail(id string, keep int, want func(*viewTailCursor) bool, w
 			if built.size != size {
 				loadErr = built.appendTo(selected, size, keep)
 			}
-			if loadErr == nil && windowed && !want(built) {
-				_, loadErr = built.growBackward(selected, size, want)
-				if loadErr == nil {
-					built.size = size
-					built.rebuild(keep)
-				}
-			}
 		}
 		var view *View
 		if loadErr == nil {
@@ -238,21 +431,18 @@ func (s *Store) viewTail(id string, keep int, want func(*viewTailCursor) bool, w
 			viewTails.mu.Unlock()
 			view = built.view
 		} else {
-			// A half-applied cursor must not be reused: drop it so the next
-			// request rebuilds from the file instead of double-appending.
 			viewTails.mu.Lock()
 			if viewTails.cache[key] == built {
 				delete(viewTails.cache, key)
 			}
 			viewTails.mu.Unlock()
 		}
-		// Publish the outcome and leave the release to the deferred epilogue, so
-		// this return and the panic path release the flight the same way.
 		viewTails.mu.Lock()
 		flight.view = view
+		flight.cursor = built
 		flight.err = loadErr
 		viewTails.mu.Unlock()
-		return view, loadErr
+		return view, built, loadErr
 	}
 }
 
@@ -304,8 +494,15 @@ func coldViewTail(a artifact, size int64, keep int, want func(*viewTailCursor) b
 		path:     a.path,
 		summary:  Summary{Path: a.path, Encoding: a.encoding, FormatVersion: int(a.version), Outcome: "empty"},
 	}
+	if want == nil {
+		want = func(c *viewTailCursor) bool { return len(c.rows) > 0 }
+	}
 	if a.encoding == "zstd" && size > coldTailMin {
 		if err := cur.coldZstd(a, size, want); err != nil {
+			return nil, err
+		}
+	} else if size > viewTailMaxWindow {
+		if err := cur.coldPlain(a, size, want); err != nil {
 			return nil, err
 		}
 	} else {
@@ -319,6 +516,100 @@ func coldViewTail(a artifact, size int64, keep int, want func(*viewTailCursor) b
 	cur.size = size
 	cur.rebuild(keep)
 	return cur, nil
+}
+
+// coldPlain decodes a bounded suffix of a plain JSONL log, aligned to a line
+// boundary. It is the plain counterpart of coldZstd: without it a large plain
+// log was read into one buffer and decoded whole.
+func (c *viewTailCursor) coldPlain(a artifact, size int64, want func(*viewTailCursor) bool) error {
+	base, err := recentSummary(a)
+	if err != nil {
+		return err
+	}
+	c.summary = base
+	c.header = true
+	window := int64(coldTailWindow)
+	for {
+		if window > viewTailMaxWindow {
+			window = viewTailMaxWindow
+		}
+		if window > size {
+			window = size
+		}
+		target := size - window
+		start, err := lineStartBefore(a.path, target)
+		if err != nil {
+			return err
+		}
+		if start > 0 || target == 0 {
+			probe := &viewTailCursor{
+				selected:  a,
+				path:      a.path,
+				offset:    start,
+				start:     start,
+				summary:   base,
+				header:    start > 0,
+				resyncSeq: start > 0,
+				truncated: start > 0,
+			}
+			if err := probe.readRange(a, start, size); err != nil {
+				return err
+			}
+			ViewTailReadBytes.Add(size - start)
+			if want(probe) || window == size || (len(probe.rows) > 0 && window >= viewTailMaxWindow) {
+				*c = *probe
+				return nil
+			}
+		}
+		next, ok := widenWindow(window, viewTailMaxWindow, size)
+		if !ok {
+			break
+		}
+		window = next
+	}
+	// No line boundary in any bounded window: return an empty truncated window
+	// rather than reading the whole log.
+	c.summary = base
+	c.header = true
+	c.truncated = true
+	c.start = size
+	c.offset = size
+	return nil
+}
+
+// lineStartBefore returns the file offset at the start of the line containing
+// target (or the first line after target when target lands mid-line). It reads
+// backwards in bounded chunks and never loads the file.
+func lineStartBefore(path string, target int64) (int64, error) {
+	if target <= 0 {
+		return 0, nil
+	}
+	f, err := openArtifact(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	const chunk = 64 << 10
+	pos := target
+	buf := make([]byte, chunk)
+	for pos > 0 {
+		n := int64(chunk)
+		if n > pos {
+			n = pos
+		}
+		from := pos - n
+		read, err := f.ReadAt(buf[:n], from)
+		if err != nil && err != io.EOF {
+			return 0, err
+		}
+		for i := read - 1; i >= 0; i-- {
+			if buf[i] == '\n' {
+				return from + int64(i) + 1, nil
+			}
+		}
+		pos = from
+	}
+	return 0, nil
 }
 
 func (c *viewTailCursor) coldZstd(a artifact, size int64, want func(*viewTailCursor) bool) error {
@@ -565,9 +856,71 @@ func (c *viewTailCursor) appendTo(a artifact, size int64, keep int) error {
 	return nil
 }
 
+// trimTail keeps only the newest rows that fit the per-cursor caps. Dropped
+// rows are not remembered: a later page re-reads them from their line boundary
+// (olderView), which is what keeps memory bounded while paging to the head.
+func (c *viewTailCursor) trimTail() {
+	if len(c.rows) == 0 {
+		return
+	}
+	kept := 0
+	bytes := 0
+	for i := len(c.rows) - 1; i >= 0; i-- {
+		row := &c.rows[i]
+		n := len(row.Text) + len(row.Sum) + len(row.Tool) + len(row.Kind) + 120
+		if kept+1 > viewTailMaxRows || bytes+n > viewTailMaxRetained {
+			break
+		}
+		bytes += n
+		kept++
+	}
+	drop := len(c.rows) - kept
+	if drop <= 0 {
+		return
+	}
+	rows := make([]Message, kept)
+	copy(rows, c.rows[drop:])
+	c.rows = rows
+	if c.byCallAt != nil {
+		next := make(map[string]int, len(c.byCallAt))
+		for id, at := range c.byCallAt {
+			if at >= drop {
+				next[id] = at - drop
+			} else {
+				delete(c.byCall, id)
+			}
+		}
+		c.byCallAt = next
+	}
+	if c.jobs != nil {
+		if c.jobs.at != nil {
+			next := make(map[string]int, len(c.jobs.at))
+			for id, at := range c.jobs.at {
+				if at >= drop {
+					next[id] = at - drop
+				}
+			}
+			c.jobs.at = next
+		}
+		if c.jobs.calls != nil {
+			next := make(map[string]int, len(c.jobs.calls))
+			for id, at := range c.jobs.calls {
+				if at >= drop {
+					next[id] = at - drop
+				}
+			}
+			c.jobs.calls = next
+		}
+	}
+	c.truncated = true
+	c.pinned = false
+	c.droppedOld = true
+}
+
 // rebuild only assembles the cached projection; the per-event folding happened
 // in applyEvent, so a poll over a growing log stays O(1).
 func (c *viewTailCursor) rebuild(keep int) {
+	c.trimTail()
 	c.summary.SizeBytes = c.size
 	c.pinned = true
 	c.view = &View{

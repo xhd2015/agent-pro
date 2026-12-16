@@ -327,8 +327,9 @@ func TestCodexTitleFallsBackToTheOpeningMessage(t *testing.T) {
 	id := "019dce5b-74dd-7e81-9dff-a9715d58831f"
 	codexHome(t, home, id, "", "task_complete")
 	registry := New(Options{
-		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
-		CacheRoot: t.TempDir(),
+		Sources:         []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot:       t.TempDir(),
+		RunnerConsumers: map[string][]dshconsumers.Consumer{"codex": {codexTitle()}},
 	})
 	warmRegistry(t, registry)
 	rows, err := registry.List("codex", 10)
@@ -375,8 +376,9 @@ func TestCodexTitleSkipsTheInjectedPreamble(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := New(Options{
-		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
-		CacheRoot: t.TempDir(),
+		Sources:         []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot:       t.TempDir(),
+		RunnerConsumers: map[string][]dshconsumers.Consumer{"codex": {codexTitle()}},
 	})
 	warmRegistry(t, registry)
 	got, err := registry.List("codex", 10)
@@ -448,8 +450,9 @@ func TestCodexTitleKeepsLookingPastSeveralEnvelopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := New(Options{
-		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
-		CacheRoot: t.TempDir(),
+		Sources:         []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot:       t.TempDir(),
+		RunnerConsumers: map[string][]dshconsumers.Consumer{"codex": {codexTitle()}},
 	})
 	warmRegistry(t, registry)
 	got, err := registry.List("codex", 10)

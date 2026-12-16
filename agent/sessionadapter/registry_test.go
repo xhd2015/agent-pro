@@ -3,7 +3,10 @@ package sessionadapter
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+
+	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 )
@@ -125,5 +128,46 @@ func TestRegistryRefusesAnAdapterBoundToAnotherSource(t *testing.T) {
 	}
 	if _, err := registry.Adapter("dsh"); err == nil {
 		t.Fatal("accepted an adapter that reported another source")
+	}
+}
+
+type consumerFactory struct {
+	kind   string
+	set    []consumers.Consumer
+	legacy []string
+}
+
+func (f consumerFactory) Kind() string { return f.kind }
+func (f consumerFactory) Open(src Source) (Adapter, error) {
+	return &fakeAdapter{src: src}, nil
+}
+func (f consumerFactory) Consumers() []consumers.Consumer { return f.set }
+func (f consumerFactory) LegacyConsumers() []string       { return f.legacy }
+
+func TestRegistryCollectsRunnerConsumerSets(t *testing.T) {
+	set := []consumers.Consumer{&consumers.Typed[struct{}]{Name: "dsh/tail", Ver: 1}}
+	registry, err := New(Options{
+		Sources:   []Source{{ID: "dsh-go", Runner: "dsh", Home: "/tmp/x"}},
+		Factories: []Factory{consumerFactory{kind: "dsh", set: set, legacy: []string{"tail"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sets := registry.ConsumerSets()
+	if len(sets["dsh"]) != 1 || sets["dsh"][0].ID() != "dsh/tail" {
+		t.Fatalf("sets=%+v", sets)
+	}
+	if legacy := registry.LegacyConsumers(); len(legacy["dsh"]) != 1 || legacy["dsh"][0] != "tail" {
+		t.Fatalf("legacy=%+v", legacy)
+	}
+}
+
+func TestRegistryRejectsUnnamespacedRunnerConsumer(t *testing.T) {
+	_, err := New(Options{
+		Sources:   []Source{{ID: "dsh-go", Runner: "dsh"}},
+		Factories: []Factory{consumerFactory{kind: "dsh", set: []consumers.Consumer{&consumers.Typed[struct{}]{Name: "tail", Ver: 1}}}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "must be prefixed") {
+		t.Fatalf("err=%v", err)
 	}
 }

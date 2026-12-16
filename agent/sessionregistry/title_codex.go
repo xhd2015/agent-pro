@@ -8,7 +8,7 @@ import (
 )
 
 // CodexTitleID is the fold that names a Codex session.
-const CodexTitleID = "codex-title"
+const CodexTitleID = "codex/title"
 
 // codexTitleState is the name a Codex session carries.
 type codexTitleState struct {

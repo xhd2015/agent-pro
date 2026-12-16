@@ -514,7 +514,7 @@ func TestViewTailReleasesTheFlightAfterAPanic(t *testing.T) {
 
 	panicked := func() (did bool) {
 		defer func() { did = recover() != nil }()
-		_, _ = store.viewTail(id, 50, func(*viewTailCursor) bool {
+		_, _, _ = store.viewTail(id, 50, func(*viewTailCursor) bool {
 			panic("the load died holding its flight")
 		}, false)
 		return false

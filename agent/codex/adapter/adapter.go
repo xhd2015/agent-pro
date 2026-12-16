@@ -8,10 +8,12 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
+	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 )
@@ -102,10 +104,79 @@ func NewFactory() sessionadapter.Factory { return factory{} }
 
 func (factory) Kind() string { return RunnerKind }
 
+// Consumers is the Codex-only title fold. Namespacing it under codex/ keeps it
+// from colliding with a shared fold of the same name when sets are merged.
+func (factory) Consumers() []consumers.Consumer { return []consumers.Consumer{codexTitle()} }
+
+// LegacyConsumers drops the old unprefixed title record once.
+func (factory) LegacyConsumers() []string { return []string{"codex-title"} }
+
 func (factory) Open(src sessionadapter.Source) (sessionadapter.Adapter, error) {
 	src = src.Normalize()
 	if src.Runner != RunnerKind {
 		return nil, fmt.Errorf("codex adapter cannot serve runner %q", src.Runner)
 	}
 	return &Adapter{src: src, cursors: map[string]*codexsessions.ActivityCursor{}}, nil
+}
+
+// CodexTitleID is the fold that names a Codex session.
+const CodexTitleID = "codex/title"
+
+type codexTitleState struct {
+	Title  string `json:"title,omitempty"`
+	Source string `json:"source,omitempty"`
+	Seq    int64  `json:"seq,omitempty"`
+}
+
+const titleCap = 120
+
+func codexTitle() consumers.Consumer {
+	return &consumers.Typed[codexTitleState]{
+		Name:  CodexTitleID,
+		Ver:   2,
+		Watch: []string{"session/title", "user/message"},
+		Apply: func(state *codexTitleState, ev consumers.Event, _ consumers.Point) error {
+			fields := consumers.DecodeObject(ev.Data)
+			switch ev.Type {
+			case "session/title":
+				title := strings.TrimSpace(consumers.Text(fields, "title"))
+				if title == "" {
+					return nil
+				}
+				state.Title = title
+				state.Source = "provider"
+				state.Seq = ev.Seq
+			case "user/message":
+				if state.Title != "" {
+					return nil
+				}
+				text := codexsessions.TitleFromUserText(consumers.Text(fields, "text"))
+				if text == "" {
+					return nil
+				}
+				state.Title = truncateTitle(text, titleCap)
+				state.Source = "user"
+				state.Seq = ev.Seq
+			}
+			return nil
+		},
+	}
+}
+
+// CodexTitle reads a Codex session's folded name.
+func CodexTitle(snap consumers.Snapshot) string {
+	var state codexTitleState
+	if !snap.Value(CodexTitleID, &state) {
+		return ""
+	}
+	return state.Title
+}
+
+func truncateTitle(text string, limit int) string {
+	flat := strings.Join(strings.Fields(text), " ")
+	runes := []rune(flat)
+	if len(runes) <= limit {
+		return flat
+	}
+	return string(runes[:limit]) + "…"
 }

@@ -51,10 +51,17 @@ type Options struct {
 	// are not the pinned DSH home. Empty uses the platform default; a caller with
 	// a data dir of its own passes it here.
 	CacheRoot string
-	// Consumers extends the default fold set. Per-runner folds a caller owns --
-	// eluc's context, goal and presence folds -- go here, so the shared set stays
-	// the shared set.
+	// Consumers extends the default fold set with caller-owned folds. Runner
+	// folds never belong here: the adapter factory that owns the runner supplies
+	// them through RunnerConsumers.
 	Consumers []consumers.Consumer
+	// RunnerConsumers are the per-runner fold sets, keyed by runner kind. The
+	// registry's caller passes sessionadapter.Registry.ConsumerSets() without
+	// naming a runner; a missing set leaves that runner on the shared defaults.
+	RunnerConsumers map[string][]consumers.Consumer
+	// RunnerLegacyConsumers names old fold IDs to drop from each runner's cache
+	// once, after a fold moved into its runner's set.
+	RunnerLegacyConsumers map[string][]string
 	// Parallelism is the worker count for a multi-session fold. Zero uses the
 	// bus default.
 	Parallelism int
@@ -96,16 +103,18 @@ type Options struct {
 
 // Registry is the process-wide index over the configured sources.
 type Registry struct {
-	sources     []Source
-	pinned      string
-	cacheRoot   string
-	extra       []consumers.Consumer
-	parallel    int
-	dshRecentFn func(home string, limit int) ([]dshsessions.Summary, error)
-	openDSH     func(home string) (*dshsessions.Store, error)
-	dshLive     func(home string) (map[string]bool, error)
-	codexRecent func(home string, limit int) ([]codexsessions.Rollout, error)
-	codexLive   func(home string) (map[string]bool, error)
+	sources         []Source
+	pinned          string
+	cacheRoot       string
+	extra           []consumers.Consumer
+	runnerConsumers map[string][]consumers.Consumer
+	runnerLegacy    map[string][]string
+	parallel        int
+	dshRecentFn     func(home string, limit int) ([]dshsessions.Summary, error)
+	openDSH         func(home string) (*dshsessions.Store, error)
+	dshLive         func(home string) (map[string]bool, error)
+	codexRecent     func(home string, limit int) ([]codexsessions.Rollout, error)
+	codexLive       func(home string) (map[string]bool, error)
 
 	mu      sync.Mutex
 	entries map[string]*entry
@@ -129,17 +138,19 @@ type entry struct {
 // instead of silently showing fewer sessions than the operator configured.
 func New(opts Options) *Registry {
 	registry := &Registry{
-		sources:     make([]Source, 0, len(opts.Sources)),
-		pinned:      strings.TrimSpace(opts.PinnedDSHHome),
-		cacheRoot:   strings.TrimSpace(opts.CacheRoot),
-		extra:       opts.Consumers,
-		parallel:    opts.Parallelism,
-		dshRecentFn: opts.DSHRecent,
-		openDSH:     opts.OpenDSH,
-		dshLive:     opts.DSHLive,
-		codexRecent: opts.CodexRecent,
-		codexLive:   opts.CodexLive,
-		entries:     map[string]*entry{},
+		sources:         make([]Source, 0, len(opts.Sources)),
+		pinned:          strings.TrimSpace(opts.PinnedDSHHome),
+		cacheRoot:       strings.TrimSpace(opts.CacheRoot),
+		extra:           opts.Consumers,
+		runnerConsumers: opts.RunnerConsumers,
+		runnerLegacy:    opts.RunnerLegacyConsumers,
+		parallel:        opts.Parallelism,
+		dshRecentFn:     opts.DSHRecent,
+		openDSH:         opts.OpenDSH,
+		dshLive:         opts.DSHLive,
+		codexRecent:     opts.CodexRecent,
+		codexLive:       opts.CodexLive,
+		entries:         map[string]*entry{},
 	}
 	seen := map[string]bool{}
 	for _, src := range opts.Sources {
@@ -887,16 +898,31 @@ func (r *Registry) buildEntry(src Source) (*entry, error) {
 		return nil, err
 	}
 	log := driver.Log()
-	// The default folds plus this layer's own per-runner ones, then whatever the
-	// caller registered. A runner-specific fold belongs here rather than in the
-	// caller because it describes a gap in that runner's vocabulary.
-	registered := append(consumers.Defaults(), r.extra...)
+	// The shared defaults, then the runner's own fold set (owned by its adapter
+	// factory), then whatever the caller registered globally.
+	registered := append([]consumers.Consumer{}, consumers.Defaults()...)
+	registered = append(registered, r.runnerConsumers[src.Runner]...)
+	registered = append(registered, r.extra...)
 	if src.Runner == sessionactivity.RunnerCodex {
 		// The chat tail and the session environment are what let a Codex
 		// activity read cost the appended bytes instead of the whole rollout:
 		// without them the reader re-parses the file for the last message kind,
 		// the workspace and the route on every probe.
-		registered = append(registered, codexTitle(), consumers.ChatTail(), consumers.ChatContext())
+		registered = append(registered, consumers.ChatTail(), consumers.ChatContext())
+	}
+	seenID := map[string]bool{}
+	for _, consumer := range registered {
+		if consumer == nil {
+			return nil, fmt.Errorf("session source %s has a nil consumer", src.ID)
+		}
+		id := consumer.ID()
+		if seenID[id] {
+			return nil, fmt.Errorf("session source %s: duplicate consumer %q", src.ID, id)
+		}
+		seenID[id] = true
+	}
+	for _, legacy := range r.runnerLegacy[src.Runner] {
+		_, _, _ = consumers.DropConsumer(cache, legacy, false)
 	}
 	bus, err := consumers.New(log, consumers.Options{
 		Dir:         cache,
