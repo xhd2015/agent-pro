@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xhd2015/agent-pro/agent/codex/appserver"
 	"github.com/xhd2015/agent-pro/pkgs/procresolve"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/shell/iterm2"
 	"github.com/xhd2015/tty-watch/pkgs/ttywatch"
@@ -24,6 +26,11 @@ var ErrHolderManaged = errors.New("codex session is managed by agent-run")
 // Killing that server would disconnect every other session it serves, so the
 // sheet must not offer Kill for this state.
 var ErrHolderShared = errors.New("codex session is held by a shared app-server")
+
+// ErrHolderDaemonHosted reports a live session that a Codex app-server hosts,
+// with no external CLI owner. The supported takeover is to join the app-server
+// (thread/resume), not to kill it.
+var ErrHolderDaemonHosted = errors.New("codex session is hosted by an app-server")
 
 // HolderNode is one process in a holder's tree. Children are the processes that
 // list it as their parent; a flat depth-ordered list cannot say which sibling
@@ -59,11 +66,16 @@ type Holder struct {
 	// OwnerPid is the Codex CLI process that owns the session, which is the
 	// process Kill stops. PIDs above stay the file holders, because a shared
 	// app-server can hold several sessions and must not be killed for one.
-	OwnerPid       int              `json:"ownerPid,omitempty"`
-	Shared         bool             `json:"shared,omitempty"`
-	SharedSessions int              `json:"sharedSessions,omitempty"`
-	Tree           []HolderNode     `json:"tree,omitempty"`
-	Candidates     []FocusCandidate `json:"candidates,omitempty"`
+	OwnerPid       int  `json:"ownerPid,omitempty"`
+	Shared         bool `json:"shared,omitempty"`
+	SharedSessions int  `json:"sharedSessions,omitempty"`
+	// DaemonHosted marks a session whose thread is loaded in the managed
+	// Codex app-server. Joinable means this process can join it with
+	// thread/resume without killing anything.
+	DaemonHosted bool             `json:"daemonHosted,omitempty"`
+	Joinable     bool             `json:"joinable,omitempty"`
+	Tree         []HolderNode     `json:"tree,omitempty"`
+	Candidates   []FocusCandidate `json:"candidates,omitempty"`
 }
 
 // HolderKill is what a kill did: the holder after the signal, and the PIDs the
@@ -84,6 +96,9 @@ type HolderOpts struct {
 	// SkipITerm leaves the iTerm2 probe out. A host without iTerm2, and a test
 	// that only declares ps/lsof, must not run osascript to answer this.
 	SkipITerm bool
+	// LoadedThreads lists threads loaded in the Codex app-server for a home.
+	// Nil uses the app-server control socket. Tests can declare it.
+	LoadedThreads func(codexHome string) ([]string, error)
 
 	Kill     func(pid int, sig syscall.Signal) error
 	WaitDead func(pid int, timeout time.Duration) bool
@@ -132,6 +147,19 @@ func InspectHolder(codexHome, sessionID string, opts *HolderOpts) (Holder, error
 	holder.Live = true
 	holder.PIDs = live
 	holder.OwnerPid, holder.Shared, holder.SharedSessions = holderOwner(procs, live, sessionCounts)
+	loadedThreads := opts.LoadedThreads
+	if loadedThreads == nil {
+		loadedThreads = appServerLoadedThreads
+	}
+	if threads, loadedErr := loadedThreads(codexHome); loadedErr == nil {
+		for _, threadID := range threads {
+			if strings.EqualFold(strings.TrimSpace(threadID), sessionID) {
+				holder.DaemonHosted = true
+				holder.Joinable = true
+				break
+			}
+		}
+	}
 	holder.Tree = holderProcessTree(procs, pids, holder.OwnerPid, sessionCounts)
 	holder.TTYS = holderTTYs(holder.Tree)
 	holder.Terminal = holderTerminal(procs, pids)
@@ -186,6 +214,9 @@ func KillHolder(codexHome, sessionID string, opts *HolderOpts) (HolderKill, erro
 	waitDead := opts.WaitDead
 	if waitDead == nil {
 		waitDead = waitHolderDead
+	}
+	if before.DaemonHosted {
+		return result, ErrHolderDaemonHosted
 	}
 	if before.Shared || before.OwnerPid <= 0 {
 		return result, ErrHolderShared
@@ -335,15 +366,18 @@ func holderOwner(procs []FocusProc, live []LivePID, sessionCounts map[int]int) (
 		}
 		return best.pid, false, 0
 	}
+	// No interactive CLI owns this session. The remaining holders are
+	// app-server processes; they are shared infrastructure, not an owner to
+	// stop. The caller may still be able to join the thread through the
+	// app-server, which is why this reports no kill target at all.
 	for _, holderPID := range live {
 		count := sessionCounts[holderPID.PID]
-		if count <= 1 {
-			return holderPID.PID, false, count
-		}
 		if count > sharedSessions {
 			sharedSessions = count
 		}
-		shared = true
+		if count > 1 {
+			shared = true
+		}
 	}
 	return 0, shared, sharedSessions
 }
@@ -428,6 +462,22 @@ func holderAncestorChain(byPID map[int]FocusProc, pid int) []FocusProc {
 		chain[i], chain[j] = chain[j], chain[i]
 	}
 	return chain
+}
+
+// appServerLoadedThreads asks the Codex app-server for its loaded thread ids.
+// A missing daemon socket is a normal answer: this Codex home has no managed
+// daemon, so there is nothing to join.
+func appServerLoadedThreads(codexHome string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	threads, err := appserver.LoadedThreadIDs(ctx, codexHome)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return threads, nil
 }
 
 func holderTTYs(tree []HolderNode) []string {

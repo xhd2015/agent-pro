@@ -72,12 +72,17 @@ type DeliverOpts struct {
 	Launch   func(ctx context.Context, opts agentui.RunOptions) error
 	Send     func(ctx context.Context, store agentstorage.Store, meta agentstorage.SessionMeta, prompt string) error
 	Confirm  func(ctx context.Context, codexHome, sessionID string, baseline int) error
+	// AppServerJoin is the rejoin probe. Nil uses deliverViaAppServer. It
+	// returns used=false when no managed Codex app-server can join the session.
+	AppServerJoin func(ctx context.Context, codexHome, sessionID, prompt string) (bool, error)
 }
 
 // Deliver sends prompt into one Codex session as the next user message.
 //
-// It never starts a second Codex process for a live session. The session's
-// rollout must exist; its cwd and model are restored from that rollout.
+// It never starts a second Codex process for a live session: when the Codex
+// app-server owns the live thread it joins that thread, and otherwise the
+// caller's own PTY or the live-elsewhere refusal applies. The session's rollout
+// must exist; its cwd and model are restored from that rollout.
 func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *DeliverOpts) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -216,6 +221,9 @@ func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *Del
 			return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, prompt, opts, path)
 		}
 		if liveElsewhere {
+			if used, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, prompt); used {
+				return err
+			}
 			return fmt.Errorf("%w: %s", ErrDeliverLiveElsewhere, sessionID)
 		}
 		if err := launchCodexPTY(ctx, store, meta, workspace, model, codexHome, opts); err != nil {
@@ -226,6 +234,9 @@ func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *Del
 	}
 
 	if sessionLive {
+		if used, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, prompt); used {
+			return err
+		}
 		return fmt.Errorf("%w: %s", ErrDeliverLiveElsewhere, sessionID)
 	}
 
@@ -255,6 +266,15 @@ func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *Del
 	}
 	meta = refreshMeta(store, meta)
 	return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, prompt, opts, path)
+}
+
+// joinCodexAppServer uses the injected join hook or the production app-server
+// client. A false answer keeps the caller's existing conflict path.
+func joinCodexAppServer(opts *DeliverOpts, ctx context.Context, codexHome, sessionID, prompt string) (bool, error) {
+	if opts.AppServerJoin != nil {
+		return opts.AppServerJoin(ctx, codexHome, sessionID, prompt)
+	}
+	return deliverViaAppServer(ctx, codexHome, sessionID, prompt, opts.Timeout, opts.PollInterval)
 }
 
 func refreshMeta(store agentstorage.Store, meta agentstorage.SessionMeta) agentstorage.SessionMeta {

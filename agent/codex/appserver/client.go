@@ -1,0 +1,292 @@
+// Package appserver is the small JSON-RPC client agent-pro uses to join a
+// Codex thread that a local app-server already hosts.
+//
+// A Codex app-server owns the session's writer lease. The interactive `codex`
+// CLI is only a client of that server (or, when it runs embedded, the server
+// itself). Joining the running thread is the Codex-supported way to take a
+// session over: it never kills the shared server and never affects other
+// sessions.
+package appserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// SocketPath is the managed app-server control socket under a Codex home.
+func SocketPath(codexHome string) string {
+	return filepath.Join(codexHome, "app-server-control", "app-server-control.sock")
+}
+
+type rpcError struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+func (e *rpcError) Error() string { return fmt.Sprintf("codex app-server: %s", e.Message) }
+
+type rpcMessage struct {
+	ID     *int            `json:"id,omitempty"`
+	Method string          `json:"method,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *rpcError       `json:"error,omitempty"`
+}
+
+type response struct {
+	Result json.RawMessage
+	Error  *rpcError
+}
+
+// Client is one initialized connection to a Codex app-server.
+type Client struct {
+	conn    *websocket.Conn
+	mu      sync.Mutex
+	nextID  int
+	pending map[int]chan response
+	closed  chan struct{}
+	once    sync.Once
+}
+
+// Dial connects to the managed app-server under codexHome and initializes a
+// client named eluc. The initialize handshake is part of the protocol; a bare
+// socket without it is not a usable client.
+func Dial(ctx context.Context, codexHome string) (*Client, error) {
+	socket := SocketPath(codexHome)
+	resolved, err := filepath.EvalSymlinks(socket)
+	if err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dialer := websocket.Dialer{
+		NetDial: func(network, addr string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", resolved)
+		},
+	}
+	conn, _, err := dialer.DialContext(ctx, "ws://localhost/", nil)
+	if err != nil {
+		return nil, err
+	}
+	client := &Client{
+		conn:    conn,
+		pending: make(map[int]chan response),
+		closed:  make(chan struct{}),
+	}
+	go client.readLoop()
+
+	initCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := client.request(initCtx, "initialize", map[string]any{
+		"clientInfo":   map[string]any{"name": "eluc", "title": "eluc", "version": "1"},
+		"capabilities": nil,
+	}); err != nil {
+		client.Close()
+		return nil, err
+	}
+	if err := client.notify("initialized", map[string]any{}); err != nil {
+		client.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
+func (c *Client) readLoop() {
+	defer func() {
+		select {
+		case <-c.closed:
+		default:
+			close(c.closed)
+		}
+	}()
+	for {
+		_, data, err := c.conn.ReadMessage()
+		if err != nil {
+			c.mu.Lock()
+			for id, ch := range c.pending {
+				delete(c.pending, id)
+				close(ch)
+			}
+			c.mu.Unlock()
+			return
+		}
+		var msg rpcMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+		if msg.ID == nil {
+			continue // notifications are not needed for one-shot joins
+		}
+		c.mu.Lock()
+		ch := c.pending[*msg.ID]
+		delete(c.pending, *msg.ID)
+		c.mu.Unlock()
+		if ch != nil {
+			ch <- response{Result: msg.Result, Error: msg.Error}
+		}
+	}
+}
+
+func (c *Client) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	c.mu.Lock()
+	c.nextID++
+	id := c.nextID
+	ch := make(chan response, 1)
+	c.pending[id] = ch
+	c.mu.Unlock()
+
+	var raw json.RawMessage
+	if params != nil {
+		encoded, err := json.Marshal(params)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	}
+	payload, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": id, "method": method, "params": raw,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := c.conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+		return nil, err
+	}
+	select {
+	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, ctx.Err()
+	case <-c.closed:
+		return nil, fmt.Errorf("codex app-server closed the connection")
+	case resp, ok := <-ch:
+		if !ok {
+			return nil, fmt.Errorf("codex app-server closed the connection")
+		}
+		if resp.Error != nil {
+			return nil, resp.Error
+		}
+		return resp.Result, nil
+	}
+}
+
+func (c *Client) notify(method string, params any) error {
+	payload, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "method": method, "params": params,
+	})
+	if err != nil {
+		return err
+	}
+	return c.conn.WriteMessage(websocket.TextMessage, payload)
+}
+
+// Close ends this client's subscription. The thread itself stays loaded.
+func (c *Client) Close() error {
+	var err error
+	c.once.Do(func() {
+		err = c.conn.Close()
+	})
+	return err
+}
+
+// LoadedThreadIDs asks which threads the managed app-server currently has
+// loaded. A missing socket is not an error for the caller's question: it means
+// no managed daemon is running in this Codex home.
+func LoadedThreadIDs(ctx context.Context, codexHome string) ([]string, error) {
+	client, err := Dial(ctx, codexHome)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer client.Close()
+	return client.LoadedThreadIDs(ctx)
+}
+
+// LoadedThreadIDs asks one initialized connection.
+func (c *Client) LoadedThreadIDs(ctx context.Context) ([]string, error) {
+	result, err := c.request(ctx, "thread/loaded/list", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Data       []string `json:"data"`
+		NextCursor string   `json:"nextCursor"`
+	}
+	if err := json.Unmarshal(result, &body); err != nil {
+		return nil, err
+	}
+	return body.Data, nil
+}
+
+// ThreadStatus is the part of a resumed thread the takeover path reads.
+type ThreadStatus struct {
+	ID                   string
+	Status               string
+	CanAcceptDirectInput bool
+}
+
+// ResumeThread joins a running thread, or loads an idle one, from this client
+// connection. It passes no model/cwd overrides: Codex preserves rejoin
+// semantics and ignores overrides while another client is subscribed.
+func (c *Client) ResumeThread(ctx context.Context, threadID string) (ThreadStatus, error) {
+	result, err := c.request(ctx, "thread/resume", map[string]any{
+		"threadId": threadID, "excludeTurns": true,
+	})
+	if err != nil {
+		return ThreadStatus{}, err
+	}
+	var body struct {
+		Thread struct {
+			ID     string `json:"id"`
+			Status struct {
+				Type string `json:"type"`
+			} `json:"status"`
+			CanAcceptDirectInput *bool `json:"canAcceptDirectInput"`
+		} `json:"thread"`
+	}
+	if err := json.Unmarshal(result, &body); err != nil {
+		return ThreadStatus{}, err
+	}
+	status := ThreadStatus{ID: body.Thread.ID, Status: body.Thread.Status.Type}
+	if body.Thread.CanAcceptDirectInput != nil {
+		status.CanAcceptDirectInput = *body.Thread.CanAcceptDirectInput
+	}
+	return status, nil
+}
+
+// TurnStart submits text to a thread. Codex starts a new turn, or steers the
+// active turn when it can accept same-turn input.
+func (c *Client) TurnStart(ctx context.Context, threadID, text string) (string, error) {
+	result, err := c.request(ctx, "turn/start", map[string]any{
+		"threadId": threadID,
+		"input": []any{map[string]any{
+			"type": "text", "text": text, "text_elements": []any{},
+		}},
+	})
+	if err != nil {
+		return "", err
+	}
+	var body struct {
+		Turn struct {
+			ID string `json:"id"`
+		} `json:"turn"`
+	}
+	if err := json.Unmarshal(result, &body); err != nil {
+		return "", err
+	}
+	return body.Turn.ID, nil
+}

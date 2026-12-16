@@ -478,3 +478,54 @@ func TestHolderLoginWithTerminalArgumentIsLogin(t *testing.T) {
 		t.Fatalf("login node=%+v", node)
 	}
 }
+
+func TestHolderReportsDaemonHostedAndRefusesKill(t *testing.T) {
+	home := t.TempDir()
+	id := "019d90cc-bc63-7ea0-be7e-9270c519331f"
+	path := holderRollout(t, home, id)
+	procs := []FocusProc{
+		{PID: 1, PPID: 0, TTY: "??", Cmd: "/sbin/launchd"},
+		{PID: 12461, PPID: 1, TTY: "??", Cmd: "codex app-server --managed-daemon"},
+	}
+	opts := &HolderOpts{
+		ListProcs: func() []FocusProc { return procs },
+		Lsof: func(pid int) []string {
+			if pid == 12461 {
+				return []string{path}
+			}
+			return nil
+		},
+		SkipITerm: true,
+		LoadedThreads: func(string) ([]string, error) {
+			return []string{id}, nil
+		},
+	}
+	holder, err := InspectHolder(home, id, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holder.OwnerPid != 0 || !holder.DaemonHosted || !holder.Joinable {
+		t.Fatalf("holder=%+v", holder)
+	}
+	node := findHolderNode(holder.Tree[0], 12461)
+	if node == nil || node.Owner {
+		t.Fatalf("daemon marked as owner: %+v", node)
+	}
+	killed := 0
+	_, err = KillHolder(home, id, &HolderOpts{
+		ListProcs: func() []FocusProc { return procs },
+		Lsof: func(pid int) []string {
+			if pid == 12461 {
+				return []string{path}
+			}
+			return nil
+		},
+		SkipITerm:     true,
+		LoadedThreads: func(string) ([]string, error) { return []string{id}, nil },
+		Kill:          func(pid int, sig syscall.Signal) error { killed++; return nil },
+		WaitDead:      func(pid int, timeout time.Duration) bool { return true },
+	})
+	if !errors.Is(err, ErrHolderDaemonHosted) || killed != 0 {
+		t.Fatalf("err=%v killed=%d", err, killed)
+	}
+}

@@ -274,3 +274,29 @@ func TestWaitCodexUserMessageAcceptsItemCompleted(t *testing.T) {
 		t.Fatalf("wait did not accept item_completed: %v", err)
 	}
 }
+
+func TestDeliver_JoinsHostedCodexAppServer(t *testing.T) {
+	codexHome, agentRunHome, _ := deliverFixture(t)
+	launches := 0
+	var joinedPrompt string
+	err := Deliver(context.Background(), codexHome, deliverTestSessionID, "hello joined", &DeliverOpts{
+		AgentRunHome: agentRunHome,
+		LiveHits: func(string) ([]LiveHit, error) {
+			return []LiveHit{{SessionID: deliverTestSessionID, PIDs: []int{77}}}, nil
+		},
+		Launch: func(context.Context, agentui.RunOptions) error { launches++; return nil },
+		AppServerJoin: func(_ context.Context, home, sessionID, prompt string) (bool, error) {
+			if home != codexHome || sessionID != deliverTestSessionID {
+				t.Fatalf("join target = %q/%q", home, sessionID)
+			}
+			joinedPrompt = prompt
+			return true, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launches != 0 || joinedPrompt != "hello joined" {
+		t.Fatalf("launches=%d prompt=%q", launches, joinedPrompt)
+	}
+}
