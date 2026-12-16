@@ -31,19 +31,24 @@ type eventMsgPayload struct {
 }
 
 type responseItemPayload struct {
-	Type             string          `json:"type"`
-	Name             string          `json:"name"`
-	Arguments        string          `json:"arguments"`
-	Input            string          `json:"input"`
-	CallID           string          `json:"call_id"`
-	Output           json.RawMessage `json:"output"`
-	EncryptedContent string          `json:"encrypted_content"`
-	Text             string          `json:"text"`
+	Type      string          `json:"type"`
+	Name      string          `json:"name"`
+	Arguments string          `json:"arguments"`
+	Input     string          `json:"input"`
+	CallID    string          `json:"call_id"`
+	Output    json.RawMessage `json:"output"`
+	// EncryptedContent is the reasoning state the provider hands back for the
+	// next request. It can be ciphertext or an opaque reference; either way it is
+	// not readable text, and this package does not decode it.
+	EncryptedContent string `json:"encrypted_content"`
+	Text             string `json:"text"`
 	// Summary and Content are arrays of content blocks, not strings: a reasoning
 	// row carries `summary: [{"type":"text","text":"..."}]` or `[]`, and every
-	// sampled rollout has the array shape. Declaring Summary as a string made
-	// json.Unmarshal fail for the whole payload, so the reasoning branch below
-	// could never read anything -- including the encrypted flag.
+	// sampled rollout has the array shape. A provider that returns readable
+	// reasoning puts it here, so an empty Summary does not make the plain branch
+	// dead code. Declaring Summary as a string made json.Unmarshal fail for the
+	// whole payload, so the reasoning branch below could never read anything --
+	// including the encrypted flag.
 	Summary json.RawMessage `json:"summary"`
 	Content json.RawMessage `json:"content"`
 	Role    string          `json:"role"`

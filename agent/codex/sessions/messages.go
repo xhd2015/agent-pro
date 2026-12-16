@@ -88,9 +88,12 @@ type ChatMessage struct {
 	Text      string `json:"text"`
 	Truncated bool   `json:"truncated"`
 	Tool      string `json:"tool,omitempty"`
-	// Encrypted marks a row whose event exists but whose content cannot be
-	// provided. It is not omitempty anywhere: a reader must be able to tell
-	// "not encrypted" from "this build did not fill the field".
+	// Encrypted marks a reasoning row whose event exists but for which the
+	// provider returned no readable text, only an opaque `encrypted_content`. It
+	// says "the provider gave nothing readable", not "eluc holds the plaintext
+	// and is withholding it" -- the row's wire name is historical. It is not
+	// omitempty anywhere: a reader must be able to tell "not encrypted" from
+	// "this build did not fill the field".
 	Encrypted bool `json:"encrypted"`
 	// Turns is how many turns a rollback took back. Zero when the row is not a
 	// rollback, or when the producer did not say.
@@ -781,9 +784,11 @@ func chatMessageFromRolloutLine(line string, channels rolloutChatChannels) (Chat
 			body, trunc := capMessageBody(text, MessagesCapResponse)
 			return ChatMessage{Kind: MessageKindResponse, Text: body, Truncated: trunc, Timestamp: ts}, true
 		case "reasoning":
-			// A reasoning block is either text or an event whose text is withheld.
-			// The second case still produces a row: the reader has to see that the
-			// model reasoned here, and `Encrypted` is what says why it is empty.
+			// A reasoning block either has readable text (in `text`, `summary` or
+			// `content`) or it is an event whose provider returned no summary and
+			// only an opaque `encrypted_content`. The second case still produces a
+			// row: the reader has to see that the model reasoned here, and
+			// `Encrypted` is what says why it is empty.
 			if text := reasoningText(p); text != "" {
 				body, trunc := capMessageBody(text, MessagesCapThinking)
 				return ChatMessage{Kind: MessageKindThinking, Text: body, Truncated: trunc, Timestamp: ts}, true

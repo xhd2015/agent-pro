@@ -25,10 +25,12 @@ const (
 	EventTurnEnd       = "turn/end"
 	EventCompaction    = "compaction/summary"
 	// EventReasoning is one model reasoning block. Its payload always answers
-	// `encrypted`: true means the block exists but its text cannot be provided,
-	// false means `text` is the content. A reader that only knows "no text" would
-	// have to guess between "nothing to say" and "not allowed to say it", and the
-	// two are different facts about the session.
+	// `encrypted`: true means the provider returned no readable text, only an
+	// opaque `encrypted_content`; false means `text` is the content. A reader that
+	// only knows "no text" would have to guess between "nothing to say" and "not
+	// allowed to say it", and the two are different facts about the session. The
+	// provider decides which one it is: OpenAI GPT models commonly send
+	// `summary: []`, while other providers send a readable `summary_text`.
 	EventReasoning = "reasoning/message"
 	// EventTurnRollback is the reader taking turns back. It carries no content --
 	// it says the turns after it are a retelling, which is why it must be a row
@@ -242,10 +244,15 @@ func translateResponseItem(payload json.RawMessage, at int64) (string, int64, js
 // translateReasoning answers the one question a reasoning block raises: is there
 // text, or is there an event without text?
 //
-// Codex encrypts reasoning. Every sampled rollout carries `summary: []`,
-// `content: null` and a non-empty `encrypted_content`, so the plain branches
-// below are for a producer that starts sending summaries again -- and for the
-// older flat shape. An empty block with no ciphertext is not an event at all.
+// Whether a block has readable text is the model provider's choice. OpenAI GPT
+// models commonly return `summary: []`, `content: null` and a non-empty
+// `encrypted_content`; providers such as DeepSeek return a readable
+// `summary_text` beside an opaque `encrypted_content` (often a UUID reference,
+// not ciphertext). `encrypted_content` is carried for the next request and is
+// never decoded here, so the plain branches below are a live path -- not only a
+// legacy shape. An empty block with no encrypted content is not an event at all.
+//
+// See docs/codex-reasoning.md in eluc for the reader-facing explanation.
 func translateReasoning(p responseItemPayload, at int64) (string, int64, json.RawMessage, bool) {
 	if text := reasoningText(p); text != "" {
 		return EventReasoning, at, objectJSON(map[string]any{"text": text, "encrypted": false}), true

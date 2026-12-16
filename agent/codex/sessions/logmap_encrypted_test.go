@@ -7,9 +7,10 @@ import (
 
 const encryptedReasoningRow = `{"timestamp":"2026-12-08T10:00:00Z","type":"response_item","payload":{"type":"reasoning","summary":[],"content":null,"encrypted_content":"gAAAAABp7zIcbjjLWGhDURcO"}}`
 
-// Codex encrypts its reasoning: every sampled rollout carries an empty summary,
-// a null content and a ciphertext. The translation has to keep the event and say
-// why it has no text, instead of returning EventOther and losing it.
+// A reasoning row from a provider that returns no readable summary: an empty
+// summary, a null content and an opaque encrypted state. The translation has to
+// keep the event and say why it has no text, instead of returning EventOther and
+// losing it.
 func TestTranslateReasoningKeepsEncryptedBlocks(t *testing.T) {
 	typ, _, payload, ok := TranslateRow([]byte(encryptedReasoningRow))
 	if !ok || typ != EventReasoning {
