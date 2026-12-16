@@ -96,6 +96,14 @@ type ToolPartReader interface {
 	ToolPart(ctx context.Context, sessionID string, seq, limit int64) (sessiontranscript.ToolPart, error)
 }
 
+// MediaReader is the transcript media capability: one image of a row, plus
+// the content-addressed attachment object a transcript named.
+type MediaReader interface {
+	Image(sessionID string, seq int64, index int) ([]byte, string, bool, error)
+	Attachment(digest string) (string, []byte, bool)
+	RowAt(sessionID string, seq int64) (sessiontranscript.Message, bool, error)
+}
+
 // TranscriptRevisioner answers the cheap artifact identity a warm window is
 // validated against without decoding a row.
 type TranscriptRevisioner interface {
