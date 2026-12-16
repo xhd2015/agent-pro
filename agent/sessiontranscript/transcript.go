@@ -7,33 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
-	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 )
-
-type (
-	Message        = dshsessions.Message
-	Image          = dshsessions.Image
-	PresentFile    = dshsessions.PresentFile
-	Present        = dshsessions.Present
-	AskOption      = dshsessions.AskOption
-	AskQuestion    = dshsessions.AskQuestion
-	AskAnswer      = dshsessions.AskAnswer
-	Ask            = dshsessions.Ask
-	Todo           = dshsessions.Todo
-	View           = dshsessions.View
-	Event          = dshsessions.Event
-	TranscriptRow  = dshsessions.TranscriptRow
-	Store          = dshsessions.Store
-	StoreOptions   = dshsessions.Options
-	ModelSelection = consumers.ModelSelection
-)
-
-const TranscriptTool = dshsessions.TranscriptTool
-
-func NewStore(opts StoreOptions) (*Store, error) { return dshsessions.NewStore(opts) }
-func Project(events []Event) []Message           { return dshsessions.Project(events) }
 
 // Query asks for one transcript window.
 type Query struct {

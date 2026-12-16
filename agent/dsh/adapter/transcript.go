@@ -36,7 +36,8 @@ func (s *storeCache) open(home string) (*dshsessions.Store, error) {
 	return store, nil
 }
 
-// Transcript answers one bounded transcript window from the DSH store.
+// Transcript answers one bounded transcript window from the DSH store and maps
+// the runner's own rows onto the neutral DTOs.
 func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiontranscript.Query) (sessiontranscript.Page, error) {
 	if err := ctx.Err(); err != nil {
 		return sessiontranscript.Page{}, err
@@ -49,29 +50,31 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiontra
 	if tail <= 0 {
 		tail = 50
 	}
-	var eligible func(dshsessions.Message) bool
-	if !q.IncludeTools {
-		eligible = func(m dshsessions.Message) bool { return m.Kind != dshsessions.TranscriptTool }
-	}
 	if q.Opening {
 		view, err := store.ViewTailBefore(sessionID, 0, warmScan, nil)
 		if err != nil {
 			return sessiontranscript.Page{}, err
 		}
 		page := pageOf(view)
-		page.Rows, page.Omitted, page.HasMore, page.AfterSeq = shapeOpening(view)
+		rows := convertRows(view.Rows)
+		page.Rows, page.Omitted, page.HasMore, page.AfterSeq = shapeOpening(rows, view.Truncated)
 		page.Truncated = view.Truncated
 		page.Revision = revisionOf(store, sessionID)
 		return page, nil
+	}
+	var eligible func(dshsessions.Message) bool
+	if !q.IncludeTools {
+		eligible = func(m dshsessions.Message) bool { return m.Kind != dshsessions.TranscriptTool }
 	}
 	view, err := store.ViewTailBefore(sessionID, q.BeforeSeq, tail, eligible)
 	if err != nil {
 		return sessiontranscript.Page{}, err
 	}
 	page := pageOf(view)
-	page.Rows = view.Rows
-	page.HasMore = len(view.Rows) > tail || view.Truncated
-	for _, m := range view.Rows {
+	rows := convertRows(view.Rows)
+	page.Rows = rows
+	page.HasMore = len(rows) > tail || view.Truncated
+	for _, m := range rows {
 		if m.Seq > page.AfterSeq {
 			page.AfterSeq = m.Seq
 		}
@@ -89,24 +92,19 @@ func pageOf(view *dshsessions.View) sessiontranscript.Page {
 		return sessiontranscript.Page{}
 	}
 	return sessiontranscript.Page{
-		Provider:        view.Provider,
-		Model:           view.Model,
-		ReasoningEffort: view.ReasoningEffort,
-		Title:           view.Title,
-		UpdatedAt:       view.UpdatedAt,
-		Todos:           view.Todos,
+		Provider: view.Provider, Model: view.Model, ReasoningEffort: view.ReasoningEffort,
+		Title: view.Title, UpdatedAt: view.UpdatedAt, Todos: convertTodos(view.Todos),
 	}
 }
 
-func shapeOpening(view *dshsessions.View) ([]dshsessions.Message, *sessiontranscript.Gap, bool, int64) {
-	rows := view.Rows
+func shapeOpening(rows []sessiontranscript.Message, truncated bool) ([]sessiontranscript.Message, *sessiontranscript.Gap, bool, int64) {
 	recentAt := 0
 	if len(rows) > warmRows {
 		recentAt = len(rows) - warmRows
 	}
-	recent := append([]dshsessions.Message(nil), rows[recentAt:]...)
+	recent := append([]sessiontranscript.Message(nil), rows[recentAt:]...)
 	out := recent
-	hasMore := view.Truncated
+	hasMore := truncated
 	var gap *sessiontranscript.Gap
 	user := -1
 	for i := recentAt - 1; i >= 0; i-- {
@@ -116,8 +114,8 @@ func shapeOpening(view *dshsessions.View) ([]dshsessions.Message, *sessiontransc
 		}
 	}
 	if user >= 0 {
-		out = append([]dshsessions.Message{rows[user]}, recent...)
-		hasMore = view.Truncated || user > 0
+		out = append([]sessiontranscript.Message{rows[user]}, recent...)
+		hasMore = truncated || user > 0
 		if omitted := rows[user+1 : recentAt]; len(omitted) > 0 {
 			gap = &sessiontranscript.Gap{FromSeq: rows[user].Seq + 1, ToSeq: recent[0].Seq - 1, Count: len(omitted)}
 		}
