@@ -126,6 +126,41 @@ func TestOpenTurnNewerThanTheAnswerAbstains(t *testing.T) {
 	}
 }
 
+// A settled fold with an answer older than the log's newest write is not a
+// finish either. This is the prompt-accepted shape: the runner has recorded the
+// prompt in the log, the fold still names the previous closed turn, and the
+// cached liveness answer predates the write and still says "not running".
+// Reporting idle there announced a finished session while the reader was still
+// sending the message.
+func TestSettledRoundNewerThanTheAnswerAbstains(t *testing.T) {
+	id := "s-verdict-settled-log-ahead"
+	writeDSHLog(t, id, turnStart(), turnEnd(consumers.OutcomeCompleted))
+
+	fold := DurableOutcome{Known: true, Current: true, Last: consumers.OutcomeCompleted, Modified: time.UnixMilli(2000)}
+	look := Lookup{Present: true, Answered: true, At: time.UnixMilli(1999)}
+	snap, err := readDSHStatus(id, verdictSources(answers(look), fold, false, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind == Idle || snap.Kind == NotFound {
+		t.Fatalf("%+v, a log newer than the answer is not decided", snap)
+	}
+	if snap.Detail != DetailLogAhead || !snap.Unanswered {
+		t.Fatalf("%+v, want the log-ahead placeholder", snap)
+	}
+
+	// A fresh answer still decides the settled round, so the guard is a
+	// freshness check and not a blanket refusal of finishes.
+	look.At = time.UnixMilli(2000)
+	snap, err = readDSHStatus(id, verdictSources(answers(look), fold, false, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind != Idle || snap.Outcome != consumers.OutcomeCompleted || snap.Unanswered {
+		t.Fatalf("%+v, a fresh answer decides the settled round", snap)
+	}
+}
+
 // A quiescent log whose newest turn closed is answered from the fold alone: the
 // tail would re-derive what the last turn/end already says, and it costs a
 // multi-megabyte read for the exact sessions a dashboard polls most.

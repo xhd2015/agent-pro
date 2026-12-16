@@ -432,6 +432,58 @@ func TestRegistryReadsAnInterruptedForeignTurnAsError(t *testing.T) {
 	}
 }
 
+// A stale-answer abstention is a decision, not a missing answer. The fold it
+// abstained over is exactly what the answer was too old to testify about, so
+// falling back to that fold would turn the abstention straight back into the
+// settled word it refused.
+func TestRegistryKeepsAStaleAnswerAbstention(t *testing.T) {
+	home := t.TempDir()
+	const id = "session-stale-abstain"
+	dir := filepath.Join(home, "sessions", "project", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := []string{
+		`{"type":"session","version":4,"id":"` + id + `","createdAt":10,"cwd":"/workspace","isSeeded":false,"delegationDepth":0,"agentPreset":"std-no-subagent"}`,
+		`{"type":"turn/start","seq":1,"time":12,"data":{"turn":1}}`,
+		`{"type":"turn/end","seq":2,"time":13,"data":{"turn":1,"reason":{"kind":"completed"}}}`,
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session.v4.jsonl"), []byte(strings.Join(rows, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registry := New(Options{
+		Sources:   []Source{{ID: "dsh-foreign", Runner: sessionactivity.RunnerDSH, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	t.Cleanup(func() {
+		sessionactivity.SetDefaultRunStatus(nil)
+		sessionactivity.SetDefaultOutcome(nil)
+		sessionactivity.SetDefaultWriter(nil)
+	})
+	sessionactivity.SetDefaultRunStatus(func(string, string) sessionactivity.Lookup {
+		return sessionactivity.Lookup{Present: true, Answered: true, At: time.UnixMilli(1000)}
+	})
+	sessionactivity.SetDefaultOutcome(func(string, string) sessionactivity.DurableOutcome {
+		return sessionactivity.DurableOutcome{
+			Known: true, Current: true,
+			Last:     dshconsumers.OutcomeCompleted,
+			Modified: time.UnixMilli(2000),
+		}
+	})
+	sessionactivity.SetDefaultWriter(func(string, string) (bool, bool) { return false, true })
+
+	snap, err := registry.Read("dsh-foreign", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind == sessionactivity.Idle {
+		t.Fatalf("a stale answer was decided as idle from the fold: %+v", snap)
+	}
+	if snap.Detail != sessionactivity.DetailLogAhead || !snap.Unanswered {
+		t.Fatalf("%+v, want the log-ahead placeholder", snap)
+	}
+}
+
 // A Codex row and its detail card answer the same phase question through the same
 // function. They used to differ: the listing read the folded turn state, which can
 // tell an interrupted turn from a finished one, while the card read the last chat

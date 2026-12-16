@@ -15,8 +15,9 @@ const (
 	// DetailInterrupted marks a turn the log closed as interrupted, or an open
 	// turn whose writer is gone.
 	DetailInterrupted = consumers.OutcomeInterrupted
-	// DetailLogAhead marks an open turn newer than the status answer: the answer
-	// could not testify about it. It is a placeholder, not a phase.
+	// DetailLogAhead marks a log write newer than the status answer: the answer
+	// could not testify about what that write did. It is a placeholder, not a
+	// phase.
 	DetailLogAhead = "turn state is newer than the status answer"
 	// DetailWriterUnknown marks an open turn whose write lease could not be
 	// observed. It is a placeholder, not a phase.
@@ -99,6 +100,15 @@ func dshPhase(sessionID string, src dshSources, look Lookup) (Snapshot, error) {
 	}
 	out := pickOutcome(src.home, sessionID, src.outcome)
 	if out.Known && out.Current {
+		// A liveness answer sampled before the log's last write cannot testify
+		// about what the session is doing now, whichever branch the fold takes.
+		// A write may open a turn the registry had not recorded yet, or record a
+		// prompt whose turn has not opened at all: a settled fold with an older
+		// "not running" answer is how accepting a prompt read as a finished
+		// round.
+		if !look.At.IsZero() && out.Modified.After(look.At) {
+			return pendingSnapshot(src.home, sessionID, DetailLogAhead), nil
+		}
 		if out.Running {
 			return openTurnSnapshot(sessionID, src, look, out), nil
 		}
@@ -130,11 +140,6 @@ func dshTailSnapshot(home, sessionID string, look Lookup) (Snapshot, error) {
 // registry reported no running turn: either a process outside the registry is
 // executing it, or the writer died with the turn open.
 func openTurnSnapshot(sessionID string, src dshSources, look Lookup, out DurableOutcome) Snapshot {
-	// An answer sampled before the newest write cannot testify about the turn
-	// that write opened, so neither can a lease sample taken now.
-	if !look.At.IsZero() && out.Modified.After(look.At) {
-		return pendingSnapshot(src.home, sessionID, DetailLogAhead)
-	}
 	held, known := pickWriter(src.home, sessionID, src.writers)
 	if !known {
 		return pendingSnapshot(src.home, sessionID, DetailWriterUnknown)

@@ -225,7 +225,13 @@ func (r *Registry) Read(sourceID, sessionID string) (sessionactivity.Snapshot, e
 	// one. There the fold decides whenever it is fresh, and the classifier is the
 	// cold-cache answer.
 	preferFold := src.Runner != sessionactivity.RunnerDSH
-	if preferFold || snap.Unanswered {
+	// A stale-answer abstention is a decision, not a missing answer: the fold it
+	// abstained over is exactly the evidence the answer was too old to testify
+	// about. Deciding the phase from that fold would turn the abstention straight
+	// back into the settled word it refused -- which is how an accepted prompt
+	// was reported as a finished round while its turn had not opened yet.
+	staleAbstain := snap.Unanswered && snap.Detail == sessionactivity.DetailLogAhead
+	if preferFold || (snap.Unanswered && !staleAbstain) {
 		// The fold says which turn the log is inside; the tail's own liveness
 		// answer says whether anything is still working that turn. A Codex log
 		// cannot answer the second question: when the process is killed mid-turn
