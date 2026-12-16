@@ -82,6 +82,13 @@ func (rolloutDiscoverer) Discover(_, dir string) ([]sessioncatalogue.Entry[Rollo
 		path := filepath.Join(dir, entry.Name())
 		rollout, ok := readRolloutHeader(path)
 		if !ok {
+			// Codex creates the rollout file before it writes the header line, so
+			// a file without a readable first line is not a session that does not
+			// exist: it is one whose header has not landed yet. Carry it as a
+			// pending path so the catalogue re-reads this directory when the file
+			// changes -- writing into the file never moves the directory's mtime,
+			// which is the only signal a completed discovery would keep.
+			out = append(out, sessioncatalogue.Entry[Rollout]{Path: path, Value: Rollout{Path: path}})
 			continue
 		}
 		out = append(out, sessioncatalogue.Entry[Rollout]{

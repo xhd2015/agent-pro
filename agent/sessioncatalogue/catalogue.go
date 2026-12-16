@@ -11,10 +11,18 @@
 // half -- where its leaf directories are, and how to read one of them -- and gets
 // discovery, location and invalidation from here.
 //
-// Invalidation is the leaf directories' modification times, and nothing else. A
-// new log changes its directory's mtime; an appended log changes its own size and
-// mtime, which the reader notices when it reads. There is no timer and no forced
-// re-walk: a directory nobody has touched costs one stat.
+// Invalidation is the leaf directories' modification times, plus the files a
+// directory could not yet describe. A new log changes its directory's mtime; an
+// appended log changes its own size and mtime, which the reader notices when it
+// reads. There is no timer and no forced re-walk: a directory nobody has touched
+// costs one stat.
+//
+// A file whose header cannot be read yet -- a rollout a runner has created but
+// not written its first line into -- is not "absence". It is carried as a
+// pending path on its directory, and that directory is re-discovered only when
+// one of those paths changes size or mtime. Without that, a directory mtime
+// taken while the file was empty would freeze the "no such session" answer
+// forever: writing into an existing file never moves the directory.
 package sessioncatalogue
 
 import (
@@ -65,6 +73,34 @@ type homeCache[T any] struct {
 type dirCache[T any] struct {
 	modTime int64
 	entries []Entry[T]
+	// pending is every file in this directory the discoverer could not describe
+	// yet, with the size and mtime it had when it was skipped. A pending file
+	// that changes is the signal to discover the directory again.
+	pending map[string]fileMark
+}
+
+// fileMark is the cheap identity of a file as the catalogue last saw it.
+type fileMark struct {
+	size    int64
+	modTime int64
+}
+
+// pendingChanged reports whether any skipped file has moved since the directory
+// was discovered. A file that is statable again, or whose size or mtime moved,
+// means its header may now be readable.
+func (c *dirCache[T]) pendingChanged() bool {
+	for path, mark := range c.pending {
+		info, err := os.Stat(path)
+		if err != nil {
+			// The file vanished or is unreadable; the next discovery is the
+			// honest answer rather than keeping a stale "no such session".
+			return true
+		}
+		if info.Size() != mark.size || info.ModTime().UnixNano() != mark.modTime {
+			return true
+		}
+	}
+	return false
 }
 
 // List answers every session log in a home, cheapest way it can.
@@ -99,14 +135,30 @@ func (c *Cache[T]) List(home string, d Discoverer[T]) ([]Entry[T], error) {
 		}
 		modTime := info.ModTime().UnixNano()
 		cached := state.dirs[dir]
-		if cached != nil && cached.modTime == modTime {
+		if cached != nil && cached.modTime == modTime && !cached.pendingChanged() {
 			continue
 		}
 		entries, discoverErr := d.Discover(home, dir)
 		if discoverErr != nil {
 			return nil, discoverErr
 		}
-		state.dirs[dir] = &dirCache[T]{modTime: modTime, entries: entries}
+		fresh := &dirCache[T]{modTime: modTime, entries: entries}
+		for _, entry := range entries {
+			// An entry with no id but a path is the discoverer saying "there is
+			// a file here whose header I cannot read yet". It is not a session.
+			if entry.ID != "" || entry.Path == "" {
+				continue
+			}
+			if fresh.pending == nil {
+				fresh.pending = map[string]fileMark{}
+			}
+			var mark fileMark
+			if fileInfo, statErr := os.Stat(entry.Path); statErr == nil {
+				mark = fileMark{size: fileInfo.Size(), modTime: fileInfo.ModTime().UnixNano()}
+			}
+			fresh.pending[entry.Path] = mark
+		}
+		state.dirs[dir] = fresh
 		changed = true
 	}
 	for dir := range state.dirs {

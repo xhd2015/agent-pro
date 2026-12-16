@@ -245,3 +245,77 @@ func (f failingDiscoverer) LeafDirs(string) ([]string, error) {
 func (failingDiscoverer) Discover(string, string) ([]Entry[string], error) {
 	return nil, fmt.Errorf("cannot read directory")
 }
+
+// A file the discoverer could not describe yet is pending, not absent. Writing
+// its content later moves the file, never the directory, so the directory's
+// mtime alone would keep answering "no such session" for its whole life.
+type pendingDiscoverer struct {
+	*fakeDiscoverer
+	// readable decides which files already have a header to describe.
+	readable map[string]bool
+}
+
+func (p *pendingDiscoverer) Discover(home, dir string) ([]Entry[string], error) {
+	entries, err := p.fakeDiscoverer.Discover(home, dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Entry[string], 0, len(entries))
+	for _, entry := range entries {
+		if p.readable[filepath.Base(entry.Path)] {
+			out = append(out, entry)
+			continue
+		}
+		// Header not written yet: the file exists, it is just not a session yet.
+		out = append(out, Entry[string]{Path: entry.Path})
+	}
+	return out, nil
+}
+
+func TestPendingFileIsPickedUpWhenItsContentLands(t *testing.T) {
+	root := t.TempDir()
+	day := filepath.Join(root, "day1")
+	writeFile(t, day, "new.jsonl", "")
+	writeFile(t, day, "done.jsonl", "header")
+	fake := &fakeDiscoverer{roots: map[string]string{"home": root}, files: map[string]int{}}
+	d := &pendingDiscoverer{fakeDiscoverer: fake, readable: map[string]bool{"done.jsonl": true}}
+	var cache Cache[string]
+
+	entries, err := cache.List("home", d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].ID != "done.jsonl" {
+		t.Fatalf("entries = %+v, want only the readable session", entries)
+	}
+	if _, ok := cache.Lookup("home", "new.jsonl", d); ok {
+		t.Fatal("a pending file was answered as a session")
+	}
+
+	// The header lands. The directory mtime does not move -- an existing file's
+	// content never moves it -- so only the pending file's own change can tell.
+	f, err := os.OpenFile(filepath.Join(day, "new.jsonl"), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("header"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	d.readable["new.jsonl"] = true
+
+	if entry, ok := cache.Lookup("home", "new.jsonl", d); !ok || entry.ID != "new.jsonl" {
+		t.Fatalf("a session whose header landed was still absent: %+v ok=%v", entry, ok)
+	}
+	// Once it is a real session the directory is quiet again: no repeated
+	// discovery for the files that already parsed.
+	deep := fake.deep
+	for i := 0; i < 3; i++ {
+		if _, err := cache.List("home", d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fake.deep != deep {
+		t.Fatalf("a fully readable directory was re-discovered: %d -> %d", deep, fake.deep)
+	}
+}
