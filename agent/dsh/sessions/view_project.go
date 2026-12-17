@@ -8,6 +8,20 @@ import (
 	"strings"
 )
 
+// stampOrdinals numbers the rows one event produced, in projection order.
+//
+// One event can produce several rows (reasoning then text, three reasoning
+// blocks, a compaction's pending and settled forms), and they all share the
+// event's seq. The ordinal is what tells them apart, so it is assigned here --
+// with the projection, on the full slice -- rather than read back from a page,
+// whose limit may cut an event's rows in two and renumber the second half.
+func stampOrdinals(rows []Message) []Message {
+	for i := range rows {
+		rows[i].Ord = i
+	}
+	return rows
+}
+
 // Project turns committed events into preview rows (thinking, present, ask,
 // tool summaries, turn-end errors). It does not filter afterSeq/tail.
 func Project(events []Event) []Message {
@@ -24,7 +38,7 @@ func Project(events []Event) []Message {
 		// must not fold into one row at the run's seq, because a reader polling
 		// afterSeq would never be handed the settled form.
 		if rows := compact.rows(event); len(rows) > 0 {
-			out = append(out, rows...)
+			out = append(out, stampOrdinals(rows)...)
 			continue
 		}
 		if jobs.apply(&out, event) {
@@ -74,7 +88,7 @@ func Project(events []Event) []Message {
 			}
 		default:
 			before := len(out)
-			out = append(out, projectEvent(event)...)
+			out = append(out, stampOrdinals(projectEvent(event))...)
 			// Every tool row starts out as "started, no answer yet": a row without
 			// an id is still a call the turn has to answer or abandon. Separately,
 			// remember where each call landed, so a job/registered or a result that

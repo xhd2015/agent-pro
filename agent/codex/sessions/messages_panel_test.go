@@ -239,3 +239,79 @@ func chatKinds(res *MessagesResult) []string {
 	}
 	return kinds
 }
+
+// One fold written twice is one card.
+//
+// Codex records a fold in two envelopes -- a top-level `compacted` row and an
+// event_msg/context_compacted -- milliseconds apart. Reading both drew two
+// compaction cards for one compression; 90 of 145 rollouts on this machine carry
+// both spellings, so this was the common case and not an edge.
+func TestMessagesDrawsOneRowForOneFoldWrittenTwice(t *testing.T) {
+	home, id := writePanelRollout(t, []string{
+		`{"timestamp":"2026-12-08T10:00:00Z","type":"session_meta","payload":{"id":"x","cwd":"/w/x","model_provider":"openai"}}`,
+		`{"timestamp":"2026-12-08T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}}`,
+		`{"timestamp":"2026-12-08T10:00:02.783Z","type":"compacted","payload":{"message":"","compaction_response_id":""}}`,
+		`{"timestamp":"2026-12-08T10:00:02.786Z","type":"event_msg","payload":{"type":"context_compacted"}}`,
+		`{"timestamp":"2026-12-08T10:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}`,
+	})
+	res, err := Messages(home, id, &MessagesOpts{Limit: 0, LimitSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := chatKinds(res)
+	want := []string{MessageKindUser, MessageKindCompaction, MessageKindResponse}
+	if len(kinds) != len(want) {
+		t.Fatalf("one fold, one row: kinds=%v want %v", kinds, want)
+	}
+	for i := range want {
+		if kinds[i] != want[i] {
+			t.Fatalf("kinds=%v want %v", kinds, want)
+		}
+	}
+}
+
+// A rollout that carries only the event_msg spelling still shows its fold: the
+// two envelopes are one event, but neither is guaranteed to be there.
+func TestMessagesKeepsAFoldOnlyTheEventMsgSpellingRecords(t *testing.T) {
+	home, id := writePanelRollout(t, []string{
+		`{"timestamp":"2026-12-08T10:00:00Z","type":"session_meta","payload":{"id":"x","cwd":"/w/x","model_provider":"openai"}}`,
+		`{"timestamp":"2026-12-08T10:00:02Z","type":"event_msg","payload":{"type":"context_compacted"}}`,
+	})
+	res, err := Messages(home, id, &MessagesOpts{Limit: 0, LimitSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Messages) != 1 || res.Messages[0].Kind != MessageKindCompaction {
+		t.Fatalf("a fold with only one spelling must still show: %+v", res.Messages)
+	}
+}
+
+// The summary the fold recorded rides the row. It is the only place a reader can
+// reach it: the Messages tab reads a row's text, and a rollout's summary has no
+// other surface. A fold that recorded none says so by carrying nothing.
+func TestMessagesCarriesTheFoldSummaryAndItsIdentity(t *testing.T) {
+	home, id := writePanelRollout(t, []string{
+		`{"timestamp":"2026-12-08T10:00:00Z","type":"session_meta","payload":{"id":"x","cwd":"/w/x","model_provider":"openai"}}`,
+		`{"timestamp":"2026-12-08T10:00:02Z","type":"compacted","payload":{"message":"Another model solved this. It kept the parser fix.","compaction_response_id":"resp_abc"}}`,
+		`{"timestamp":"2026-12-08T10:00:09Z","type":"compacted","payload":{"message":"","compaction_response_id":""}}`,
+	})
+	res, err := Messages(home, id, &MessagesOpts{Limit: 0, LimitSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Messages) != 2 {
+		t.Fatalf("rows=%d want two folds", len(res.Messages))
+	}
+	first := res.Messages[0]
+	if first.Text != "Another model solved this. It kept the parser fix." {
+		t.Fatalf("the fold's summary is the only text it has: %q", first.Text)
+	}
+	// The id is what lets the row be addressed at all; a fold that recorded none
+	// keeps an empty ref rather than inventing one.
+	if first.Ref != "resp_abc" {
+		t.Fatalf("ref=%q", first.Ref)
+	}
+	if res.Messages[1].Ref != "" || res.Messages[1].Text != "" {
+		t.Fatalf("a fold with no recorded identity invents none: %+v", res.Messages[1])
+	}
+}

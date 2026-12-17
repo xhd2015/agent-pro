@@ -188,6 +188,7 @@ func (a *Adapter) rolloutTranscript(ctx context.Context, sessionID string, q ses
 			Kind:      neutralKind(msg.Kind),
 			Text:      msg.Text,
 			Tool:      msg.Tool,
+			Ref:       msg.Ref,
 			Encrypted: msg.Encrypted,
 			Turns:     msg.Turns,
 			Pending:   msg.Pending,
@@ -249,7 +250,18 @@ func neutralKind(kind string) string {
 	case codexsessions.MessageKindThinking:
 		return "thinking"
 	case codexsessions.MessageKindCompaction:
-		return "compaction"
+		// A fold is a `command` row in the neutral vocabulary, which is the word the
+		// DSH adapter already uses for both of its fold forms: the `/compact` a
+		// reader typed and the automatic checkpoint nobody asked for. The two never
+		// collide, because `Tool` carries the command name only when someone typed
+		// one -- and Codex cannot run a command at all (its registry answer has
+		// Command false), so every Codex fold is the automatic form.
+		//
+		// Spelling it `compaction` here was the reason a Codex fold had no card: the
+		// word is in the neutral list, but the Messages tab renders a fold from
+		// `command` and had no branch for it, so the row fell through to an assistant
+		// bubble and the fold read as prose.
+		return "command"
 	case codexsessions.MessageKindRollback:
 		return "rollback"
 	}

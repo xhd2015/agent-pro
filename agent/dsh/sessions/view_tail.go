@@ -1008,10 +1008,14 @@ func (c *viewTailCursor) applyEvent(event Event) {
 		// Compacted rows are appended like any other, in event order. The
 		// pending and the settled form of one /compact both stay in the window:
 		// they share a Ref so a reader replaces the first with the second.
-		c.rows = append(c.rows, rows...)
+		c.rows = append(c.rows, stampOrdinals(rows)...)
 	}
 	callID := eventCallID(event)
-	for _, row := range projectEvent(event) {
+	// The ordinal comes from the projection, not from where this cursor happens
+	// to append: the batch fold and the incremental one must name the same row
+	// with the same id, and a cursor that started mid-log would otherwise number
+	// an event's rows from zero again.
+	for _, row := range stampOrdinals(projectEvent(event)) {
 		if callID != "" && row.Kind == TranscriptTool && c.jobs != nil {
 			if _, seen := c.jobs.calls[callID]; !seen {
 				c.jobs.calls[callID] = len(c.rows)

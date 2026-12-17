@@ -295,12 +295,12 @@ func dshAttachmentBytes(home, sha string) (string, []byte, bool) {
 	return http.DetectContentType(blob), blob, true
 }
 
-func dshSessionImageAt(home, sessionID string, seq int64, index int) ([]byte, string, bool, error) {
+func dshSessionImageAt(home, sessionID string, seq int64, ord int, index int) ([]byte, string, bool, error) {
 	store, err := openMediaStore(home)
 	if err != nil {
 		return nil, "", false, err
 	}
-	row, found, err := dshSessionRowAt(store, sessionID, seq)
+	row, found, err := dshSessionRowAt(store, sessionID, seq, ord)
 	if err != nil || !found {
 		return nil, "", false, err
 	}
@@ -317,13 +317,16 @@ func dshSessionImageAt(home, sessionID string, seq int64, index int) ([]byte, st
 	return nil, "", false, nil
 }
 
-// dshSessionRowAt finds one projected message row by seq. ViewTailBefore yields
-// rows with a smaller seq, so the page that contains `seq` is the one anchored
-// at seq+1; the loop walks backwards only while the row has not been reached.
+// dshSessionRowAt finds one projected message row by seq and ordinal.
+// ViewTailBefore yields rows with a smaller seq, so the page that contains `seq`
+// is the one anchored at seq+1; the loop walks backwards only while the row has
+// not been reached.
 //
 // The image reader and the message-to-TODO action both start here: one row by
-// its offset, bounded by the same page budget.
-func dshSessionRowAt(store *dshsessions.Store, sessionID string, seq int64) (sessiondata.Message, bool, error) {
+// its offset, bounded by the same page budget. The ordinal is what picks among
+// the rows one event produced -- zero, which is what a bare sequence means, is
+// the thinking row before an answer at the same seq.
+func dshSessionRowAt(store *dshsessions.Store, sessionID string, seq int64, ord int) (sessiondata.Message, bool, error) {
 	anchor := seq + 1
 	for page := 0; page < dshSessionImagePages; page++ {
 		view, err := store.ViewTailBefore(sessionID, anchor, imagePageRows, nil)
@@ -335,7 +338,7 @@ func dshSessionRowAt(store *dshsessions.Store, sessionID string, seq int64) (ses
 			return sessiondata.Message{}, false, nil
 		}
 		for _, row := range rows {
-			if row.Seq == seq {
+			if row.Seq == seq && rowOrdinal(row.ID) == ord {
 				return row, true, nil
 			}
 		}
@@ -365,7 +368,10 @@ func (a *Adapter) Image(sessionID string, row sessiondata.RowID, index int) ([]b
 	if !ok {
 		return nil, "", false, nil
 	}
-	return dshSessionImageAt(a.src.Home, sessionID, seq, index)
+	// A picture is on a user row, which is the only row its event produced, so
+	// the ordinal is zero; carrying the id's own ordinal keeps the reader honest
+	// if a future event ever puts an image on one row of several.
+	return dshSessionImageAt(a.src.Home, sessionID, seq, rowOrdinal(row), index)
 }
 
 // Attachment serves one content-addressed attachment object of this source.
@@ -374,6 +380,10 @@ func (a *Adapter) Attachment(digest string) (string, []byte, bool) {
 }
 
 // RowAt finds one projected message row by seq within the image scan budget.
+//
+// A bare sequence names the first row of its event, which is what a caller that
+// addresses a message by offset has always meant; an id from a transcript row
+// may carry an ordinal and answers that row instead.
 func (a *Adapter) RowAt(sessionID string, row sessiondata.RowID) (sessiondata.Message, bool, error) {
 	seq, ok := seqOfRow(row)
 	if !ok {
@@ -383,5 +393,5 @@ func (a *Adapter) RowAt(sessionID string, row sessiondata.RowID) (sessiondata.Me
 	if err != nil {
 		return sessiondata.Message{}, false, err
 	}
-	return dshSessionRowAt(store, sessionID, seq)
+	return dshSessionRowAt(store, sessionID, seq, rowOrdinal(row))
 }

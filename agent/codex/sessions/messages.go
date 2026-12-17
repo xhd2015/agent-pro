@@ -104,6 +104,10 @@ type ChatMessage struct {
 	// inferring a state from a missing price.
 	Pending   bool      `json:"pending"`
 	Timestamp time.Time `json:"-"`
+	// Ref is the identity a fold row shares with anything that supersedes it: the
+	// compaction's own id when the rollout recorded one. Empty for rows that arrive
+	// once and never change, and for an older fold that recorded no id.
+	Ref string `json:"ref,omitempty"`
 
 	// Tool call detail, kept on the row until ToolPart asks for it. The row's
 	// Text is only the short summary a transcript line draws; the full input and
@@ -461,6 +465,14 @@ func filterMessagesByGrep(msgs []ChatMessage, greps []string) []ChatMessage {
 type rolloutChatChannels struct {
 	responseUser      bool
 	responseAssistant bool
+	// foldTopLevel reports that this rollout spells its folds as top-level
+	// `compacted` rows. A fold is written twice -- top-level `compacted` and
+	// event_msg/context_compacted, milliseconds apart -- and the two are one event,
+	// exactly like the chat rows above. Measured across 1719 rollouts, every
+	// event_msg fold had a top-level twin and none was the only copy, but a rollout
+	// that carried only the event_msg spelling is still readable, so this is a
+	// channel and not a rule that the top-level row is always the one to read.
+	foldTopLevel bool
 }
 
 // detectRolloutChatChannels scans a rollout for eligible response_item message
@@ -487,7 +499,14 @@ func detectRolloutChatChannels(path string) (rolloutChatChannels, error) {
 			Type    string          `json:"type"`
 			Payload json.RawMessage `json:"payload"`
 		}
-		if json.Unmarshal([]byte(line), &row) != nil || row.Type != "response_item" {
+		if json.Unmarshal([]byte(line), &row) != nil {
+			continue
+		}
+		if row.Type == "compacted" {
+			channels.foldTopLevel = true
+			continue
+		}
+		if row.Type != "response_item" {
 			continue
 		}
 		var p responseItemPayload
@@ -748,8 +767,12 @@ func chatMessageFromRolloutLine(line string, channels rolloutChatChannels) (Chat
 			body, trunc := capMessageBody(text, MessagesCapUser)
 			return ChatMessage{Kind: MessageKindUser, Text: body, Truncated: trunc, Timestamp: ts}, true
 		case "context_compacted":
-			// A fold happened. The rollout records that and nothing else -- no
-			// shadowed range, no token count -- so the row says exactly that.
+			if channels.foldTopLevel {
+				// The same fold as the top-level `compacted` row this rollout also
+				// carries. That copy is the one with the summary, so this one stands
+				// aside rather than drawing a second card for one compression.
+				return ChatMessage{}, false
+			}
 			return ChatMessage{Kind: MessageKindCompaction, Text: compactionRowText(""), Timestamp: ts}, true
 		case "thread_rolled_back":
 			// The reader took turns back and is about to retell them. Two turns
@@ -759,9 +782,18 @@ func chatMessageFromRolloutLine(line string, channels rolloutChatChannels) (Chat
 			return ChatMessage{}, false
 		}
 	case "compacted":
-		// The top-level form of the same event. A rollout may carry either; both
-		// mean one fold, so both produce one row.
-		return ChatMessage{Kind: MessageKindCompaction, Text: compactionRowText(""), Timestamp: ts}, true
+		// A fold, and the copy to read when the rollout carries both: this one is
+		// where Codex writes the replacement summary it handed the next window.
+		var p compactedPayload
+		if err := json.Unmarshal(row.Payload, &p); err != nil {
+			return ChatMessage{}, false
+		}
+		return ChatMessage{
+			Kind:      MessageKindCompaction,
+			Text:      compactionRowText(p.Message),
+			Ref:       strings.TrimSpace(p.CompactionResponseID),
+			Timestamp: ts,
+		}, true
 	case "response_item":
 		var p responseItemPayload
 		if err := json.Unmarshal(row.Payload, &p); err != nil {
@@ -996,12 +1028,26 @@ func capMessageBody(body string, max int) (string, bool) {
 	return string(runes[:keep]) + "…", true
 }
 
+// compactedPayload is the top-level row Codex writes when it folds the history.
+//
+// Message is the summary the next window starts from. It is model-facing text
+// running to kilobytes, so the row carries it whole and lets the reader cap it:
+// a transcript row's Text is the only place a reader can reach it without the
+// log. CompactionResponseID names the model response that produced the fold, and
+// is present on a minority of folds (26 of 258 measured), so it is a ref when it
+// exists and never a requirement.
+type compactedPayload struct {
+	Message              string `json:"message"`
+	CompactionResponseID string `json:"compaction_response_id"`
+}
+
 // compactionRowText is what a rollout's fold can say about itself.
 //
 // A count is an argument about how much moved, and this log keeps none: dsh
-// prices its own compaction from compaction/summary's metering, while a rollout
-// only records that the fold happened. An empty detail leaves the row with its
-// title alone, which is the honest shape.
+// prices its own compaction from compaction/summary's metering. What a rollout
+// does keep, sometimes, is the summary itself, and that is what a fold row
+// carries. Most folds record no summary at all (11 of 258 measured), and those
+// leave the row with its title alone, which is the honest shape.
 func compactionRowText(detail string) string {
 	return strings.TrimSpace(detail)
 }

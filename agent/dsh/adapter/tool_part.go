@@ -3,8 +3,6 @@ package adapter
 import (
 	"context"
 	"errors"
-	"strconv"
-	"strings"
 
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
@@ -53,10 +51,11 @@ func (a *Adapter) ToolPart(ctx context.Context, sessionID string, row sessiondat
 }
 
 // seqOfRow reads a DSH row's identity back into its event sequence.
+//
+// The ordinal a multi-row event's id carries is dropped on purpose: a tool call
+// is the only row its event produces, so the sequence is the whole address. It
+// is `rowSeq` that reads the id, so this adapter has one reading of its own
+// spelling rather than several.
 func seqOfRow(row sessiondata.RowID) (int64, bool) {
-	seq, err := strconv.ParseInt(strings.TrimSpace(string(row)), 10, 64)
-	if err != nil || seq < 0 {
-		return 0, false
-	}
-	return seq, true
+	return rowSeq(row)
 }

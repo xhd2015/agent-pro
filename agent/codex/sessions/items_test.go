@@ -46,7 +46,9 @@ func TestMapThreadItemsReadsTheItemVocabulary(t *testing.T) {
 	if got[4].Kind != "tool" || got[4].Tool != "exec" || got[4].Status != sessiondata.StatusCompleted || got[4].DurationMs != 500 {
 		t.Fatalf("tool row = %+v", got[4])
 	}
-	if got[5].Kind != "compaction" {
+	// A fold is a `command` row: the Messages tab draws a fold from that word, and
+	// `compaction` fell through to an assistant bubble with no card.
+	if got[5].Kind != "command" {
 		t.Fatalf("compaction row = %+v", got[5])
 	}
 }

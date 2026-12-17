@@ -16,6 +16,19 @@ type Message struct {
 	Seq  int64  `json:"seq"`
 	Time int64  `json:"time"`
 	Kind string `json:"kind"` // user | assistant | tool | thinking | error | aborted | command | context | withdrawn
+	// Ord is the row's zero-based position among the rows one event produced.
+	//
+	// An event with more than one row is ordinary: an assistant message whose
+	// content is a reasoning block and then text is a thinking row and an answer
+	// row, three reasoning blocks are three thinking rows, and a compaction
+	// lifecycle writes its pending and its settled row. Seq alone therefore names
+	// several rows, so the two facts together are the identity a reader can hold
+	// (see the adapter's rowID).
+	//
+	// It is computed with the projection, never with a page: a window cuts rows
+	// wherever its limit falls, so an ordinal counted from the rows a page happens
+	// to hold would move between windows for the same row.
+	Ord  int    `json:"ord,omitempty"`
 	Text string `json:"text,omitempty"`
 	Sum  string `json:"sum,omitempty"`
 	Tool string `json:"tool,omitempty"`

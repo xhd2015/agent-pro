@@ -29,7 +29,7 @@ func convertRows(in []dshsessions.Message) []sessiondata.Message {
 
 func convertMessage(m dshsessions.Message) sessiondata.Message {
 	out := sessiondata.Message{
-		ID:          rowID(m.Seq),
+		ID:          rowID(m.Seq, m.Ord),
 		Seq:         m.Seq,
 		Time:        m.Time,
 		Kind:        m.Kind,

@@ -3,6 +3,8 @@ package sessions
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -397,4 +399,82 @@ func TestProjectWithdrawalRetiresTheTurnsToolCall(t *testing.T) {
 	if tool2.Withdrawn {
 		t.Fatalf("a later turn's tool card was retired: %+v", *tool2)
 	}
+}
+
+// One event that produces several rows numbers them, so the rows can be told
+// apart: a seq alone names three thinking rows and one answer here.
+//
+// The ordinal is what the adapter builds a row's identity from. Without it the
+// projection hands out three rows that claim to be one, and every reader that
+// keys by identity -- a transcript fold, a detail read, a React list -- can only
+// keep one of them.
+func TestProjectOrdinalsNumberOneEventsRows(t *testing.T) {
+	events := []Event{
+		{Type: "user/message", Seq: 1, Time: 1, Data: json.RawMessage(`{"source":{"kind":"user"},"content":[{"type":"text","text":"hi"}]}`)},
+		{Type: "assistant/message", Seq: 2, Time: 2, Data: json.RawMessage(`{"message":{"content":[{"type":"reasoning","text":"a"},{"type":"reasoning","text":"b"},{"type":"reasoning","text":"c"},{"type":"text","text":"answer"}]}}`)},
+	}
+	got := Project(events)
+	if len(got) != 5 {
+		t.Fatalf("rows=%d kinds=%v", len(got), kindsOf(got))
+	}
+	// The user row is its event's only row: an ordinal nobody needs is zero, which
+	// is the shape every bare sequence means.
+	if got[0].Ord != 0 {
+		t.Fatalf("user row ord=%d want 0", got[0].Ord)
+	}
+	for i, want := range []int{0, 1, 2, 3} {
+		if got[i+1].Ord != want {
+			t.Fatalf("row[%d] kind=%s ord=%d want %d", i+1, got[i+1].Kind, got[i+1].Ord, want)
+		}
+	}
+}
+
+// The same ordinal must come out of the incremental tail fold, because that is
+// the path a live pane reads. A cursor that started mid-log numbers an event's
+// rows from its own projection, not from the page it happens to hold.
+func TestTailFoldOrdinalsMatchTheBatchFold(t *testing.T) {
+	home := t.TempDir()
+	const id = "s-ordinals-tail"
+	dir := filepath.Join(home, "sessions", "project", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := []string{
+		`{"type":"session","version":4,"id":"` + id + `","createdAt":10,"cwd":"/workspace","isSeeded":false,"delegationDepth":0,"agentPreset":"std-no-subagent"}`,
+		`{"type":"user/message","seq":0,"time":1,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"hi"}]}}`,
+		`{"type":"assistant/message","seq":1,"time":2,"data":{"message":{"content":[{"type":"reasoning","text":"think"},{"type":"text","text":"answer"}]}}}`,
+	}
+	path := filepath.Join(dir, "session.v4.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(rows, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(Options{Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := store.ViewTail(id, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := Project(appendEvents(store, t, id))
+	if len(view.Rows) != len(batch) {
+		t.Fatalf("tail rows=%d batch rows=%d", len(view.Rows), len(batch))
+	}
+	for i := range batch {
+		if view.Rows[i].Ord != batch[i].Ord || view.Rows[i].Seq != batch[i].Seq || view.Rows[i].Kind != batch[i].Kind {
+			t.Fatalf("row[%d] tail=(seq %d %s ord %d) batch=(seq %d %s ord %d)",
+				i, view.Rows[i].Seq, view.Rows[i].Kind, view.Rows[i].Ord, batch[i].Seq, batch[i].Kind, batch[i].Ord)
+		}
+	}
+}
+
+// appendEvents reads every event of one session for the batch fold to compare
+// against.
+func appendEvents(store *Store, t *testing.T, id string) []Event {
+	t.Helper()
+	insp, err := store.Inspect(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return insp.Events
 }
