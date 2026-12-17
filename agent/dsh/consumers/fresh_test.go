@@ -14,8 +14,8 @@ func TestPeekFreshOnlyWhileTheLogIsUnchanged(t *testing.T) {
 	// The window is what makes a scan pay one stat per session instead of one
 	// per reader; this case is about the answer, not the window, so it asks
 	// with the window closed.
-	peekStatWindow = 0
-	t.Cleanup(func() { peekStatWindow = time.Second })
+	PeekStatWindow = 0
+	t.Cleanup(func() { PeekStatWindow = time.Second })
 	f := newFixture(t)
 	path := f.plain("session-fresh", headerAt("session-fresh", 4)+
 		row("user/message", 1, `{"content":[{"type":"text","text":"hi"}]}`))
@@ -184,9 +184,9 @@ func TestDropConsumerForcesAReplay(t *testing.T) {
 // inside it answers the identity the last stat saw, and a peek after it notices
 // the write. The reader that needs a truthful size (a sync) never reads the memo.
 func TestPeekTrustsTheStatWindow(t *testing.T) {
-	previous := peekStatWindow
-	peekStatWindow = time.Hour
-	t.Cleanup(func() { peekStatWindow = previous })
+	previous := PeekStatWindow
+	PeekStatWindow = time.Hour
+	t.Cleanup(func() { PeekStatWindow = previous })
 
 	f := newFixture(t)
 	path := f.plain("session-window", headerAt("session-window", 4)+
@@ -204,7 +204,7 @@ func TestPeekTrustsTheStatWindow(t *testing.T) {
 		t.Fatalf("a peek inside the window stat'ed again: %+v", inside)
 	}
 
-	peekStatWindow = 0
+	PeekStatWindow = 0
 	after, ok := bus.Peek("session-window")
 	if !ok || after.Fresh || !after.Modified.After(synced.Modified) {
 		t.Fatalf("a peek after the window answered the old identity: %+v", after)
@@ -214,7 +214,7 @@ func TestPeekTrustsTheStatWindow(t *testing.T) {
 	if _, err := bus.Sync("session-window"); err != nil {
 		t.Fatalf("resync: %v", err)
 	}
-	peekStatWindow = time.Hour
+	PeekStatWindow = time.Hour
 	resynced, ok := bus.Peek("session-window")
 	if !ok || !resynced.Fresh {
 		t.Fatalf("the sync did not refresh the memo: %+v", resynced)

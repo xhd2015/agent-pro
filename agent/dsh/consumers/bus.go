@@ -363,12 +363,14 @@ func (b *Bus) Peek(id string) (Snapshot, bool) {
 	return snap, true
 }
 
-// peekStatWindow bounds how long one session's artifact stat is trusted by a
+// PeekStatWindow bounds how long one session's artifact stat is trusted by a
 // peek. The board polls every few seconds, so a window below one poll keeps a
 // single scan from paying the same lstat once per reader while a write made
-// since the last fold is still noticed on the next one. It is a variable so a
-// test can pin it to zero instead of waiting.
-var peekStatWindow = time.Second
+// since the last fold is still noticed on the next one. It is exported so a
+// caller that must see a write immediately -- a test proving the freshness
+// contract, or a path that just wrote the log -- can pin it to zero instead of
+// waiting.
+var PeekStatWindow = time.Second
 
 // peekStat is one session's memoized artifact identity.
 type peekStat struct {
@@ -382,7 +384,7 @@ type peekStat struct {
 // reads a byte of the log.
 func (b *Bus) statForPeek(id string) (sessions.LogRef, error) {
 	b.mu.Lock()
-	if entry, ok := b.peekStats[id]; ok && time.Since(entry.at) < peekStatWindow {
+	if entry, ok := b.peekStats[id]; ok && time.Since(entry.at) < PeekStatWindow {
 		b.mu.Unlock()
 		return entry.ref, nil
 	}
