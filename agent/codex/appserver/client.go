@@ -312,6 +312,72 @@ func (c *Client) SetThreadName(ctx context.Context, threadID, name string) error
 	return err
 }
 
+// ModelEntry is one model the app-server offers, in the server's own words.
+type ModelEntry struct {
+	ID                 string `json:"id"`
+	Model              string `json:"model"`
+	DisplayName        string `json:"displayName"`
+	Description        string `json:"description"`
+	Hidden             bool   `json:"hidden"`
+	IsDefault          bool   `json:"isDefault"`
+	DefaultReasoning   string `json:"defaultReasoningEffort"`
+	SupportedReasoning []struct {
+		ReasoningEffort string `json:"reasoningEffort"`
+		Description     string `json:"description"`
+	} `json:"supportedReasoningEfforts"`
+}
+
+// ModelList answers the models this server's catalogue offers.
+//
+// The list is the same one Codex's own picker draws: hidden entries included,
+// because only the caller knows whether it wants them. It is a read of the
+// server's own registry -- no thread is resumed and nothing is written.
+func (c *Client) ModelList(ctx context.Context) ([]ModelEntry, error) {
+	var entries []ModelEntry
+	cursor := ""
+	for {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		result, err := c.request(ctx, "model/list", params)
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			Data       []ModelEntry `json:"data"`
+			NextCursor *string      `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(result, &page); err != nil {
+			return nil, err
+		}
+		entries = append(entries, page.Data...)
+		if page.NextCursor == nil || strings.TrimSpace(*page.NextCursor) == "" {
+			return entries, nil
+		}
+		cursor = *page.NextCursor
+	}
+}
+
+// ThreadSettingsUpdate writes the model route onto a thread's own settings, so
+// the next turn runs on it whoever starts it.
+//
+// The thread has to be loaded first (thread/resume): Codex answers "thread not
+// found" for a thread no connection hosts. The reasoning effort travels as
+// `effort` on this method -- the field's name in the protocol, unlike the
+// `reasoningEffort` a thread read reports.
+func (c *Client) ThreadSettingsUpdate(ctx context.Context, threadID, model, effort string) error {
+	params := map[string]any{"threadId": threadID}
+	if trimmed := strings.TrimSpace(model); trimmed != "" {
+		params["model"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(effort); trimmed != "" {
+		params["effort"] = trimmed
+	}
+	_, err := c.request(ctx, "thread/settings/update", params)
+	return err
+}
+
 // UserInput is one block of the input a turn is started with: the words, or a
 // picture as a data URL. Codex's input is a list of these, in order.
 type UserInput struct {

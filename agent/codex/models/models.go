@@ -27,6 +27,10 @@ type Catalog struct {
 	Home string `json:"home"`
 	// Default is the top-level `model` from config.toml (empty when unset/missing).
 	Default string `json:"default,omitempty"`
+	// Provider is the top-level `model_provider` from config.toml, i.e. the
+	// configured provider a route names. Codex's own default is "openai" when
+	// the key is absent, which is what an empty read answers with.
+	Provider string `json:"provider,omitempty"`
 	// Models is the picker model list: cache entries with visibility "list",
 	// plus the configured model when the cache omits it, in cache order.
 	Models []Model `json:"models"`
@@ -53,8 +57,12 @@ type Model struct {
 }
 
 type configFile struct {
-	Model string `toml:"model"`
+	Model         string `toml:"model"`
+	ModelProvider string `toml:"model_provider"`
 }
+
+// DefaultProvider is the provider Codex uses when config.toml names none.
+const DefaultProvider = "openai"
 
 type modelsCacheFile struct {
 	Models []cacheModel `json:"models"`
@@ -103,6 +111,7 @@ func List(home string) (Catalog, error) {
 		}
 		cat.FromConfig = true
 		cat.Default = strings.TrimSpace(cfg.Model)
+		cat.Provider = strings.TrimSpace(cfg.ModelProvider)
 	} else if !os.IsNotExist(err) {
 		return Catalog{}, fmt.Errorf("codex models: read %s: %w", cfgPath, err)
 	}
@@ -140,6 +149,9 @@ func List(home string) (Catalog, error) {
 		}}, cat.Models...)
 	}
 
+	if cat.Provider == "" {
+		cat.Provider = DefaultProvider
+	}
 	if cat.Models == nil {
 		cat.Models = []Model{}
 	}

@@ -258,3 +258,79 @@ func TestRegistryLinkRefusesARunnerWithNoApplication(t *testing.T) {
 		t.Fatalf("link for a runner with no application: %v", err)
 	}
 }
+
+// A runner that cannot list its models answers an unsupported capability, not
+// an empty catalog: "no models" and "cannot say" are different answers, and a
+// picker drawn from the wrong one would look like an empty deployment.
+func TestRegistryModelsRefusesARunnerWithNoCatalog(t *testing.T) {
+	registry, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "codex", Runner: "codex"}},
+		Factories: []Factory{&fakeFactory{kind: "codex"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.Models(context.Background(), "codex"); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("models for a runner with no catalog: %v", err)
+	}
+	if err := registry.SetModel(context.Background(), "codex", "s-1", sessiondata.ModelSelection{Provider: "p", Model: "m"}, sessiondata.ModelOptions{}); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("set model for a runner with no selector: %v", err)
+	}
+}
+
+// modelAdapter is a runner with a catalog and a selection: the two capabilities
+// a model picker needs.
+type modelAdapter struct {
+	fakeAdapter
+	refreshCalls int
+	setRoute     sessiondata.ModelSelection
+}
+
+func (a *modelAdapter) Models(context.Context) (sessiondata.ModelCatalog, error) {
+	return sessiondata.ModelCatalog{Default: sessiondata.ModelSelection{Provider: "p", Model: "m"}}, nil
+}
+
+func (a *modelAdapter) RefreshModels(context.Context) (sessiondata.ModelCatalog, error) {
+	a.refreshCalls++
+	return sessiondata.ModelCatalog{Default: sessiondata.ModelSelection{Provider: "p", Model: "fresh"}}, nil
+}
+
+func (a *modelAdapter) SetModel(_ context.Context, _ string, route sessiondata.ModelSelection, _ sessiondata.ModelOptions) error {
+	a.setRoute = route
+	return nil
+}
+
+type modelFactory struct{ fakeFactory }
+
+func (f *modelFactory) Open(src sessiondata.Source) (Adapter, error) {
+	return &modelAdapter{fakeAdapter: fakeAdapter{src: src}}, nil
+}
+
+// The registry's model calls reach the adapter that owns the source, and a
+// runner with no refresher still answers a refresh with a fresh read.
+func TestRegistryRoutesModelCallsToTheAdaptersCapabilities(t *testing.T) {
+	registry, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Factories: []Factory{&modelFactory{fakeFactory: fakeFactory{kind: "dsh"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := registry.RefreshModels(context.Background(), "dsh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if catalog.Default.Model != "fresh" {
+		t.Fatalf("refresh did not reach the refresher: %+v", catalog.Default)
+	}
+	if err := registry.SetModel(context.Background(), "dsh", "s-1", sessiondata.ModelSelection{Provider: "p", Model: "m"}, sessiondata.ModelOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	adapter, err := registry.Adapter("dsh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := adapter.(*modelAdapter).setRoute; got.Model != "m" || got.Provider != "p" {
+		t.Fatalf("route = %+v", got)
+	}
+}

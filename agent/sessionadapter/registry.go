@@ -394,6 +394,51 @@ func (r *Registry) Link(ctx context.Context, sourceID, sessionID string, opts se
 	return linker.Link(ctx, sessionID, opts)
 }
 
+// Models answers the model catalog of one configured source.
+func (r *Registry) Models(ctx context.Context, sourceID string) (sessiondata.ModelCatalog, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.ModelCatalog{}, err
+	}
+	reader, ok := adapter.(ModelCatalogReader)
+	if !ok {
+		return sessiondata.ModelCatalog{}, fmt.Errorf("%w: model catalog for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return reader.Models(ctx)
+}
+
+// RefreshModels re-probes one source's catalog. A runner whose catalog is
+// always live implements no refresher and answers the same list: the caller
+// asked for a fresh read and gets a fresh read either way.
+func (r *Registry) RefreshModels(ctx context.Context, sourceID string) (sessiondata.ModelCatalog, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.ModelCatalog{}, err
+	}
+	refresher, ok := adapter.(ModelCatalogRefresher)
+	if !ok {
+		reader, ok := adapter.(ModelCatalogReader)
+		if !ok {
+			return sessiondata.ModelCatalog{}, fmt.Errorf("%w: model catalog for %s", ErrUnsupportedRunner, sourceID)
+		}
+		return reader.Models(ctx)
+	}
+	return refresher.RefreshModels(ctx)
+}
+
+// SetModel applies one route to a session through the adapter that owns it.
+func (r *Registry) SetModel(ctx context.Context, sourceID, sessionID string, route sessiondata.ModelSelection, opts sessiondata.ModelOptions) error {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return err
+	}
+	selector, ok := adapter.(ModelSelector)
+	if !ok {
+		return fmt.Errorf("%w: model selection for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return selector.SetModel(ctx, sessionID, route, opts)
+}
+
 // Send delivers one prompt through the runner adapter that owns the source.
 //
 // The prompt's own images are the adapter's to encode: a caller hands over the

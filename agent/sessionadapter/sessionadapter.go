@@ -107,6 +107,38 @@ type PromptSender interface {
 	Send(ctx context.Context, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error)
 }
 
+// ModelCatalogReader is the model-listing capability: the models this agent
+// runner can drive, in its own providers and effort levels.
+//
+// It takes no session id because a catalog is not a session's fact: it belongs
+// to the configured source, and the adapter is already bound to one source. Two
+// rows of one kind answer their own directories.
+//
+// A runner that cannot enumerate its models implements nothing here; the caller
+// then has no catalog to offer for that row, which is a refusal, not an empty
+// list.
+type ModelCatalogReader interface {
+	Models(ctx context.Context) (sessiondata.ModelCatalog, error)
+}
+
+// ModelCatalogRefresher is the re-probe half of the catalog: a runner whose
+// list is cached on its own side (a daemon's registry, a cache file) re-reads
+// it. A runner whose catalog is always live implements no refresher and its
+// catalog is already fresh.
+type ModelCatalogRefresher interface {
+	RefreshModels(ctx context.Context) (sessiondata.ModelCatalog, error)
+}
+
+// ModelSelector is the write capability: the route this session's next turn
+// runs on, recorded by the runner itself in its own vocabulary.
+//
+// It is a call of its own rather than a field on a prompt: a pick applies to the
+// session's next turn whichever caller starts it, and a pick with no message
+// behind it is a normal thing to make.
+type ModelSelector interface {
+	SetModel(ctx context.Context, sessionID string, route sessiondata.ModelSelection, opts sessiondata.ModelOptions) error
+}
+
 // LinkReader answers where one session is opened in the runner's own
 // application: the page a person opens to read the conversation there.
 //

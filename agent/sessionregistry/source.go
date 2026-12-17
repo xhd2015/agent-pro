@@ -86,6 +86,13 @@ type Capabilities struct {
 	Swap bool
 	// Model reports whether a session's model can be changed.
 	Model bool
+	// ModelCatalog reports whether this runner can list the models it drives.
+	//
+	// It is a question of its own: a runner may list a catalog and refuse to
+	// change a session's model, and a caller that asked "can I change it" to
+	// decide whether to fetch a list would draw a picker for a runner that
+	// cannot apply the pick.
+	ModelCatalog bool
 	// Pause reports whether a suspended turn can be resumed.
 	Pause bool
 	// Web reports whether this runner has its own web application the preview can
@@ -103,17 +110,19 @@ type Capabilities struct {
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {
 	case sessionactivity.RunnerDSH:
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Command: true, Swap: true, Model: true, Pause: true, Web: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Web: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a
 		// session with no live process is resumed under a managed codex-tty PTY
-		// first. The other write capabilities stay off: swapping, model changes
-		// and pausing a turn are not wired. Codex has no web application either:
+		// first. Its model catalog and a session's model route are Codex's own:
+		// the service lists them (model/list) and records a pick on the thread
+		// (thread/settings/update). The other write capabilities stay off:
+		// swapping and pausing a turn are not wired. Codex has no web application either:
 		// its interface is a terminal, so there is no address for a preview to
 		// frame. Its transcript is a rollout file, so it is read by polling and has
 		// no live feed to subscribe to.
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true}
+		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Model: true, ModelCatalog: true}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table
