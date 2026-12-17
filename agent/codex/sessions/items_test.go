@@ -90,3 +90,17 @@ func TestMapThreadItemsCarriesUserImages(t *testing.T) {
 		t.Fatalf("refs = %+v", refs)
 	}
 }
+
+// A message that attached a picture by path names the path: the bytes stay a
+// file, and the row can still say what kind of picture it is.
+func TestMapThreadItemsKeepsALocalImagePath(t *testing.T) {
+	row := ThreadItemRow{TurnID: "t1", Item: rawItem(t, `{"type":"userMessage","id":"u1","content":[{"type":"localImage","path":"/tmp/shot.png"},{"type":"text","text":"看图"}]}`)}
+	got := MapThreadItems([]ThreadItemRow{row}, 0)
+	if len(got) != 1 || len(got[0].Images) != 1 || got[0].Images[0].MimeType != "image/png" {
+		t.Fatalf("rows = %+v", got)
+	}
+	refs := UserImageRefs(row.Item)
+	if len(refs) != 1 || refs[0].Path != "/tmp/shot.png" || refs[0].ContentIndex != 0 {
+		t.Fatalf("refs = %+v", refs)
+	}
+}

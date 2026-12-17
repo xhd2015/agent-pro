@@ -239,6 +239,7 @@ func userContentParts(raw json.RawMessage) (string, []sessiondata.Image) {
 		Type string `json:"type"`
 		Text string `json:"text"`
 		URL  string `json:"url"`
+		Path string `json:"path"`
 		Ref  struct {
 			TurnID string `json:"turnId"`
 			ItemID string `json:"itemId"`
@@ -253,10 +254,11 @@ func userContentParts(raw json.RawMessage) (string, []sessiondata.Image) {
 	for _, block := range blocks {
 		switch block.Type {
 		case "image", "localImage":
-			images = append(images, sessiondata.Image{
-				MimeType: dataURLMime(block.URL),
-				Index:    len(images),
-			})
+			mime := dataURLMime(block.URL)
+			if mime == "" {
+				mime = imageMimeByName(block.Path)
+			}
+			images = append(images, sessiondata.Image{MimeType: mime, Index: len(images)})
 		default:
 			if text := strings.TrimSpace(block.Text); text != "" {
 				texts = append(texts, text)
@@ -267,14 +269,19 @@ func userContentParts(raw json.RawMessage) (string, []sessiondata.Image) {
 }
 
 // UserImageRef is one image of one user message, as the item store keeps it:
-// where the picture sits in the item's content list, and the data URL when the
-// item carries the bytes inline (empty when the page deferred them).
+// where the picture sits in the item's content list, the data URL when the item
+// carries the bytes inline (empty when the page deferred them), and the local
+// path when the message named a file instead of bytes.
 type UserImageRef struct {
 	// ContentIndex is the entry's position in the message's content list, which
 	// is the index a media read names it by.
 	ContentIndex int
 	// URL is the inline data URL, when this copy of the item has it.
 	URL string
+	// Path is the file the message attached by path, when it attached one: Codex
+	// keeps a `localImage` as the path it was given, so the bytes stay a file on
+	// the host the message was sent from.
+	Path string
 }
 
 // UserImageRefs lists one user message's images in order.
@@ -289,6 +296,7 @@ func UserImageRefs(item json.RawMessage) []UserImageRef {
 	var blocks []struct {
 		Type string `json:"type"`
 		URL  string `json:"url"`
+		Path string `json:"path"`
 	}
 	if json.Unmarshal(probe.Content, &blocks) != nil {
 		return nil
@@ -297,10 +305,30 @@ func UserImageRefs(item json.RawMessage) []UserImageRef {
 	for i, block := range blocks {
 		switch block.Type {
 		case "image", "localImage":
-			refs = append(refs, UserImageRef{ContentIndex: i, URL: strings.TrimSpace(block.URL)})
+			refs = append(refs, UserImageRef{
+				ContentIndex: i,
+				URL:          strings.TrimSpace(block.URL),
+				Path:         strings.TrimSpace(block.Path),
+			})
 		}
 	}
 	return refs
+}
+
+// imageMimeByName is the media type a file name claims, or empty. A message that
+// attached a picture by path names no type of its own; the extension is what the
+// row can show before the bytes are read.
+func imageMimeByName(path string) string {
+	lower := strings.ToLower(strings.TrimSpace(path))
+	for ext, mime := range map[string]string{
+		".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+		".webp": "image/webp", ".gif": "image/gif",
+	} {
+		if strings.HasSuffix(lower, ext) {
+			return mime
+		}
+	}
+	return ""
 }
 
 // dataURLMime is the media type a data URL names, or empty when the reference

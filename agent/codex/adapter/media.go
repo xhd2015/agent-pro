@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/codex/appserver"
@@ -41,6 +44,13 @@ func (a *Adapter) Image(sessionID string, row sessiondata.RowID, index int) ([]b
 		return nil, "", false, nil
 	}
 	ref := refs[index]
+	// A message can name its picture by file instead of by bytes (`localImage`):
+	// Codex keeps that path as it was given, so the file on this host is the
+	// picture. A path that is gone is "not found", not an error.
+	if ref.URL == "" && ref.Path != "" {
+		blob, mime, ok := readLocalImage(ref.Path)
+		return blob, mime, ok, nil
+	}
 	url := ref.URL
 	if url == "" {
 		// The page deferred the bytes; this one image is asked for on its own.
@@ -54,6 +64,48 @@ func (a *Adapter) Image(sessionID string, row sessiondata.RowID, index int) ([]b
 		return nil, "", false, nil
 	}
 	return blob, mime, true, nil
+}
+
+// readLocalImage reads one picture a message attached by path.
+//
+// The bound is a read guard, not a protocol limit: a message that names a file
+// names one picture, and a transcript read must not pull a whole disk image into
+// memory. The media type comes from the extension, then from the bytes.
+func readLocalImage(path string) ([]byte, string, bool) {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxLocalImageBytes {
+		return nil, "", false
+	}
+	blob, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", false
+	}
+	mime := imageMimeForPath(path)
+	if mime == "" {
+		mime = http.DetectContentType(blob)
+	}
+	if !strings.HasPrefix(mime, "image/") {
+		return nil, "", false
+	}
+	return blob, mime, true
+}
+
+// maxLocalImageBytes bounds one picture read from a path a message named.
+const maxLocalImageBytes = 64 << 20
+
+// imageMimeForPath is the media type the file extension claims, or empty.
+func imageMimeForPath(path string) string {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	}
+	return ""
 }
 
 // Attachment answers a content-addressed attachment object. A Codex transcript
