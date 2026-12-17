@@ -159,3 +159,34 @@ func TestDSHAdapterFactsReprojectWhenTheFoldMoves(t *testing.T) {
 		t.Fatalf("second = %+v, want the new record", second.Tail)
 	}
 }
+
+// The reader's words are read on demand: a board scan holds Facts for every
+// session, and that must not include every reader's message text.
+func TestDSHAdapterUserRowsReadsOnDemand(t *testing.T) {
+	adapter, err := NewFactory().Open(sessiondata.Source{ID: "dsh", Runner: RunnerKind, Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := adapter.(*Adapter)
+	raw, err := json.Marshal(map[string]any{"rows": []any{map[string]any{"seq": 4, "text": "the words"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.peekFold = func(sessiondata.Source, string) (sessiondata.FoldSnapshot, bool) {
+		return sessiondata.FoldSnapshot{SessionID: "s-words", CaughtUp: true,
+			Values: map[string]json.RawMessage{folds.UserRowID: raw}}, true
+	}
+	facts, err := a.Facts(context.Background(), "s-words")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts.UserRows != nil {
+		t.Fatalf("Facts carried the reader's words: %+v", facts.UserRows)
+	}
+	rows, have, err := a.UserRows(context.Background(), "s-words")
+	if err != nil || !have || rows == nil || len(rows.Rows) != 1 || rows.Rows[0].Text != "the words" {
+		t.Fatalf("rows = %+v have=%v err=%v", rows, have, err)
+	}
+}
+
+var _ sessionadapter.UserRowsReader = (*Adapter)(nil)

@@ -183,6 +183,26 @@ func (a *Adapter) FactsAfterFold(ctx context.Context, sessionID string) (session
 	return a.factsFrom(a.fold, sessionID), nil
 }
 
+// UserRows answers the tail of the reader's own messages: the one fact that
+// carries text, read on demand so a process-wide facts memo never holds it.
+func (a *Adapter) UserRows(ctx context.Context, sessionID string) (*sessiondata.UserRowsFacts, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	reader := a.peekFold
+	if reader == nil {
+		reader = a.fold
+	}
+	if reader == nil {
+		return nil, false, nil
+	}
+	snapshot, ok := reader(a.src, sessionID)
+	if !ok {
+		return nil, false, nil
+	}
+	return folds.UserRowsOf(snapshot), true, nil
+}
+
 func (a *Adapter) factsFrom(reader sessionadapter.FoldFunc, sessionID string) sessiondata.SessionFacts {
 	var snapshot sessiondata.FoldSnapshot
 	have := false
