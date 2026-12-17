@@ -154,3 +154,29 @@ func TestFactsLeavesUserRowsToTheOnDemandRead(t *testing.T) {
 		t.Fatalf("UserRowsOf = %+v", rows)
 	}
 }
+
+// Facts carries the log's own record of asks and approvals: a pane that reloaded
+// needs all three answers, and a second fold read for them would decode the same
+// snapshot twice.
+func TestFactsCarriesTheQuestionLog(t *testing.T) {
+	snap := foldSnapshotOfStates(t, map[string]any{
+		QuestionLogID: questionLogState{
+			Interrupted: map[string]string{"call-ask": "steer"},
+			Approvals:   []questionLogApproval{{ID: "a-1", ToolName: "bash", Outcome: "interrupted"}},
+			Compaction:  &questionLogCompaction{Failed: true, Reason: "boom", At: 30, CompactID: "c-1"},
+		},
+	})
+	got := Facts(snap).QuestionLog
+	if got == nil {
+		t.Fatal("Facts dropped the question log")
+	}
+	if got.Interrupted["call-ask"] != "steer" {
+		t.Fatalf("interrupted = %v", got.Interrupted)
+	}
+	if len(got.Approvals) != 1 || got.Approvals[0].Outcome != "interrupted" {
+		t.Fatalf("approvals = %+v", got.Approvals)
+	}
+	if got.Compaction == nil || !got.Compaction.Failed {
+		t.Fatalf("compaction = %+v", got.Compaction)
+	}
+}

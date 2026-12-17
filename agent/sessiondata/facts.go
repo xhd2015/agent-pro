@@ -96,6 +96,12 @@ type SessionFacts struct {
 	WorkingDir *WorkingDirFacts
 	Model      *ModelFacts
 	Failure    *FailureFacts
+	// QuestionLog is what the log recorded about the questions and approvals a
+	// person was asked -- which asks a steer ended, every approval with its
+	// outcome, and the newest compaction attempt. Absent for a session that
+	// asked nothing and never compacted: "none" and "not folded yet" are
+	// different answers, and a caller paints them differently.
+	QuestionLog *QuestionLogFacts
 }
 
 // ModelRouteFacts is one model route a session selected.
@@ -213,4 +219,50 @@ type UserRowsFacts struct {
 type WorkingDirFacts struct {
 	Cwd string `json:"cwd,omitempty"`
 	Seq int64  `json:"seq,omitempty"`
+}
+
+// QuestionLogFacts is the log's own record of asks and approvals.
+//
+// The transcript cannot answer these: an interrupted ask records the same error
+// result a cancelled one does, and a withdrawn approval leaves the live list
+// entirely. They are the three facts a page needs to redraw what happened after
+// a reload.
+type QuestionLogFacts struct {
+	// Interrupted maps a call id to the cause recorded for it.
+	Interrupted map[string]string `json:"interrupted,omitempty"`
+	// Approvals is every approval the log recorded, in the order it was asked,
+	// decided or not.
+	Approvals []ApprovalFacts `json:"approvals,omitempty"`
+	// Compaction is the newest attempt, nil when the session never compacted.
+	Compaction *CompactionFacts `json:"compaction,omitempty"`
+}
+
+// ApprovalFacts is one approval as the log recorded it.
+type ApprovalFacts struct {
+	ID               string `json:"id"`
+	ToolName         string `json:"toolName,omitempty"`
+	CallID           string `json:"callId,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	RequestedSandbox string `json:"requestedSandbox,omitempty"`
+	EffectiveSandbox string `json:"effectiveSandbox,omitempty"`
+	Command          string `json:"command,omitempty"`
+	// Outcome is empty while the approval is still waiting, and holds the
+	// decided outcome once the log recorded one.
+	Outcome string `json:"outcome,omitempty"`
+}
+
+// CompactionFacts is the newest compaction attempt.
+//
+// It carries no raw response: that field is unbounded, and a process that holds
+// these facts for every session on a board must not hold a summarizer's whole
+// reply for each of them.
+type CompactionFacts struct {
+	// Failed is true when the attempt produced no summary.
+	Failed bool `json:"failed,omitempty"`
+	// Reason is the summarizer's own words, empty after a success.
+	Reason string `json:"reason,omitempty"`
+	// At is the event's own time in milliseconds.
+	At int64 `json:"at,omitempty"`
+	// CompactID names the attempt.
+	CompactID string `json:"compactId,omitempty"`
 }

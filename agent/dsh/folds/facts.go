@@ -109,6 +109,12 @@ func Facts(snap sessiondata.FoldSnapshot) sessiondata.SessionFacts {
 			At:      outcome.Error.At,
 		}
 	}
+	// The log's own record of asks, approvals and the newest compaction. It is
+	// projected here rather than read on demand: the three answers are bounded
+	// (a few approvals, one compaction) and a pane that asked for them in a
+	// second call would pay a second fold read for the same snapshot.
+	facts.QuestionLog = QuestionLogOf(snap)
+
 	return facts
 }
 
