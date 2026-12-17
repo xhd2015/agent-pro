@@ -228,7 +228,7 @@ func TestCodexTitlePrefersTheSessionIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := noDaemon.(*Adapter)
-	a.snapshot = titleSnapshot(t, "Fold name")
+	a.fold = titleSnapshot(t, "Fold name")
 	got, err := a.Title(context.Background(), "a")
 	if err != nil || got != "评审 CodeLens PRD 1" {
 		t.Fatalf("title=%q err=%v, want the index's newest name", got, err)

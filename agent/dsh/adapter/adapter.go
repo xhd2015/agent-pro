@@ -92,16 +92,16 @@ func (a *Adapter) Titles(ctx context.Context, sessionIDs []string) (map[string]s
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if a.snapshot == nil {
+	if a.fold == nil {
 		return nil, nil
 	}
 	out := map[string]string{}
 	for _, id := range sessionIDs {
-		snap, ok := a.snapshot(a.src, id)
+		snap, ok := a.fold(a.src, id)
 		if !ok {
 			continue
 		}
-		if name := strings.TrimSpace(snap.Title()); name != "" {
+		if name := strings.TrimSpace(snap.Title); name != "" {
 			out[strings.TrimSpace(id)] = name
 		}
 	}
