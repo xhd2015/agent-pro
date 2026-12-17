@@ -135,7 +135,12 @@ func permissionFactsOf(snap sessiondata.FoldSnapshot) *sessiondata.PermissionFac
 		return nil
 	}
 	folded := permissionStateOf(state)
-	out := &sessiondata.PermissionFacts{Current: folded.Preset, Recorded: folded.Recorded}
+	out := &sessiondata.PermissionFacts{
+		Current:  folded.Preset,
+		Sandbox:  folded.Sandbox,
+		Approval: folded.Approval,
+		Recorded: folded.Recorded,
+	}
 	for _, preset := range dshsession.PermissionPresets() {
 		out.Options = append(out.Options, sessiondata.PermissionOption{
 			Value:       preset.Name,

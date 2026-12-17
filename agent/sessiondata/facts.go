@@ -146,6 +146,8 @@ type PermissionOption struct {
 // whether it recorded any policy row at all.
 type PermissionFacts struct {
 	Current  string             `json:"currentValue"`
+	Sandbox  string             `json:"sandbox,omitempty"`
+	Approval string             `json:"approval,omitempty"`
 	Recorded bool               `json:"recorded"`
 	Options  []PermissionOption `json:"options,omitempty"`
 }
