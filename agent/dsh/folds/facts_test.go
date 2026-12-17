@@ -103,8 +103,9 @@ func TestFactsProjectsGoalPermissionQueueAndRows(t *testing.T) {
 	if len(got.Queue) != 1 || got.Queue[0].ID != "m1" || got.Queue[0].Index != 1 || got.Queue[0].Images != 1 {
 		t.Fatalf("queue = %+v", got.Queue)
 	}
-	if got.UserRows == nil || len(got.UserRows.Rows) != 1 || got.UserRows.Total != 2 || got.UserRows.Rows[0].Text != "ask" {
-		t.Fatalf("user rows = %+v", got.UserRows)
+	// The reader's words are the on-demand read, not this projection.
+	if rows := UserRowsOf(snap); rows == nil || len(rows.Rows) != 1 || rows.Total != 2 || rows.Rows[0].Text != "ask" {
+		t.Fatalf("user rows = %+v", rows)
 	}
 	if got.WorkingDir == nil || got.WorkingDir.Cwd != "/work/b" || got.WorkingDir.Seq != 5 {
 		t.Fatalf("working dir = %+v", got.WorkingDir)
@@ -135,5 +136,21 @@ func TestOutcomeOfReadsOneConsumer(t *testing.T) {
 	}
 	if OutcomeOf(sessiondata.FoldSnapshot{}) != nil {
 		t.Fatal("an absent outcome read as a fact")
+	}
+}
+
+// The reader's own words are asked for, not carried: Facts is what a scan
+// memoizes for every session, and holding a session's message text there would
+// keep every reader's words in memory twice.
+func TestFactsLeavesUserRowsToTheOnDemandRead(t *testing.T) {
+	snap := foldSnapshotOfStates(t, map[string]any{
+		UserRowID: dshUserRowState{Rows: []dshUserRow{{Seq: 1, Text: "the reader's words"}}, Last: 1, Total: 1},
+	})
+	if got := Facts(snap); got.UserRows != nil {
+		t.Fatalf("Facts carried the reader's words: %+v", got.UserRows)
+	}
+	rows := UserRowsOf(snap)
+	if rows == nil || len(rows.Rows) != 1 || rows.Rows[0].Text != "the reader's words" {
+		t.Fatalf("UserRowsOf = %+v", rows)
 	}
 }

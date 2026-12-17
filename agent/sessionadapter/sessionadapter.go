@@ -185,6 +185,13 @@ type ActivityFunc func(src sessiondata.Source, sessionID string) (sessiondata.Sn
 // and no runner's own snapshot type crosses this interface.
 type FoldFunc func(src sessiondata.Source, sessionID string) (sessiondata.FoldSnapshot, bool)
 
+// UserRowsReader answers the tail of the reader's own messages, which is the one
+// fact that carries text. It is a separate capability because a caller that only
+// paints a row (a board scan) must not hold a session's words in memory.
+type UserRowsReader interface {
+	UserRows(ctx context.Context, sessionID string) (rows *sessiondata.UserRowsFacts, have bool, err error)
+}
+
 // FactsFolder is Facts with the fold caught up first: the read for a caller that
 // must see what it has just written -- a send that reads the gear before it
 // changes it, an answer that reads the queue it emptied.

@@ -86,21 +86,6 @@ func Facts(snap sessiondata.FoldSnapshot) sessiondata.SessionFacts {
 		facts.QueueKnown = true
 		facts.Queue = queue
 	}
-	var rows dshUserRowState
-	if ValueOf(snap, UserRowID, &rows) {
-		projected := &sessiondata.UserRowsFacts{Last: rows.Last, Total: rows.Total}
-		for _, row := range rows.Rows {
-			out := sessiondata.UserRowFacts{Seq: row.Seq, Text: row.Text, Time: row.Time}
-			if row.Reply != nil {
-				out.Reply = &sessiondata.AgentReply{Seq: row.Reply.Seq, Text: row.Reply.Text, Time: row.Reply.Time}
-			}
-			projected.Rows = append(projected.Rows, out)
-		}
-		if rows.Reply != nil {
-			projected.Reply = &sessiondata.AgentReply{Seq: rows.Reply.Seq, Text: rows.Reply.Text, Time: rows.Reply.Time}
-		}
-		facts.UserRows = projected
-	}
 	var dir dshWorkingDirState
 	if ValueOf(snap, WorkingDirID, &dir) && dir.Cwd != "" {
 		facts.WorkingDir = &sessiondata.WorkingDirFacts{Cwd: dir.Cwd, Seq: dir.Seq}
@@ -173,6 +158,28 @@ func queueFactsOf(snap sessiondata.FoldSnapshot) ([]sessiondata.QueueMessage, bo
 		})
 	}
 	return out, true
+}
+
+// UserRowsOf projects the tail of the reader's own messages: the one fact that
+// carries message text, and therefore the one a caller asks for on demand rather
+// than through Facts.
+func UserRowsOf(snap sessiondata.FoldSnapshot) *sessiondata.UserRowsFacts {
+	var rows dshUserRowState
+	if !ValueOf(snap, UserRowID, &rows) {
+		return nil
+	}
+	projected := &sessiondata.UserRowsFacts{Last: rows.Last, Total: rows.Total}
+	for _, row := range rows.Rows {
+		out := sessiondata.UserRowFacts{Seq: row.Seq, Text: row.Text, Time: row.Time}
+		if row.Reply != nil {
+			out.Reply = &sessiondata.AgentReply{Seq: row.Reply.Seq, Text: row.Reply.Text, Time: row.Reply.Time}
+		}
+		projected.Rows = append(projected.Rows, out)
+	}
+	if rows.Reply != nil {
+		projected.Reply = &sessiondata.AgentReply{Seq: rows.Reply.Seq, Text: rows.Reply.Text, Time: rows.Reply.Time}
+	}
+	return projected
 }
 
 // OutcomeOf reads the turn outcome alone, without projecting the rest of the
