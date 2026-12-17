@@ -1172,3 +1172,76 @@ func TestReadAgreesWithTheListingAboutAKilledCodexTurn(t *testing.T) {
 		t.Fatalf("outcome = %q", snap.Outcome)
 	}
 }
+
+// The peek fold is the scan read: it answers what the fold already holds and
+// never syncs a log. RefreshSession is the read that catches up; a scan that
+// called it for every row would decode every cold log inside one page.
+func TestPeekFoldDoesNotSyncAndRefreshSessionDoes(t *testing.T) {
+	home := t.TempDir()
+	const id = "s-peek-fold"
+	dir := filepath.Join(home, "sessions", "p", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	header := `{"type":"session","version":4,"id":"` + id + `","createdAt":1700000000,"isSeeded":false,"delegationDepth":0}`
+	body := header + "\n" + `{"type":"user/message","seq":0,"time":1700000001,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"hi"}]}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "session.v4.jsonl"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registry := New(Options{
+		Sources:   []Source{{ID: "dsh", Runner: sessionactivity.RunnerDSH, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	if _, ok := registry.PeekFold("dsh", id); ok {
+		t.Fatal("a peek before any fold answered a record")
+	}
+	if _, ok := registry.PeekFoldForHome(sessionactivity.RunnerDSH, home, id); ok {
+		t.Fatal("PeekFoldForHome answered a record no fold had")
+	}
+	warmed, err := registry.RefreshSession("dsh", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !warmed.CaughtUp {
+		t.Fatalf("RefreshSession did not catch up: %+v", warmed)
+	}
+	peeked, ok := registry.PeekFold("dsh", id)
+	if !ok {
+		t.Fatal("the peek missed the record the refresh just built")
+	}
+	if peeked.SessionID != id || peeked.Title != warmed.Title {
+		t.Fatalf("peeked = %+v, refreshed = %+v", peeked, warmed)
+	}
+	if byHome, ok := registry.PeekFoldForHome(sessionactivity.RunnerDSH, home, id); !ok || byHome.SessionID != id {
+		t.Fatalf("PeekFoldForHome = %+v ok=%v", byHome, ok)
+	}
+}
+
+// A background fold request is the fold-trigger a scan makes for a row whose
+// record is cold; it lands the record the next peek reads.
+func TestRequestFoldWarmsTheRecord(t *testing.T) {
+	home := t.TempDir()
+	const id = "s-request-fold"
+	dir := filepath.Join(home, "sessions", "p", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	header := `{"type":"session","version":4,"id":"` + id + `","createdAt":1700000000,"isSeeded":false,"delegationDepth":0}`
+	body := header + "\n" + `{"type":"user/message","seq":0,"time":1700000001,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"hi"}]}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "session.v4.jsonl"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registry := New(Options{
+		Sources:   []Source{{ID: "dsh", Runner: sessionactivity.RunnerDSH, Home: home}},
+		CacheRoot: t.TempDir(),
+	})
+	registry.RequestFold("dsh", id)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if snap, ok := registry.PeekFold("dsh", id); ok && snap.CaughtUp {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the requested fold never landed a caught-up record")
+}

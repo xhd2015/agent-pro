@@ -3,6 +3,8 @@ package folds
 import (
 	"encoding/json"
 
+	dshsession "github.com/xhd2015/deepseek-harness-go/session"
+
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
@@ -44,7 +46,107 @@ func Facts(snap sessiondata.FoldSnapshot) sessiondata.SessionFacts {
 			Turns:   outcome.Turns,
 		}
 	}
+	var goal dshGoalState
+	if ValueOf(snap, GoalID, &goal) && goal.present() {
+		facts.Goal = &sessiondata.GoalFacts{
+			ID:             goal.ID,
+			Revision:       goal.Revision,
+			Objective:      goal.Objective,
+			Phase:          goal.Phase,
+			MaxGoalRounds:  goal.MaxGoalRounds,
+			RoundsStarted:  goal.RoundsStarted,
+			BlockedCode:    goal.BlockedCode,
+			BlockedMessage: goal.BlockedMessage,
+			CreatedAt:      goal.CreatedAt,
+			UpdatedAt:      goal.UpdatedAt,
+		}
+	}
+	if p := permissionFactsOf(snap); p != nil {
+		facts.Permission = p
+	}
+	var steering dshSteeringState
+	if ValueOf(snap, SteeringID, &steering) {
+		facts.Steering = &sessiondata.SteeringFacts{
+			SteeredSeqs: steering.SteeredSeqs,
+			NextTurn:    steering.NextTurn,
+			NextStep:    steering.NextStep,
+			Claimed:     steering.Claimed,
+		}
+	}
+	var touch touchMainState
+	if ValueOf(snap, TouchMainID, &touch) && (touch.Turn != 0 || len(touch.Writes) > 0) {
+		writes := make([]sessiondata.TouchMainWrite, 0, len(touch.Writes))
+		for _, w := range touch.Writes {
+			writes = append(writes, sessiondata.TouchMainWrite{Path: w.Path, At: w.At})
+		}
+		facts.TouchMain = &sessiondata.TouchMainFacts{Turn: touch.Turn, Writes: writes}
+	}
+	if queue, ok := queueFactsOf(snap); ok {
+		facts.Queue = queue
+	}
+	var rows dshUserRowState
+	if ValueOf(snap, UserRowID, &rows) {
+		projected := &sessiondata.UserRowsFacts{Last: rows.Last, Total: rows.Total}
+		for _, row := range rows.Rows {
+			out := sessiondata.UserRowFacts{Seq: row.Seq, Text: row.Text, Time: row.Time}
+			if row.Reply != nil {
+				out.Reply = &sessiondata.AgentReply{Seq: row.Reply.Seq, Text: row.Reply.Text, Time: row.Reply.Time}
+			}
+			projected.Rows = append(projected.Rows, out)
+		}
+		if rows.Reply != nil {
+			projected.Reply = &sessiondata.AgentReply{Seq: rows.Reply.Seq, Text: rows.Reply.Text, Time: rows.Reply.Time}
+		}
+		facts.UserRows = projected
+	}
+	var dir dshWorkingDirState
+	if ValueOf(snap, WorkingDirID, &dir) && dir.Cwd != "" {
+		facts.WorkingDir = &sessiondata.WorkingDirFacts{Cwd: dir.Cwd, Seq: dir.Seq}
+	}
 	return facts
+}
+
+// permissionFactsOf projects the session's gear: the preset the fold settles on
+// and, beside it, the gears this runner offers. Pending is the caller's read of
+// Fresh, not a field here.
+func permissionFactsOf(snap sessiondata.FoldSnapshot) *sessiondata.PermissionFacts {
+	var state dshPermissionState
+	if !ValueOf(snap, PermissionID, &state) {
+		return nil
+	}
+	folded := permissionStateOf(state)
+	out := &sessiondata.PermissionFacts{Current: folded.Preset, Recorded: folded.Recorded}
+	for _, preset := range dshsession.PermissionPresets() {
+		out.Options = append(out.Options, sessiondata.PermissionOption{
+			Value:       preset.Name,
+			Name:        preset.Name,
+			Description: preset.Description,
+			Sandbox:     preset.Sandbox,
+			Approval:    preset.Approval,
+		})
+	}
+	return out
+}
+
+// queueFactsOf projects the pending next-turn queue. An invalid splice is the
+// whole queue being unknown, which is not the same as an empty queue: the caller
+// is told so rather than shown zero rows.
+func queueFactsOf(snap sessiondata.FoldSnapshot) ([]sessiondata.QueueMessage, bool) {
+	raw, present := snap.Values[consumers.InboxID]
+	if !present || len(raw) == 0 {
+		return nil, true
+	}
+	var inbox consumers.InboxState
+	if ValueOf(snap, consumers.InboxID, &inbox) && inbox.Invalid {
+		return nil, false
+	}
+	out := make([]sessiondata.QueueMessage, 0, len(inbox.NextTurn))
+	for i, row := range inbox.NextTurn {
+		out = append(out, sessiondata.QueueMessage{
+			ID: row.ID, Index: i + 1, Text: row.Text, Images: row.Images, Files: row.Files, RPCID: row.RPCID,
+		})
+	}
+	return out, true
 }
 
 // ValueOf decodes one consumer's state out of a fold snapshot. It is the same

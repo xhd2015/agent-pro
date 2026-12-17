@@ -163,6 +163,13 @@ type ActivityFunc func(src sessiondata.Source, sessionID string) (sessiondata.Sn
 // and no runner's own snapshot type crosses this interface.
 type FoldFunc func(src sessiondata.Source, sessionID string) (sessiondata.FoldSnapshot, bool)
 
+// FactsFolder is Facts with the fold caught up first: the read for a caller that
+// must see what it has just written -- a send that reads the gear before it
+// changes it, an answer that reads the queue it emptied.
+type FactsFolder interface {
+	FactsAfterFold(ctx context.Context, sessionID string) (sessiondata.SessionFacts, error)
+}
+
 // FactsReader is the liveness and row-fact capability: what the runner's fold
 // knows about one session right now, in neutral facts a reader paints without
 // touching the runner's storage. A runner whose logs are not folded answers the
@@ -223,6 +230,12 @@ type activitySetter interface {
 // foldSetter is the same optional half for the folded-record reader.
 type foldSetter interface {
 	SetFold(fn FoldFunc)
+}
+
+// peekFoldSetter is the same optional half for the peek-only fold reader: the
+// read a scan makes, which never syncs a log.
+type peekFoldSetter interface {
+	SetPeekFold(fn FoldFunc)
 }
 
 // Factory builds the adapter for one runner kind.

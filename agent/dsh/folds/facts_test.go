@@ -69,3 +69,55 @@ func TestValueOfRefusesUndecodableState(t *testing.T) {
 		t.Fatal("decoded an absent consumer")
 	}
 }
+
+// The remaining folded facts project the same way: each is nil when the fold
+// holds nothing for it, and carries the state the row paints when it does.
+func TestFactsProjectsGoalPermissionQueueAndRows(t *testing.T) {
+	snap := foldSnapshotOfStates(t, map[string]any{
+		GoalID: dshGoalState{ID: "g1", Revision: 2, Objective: "ship it", Phase: "active", RoundsStarted: 1},
+		PermissionID: dshPermissionState{
+			Preset: &dshPermissionEvent{Seq: 3, Time: 30, Type: "permission/preset", Data: json.RawMessage(`{"preset":"workspace-write"}`)},
+		},
+		SteeringID:        dshSteeringState{SteeredSeqs: []int64{7}, NextTurn: []string{"a"}},
+		TouchMainID:       touchMainState{Turn: 4, Writes: []touchMainWrite{{Path: "/w/x.go", At: 900}}},
+		consumers.InboxID: consumers.InboxState{NextTurn: []consumers.InboxItem{{ID: "m1", Text: "hi", Images: 1, RPCID: "r1"}}},
+		WorkingDirID:      dshWorkingDirState{Cwd: "/work/b", Seq: 5},
+		UserRowID:         dshUserRowState{Rows: []dshUserRow{{Seq: 1, Text: "ask", Time: 10}}, Last: 1, Total: 2},
+	})
+	got := Facts(snap)
+	if got.Goal == nil || got.Goal.ID != "g1" || got.Goal.Phase != "active" || got.Goal.RoundsStarted != 1 {
+		t.Fatalf("goal = %+v", got.Goal)
+	}
+	if got.Permission == nil || got.Permission.Current != "workspace-write" || !got.Permission.Recorded {
+		t.Fatalf("permission = %+v", got.Permission)
+	}
+	if len(got.Permission.Options) == 0 {
+		t.Fatal("permission carried no options")
+	}
+	if got.Steering == nil || len(got.Steering.SteeredSeqs) != 1 || got.Steering.SteeredSeqs[0] != 7 {
+		t.Fatalf("steering = %+v", got.Steering)
+	}
+	if got.TouchMain == nil || got.TouchMain.Turn != 4 || len(got.TouchMain.Writes) != 1 || got.TouchMain.Writes[0].Path != "/w/x.go" {
+		t.Fatalf("touchmain = %+v", got.TouchMain)
+	}
+	if len(got.Queue) != 1 || got.Queue[0].ID != "m1" || got.Queue[0].Index != 1 || got.Queue[0].Images != 1 {
+		t.Fatalf("queue = %+v", got.Queue)
+	}
+	if got.UserRows == nil || len(got.UserRows.Rows) != 1 || got.UserRows.Total != 2 || got.UserRows.Rows[0].Text != "ask" {
+		t.Fatalf("user rows = %+v", got.UserRows)
+	}
+	if got.WorkingDir == nil || got.WorkingDir.Cwd != "/work/b" || got.WorkingDir.Seq != 5 {
+		t.Fatalf("working dir = %+v", got.WorkingDir)
+	}
+}
+
+// An invalid inbox splice is the whole queue being unknown, not an empty queue:
+// a caller must be able to tell the two apart.
+func TestFactsLeavesAnInvalidQueueUnknown(t *testing.T) {
+	snap := foldSnapshotOfStates(t, map[string]any{
+		consumers.InboxID: consumers.InboxState{Invalid: true},
+	})
+	if got := Facts(snap); got.Queue != nil {
+		t.Fatalf("an invalid splice projected a queue: %+v", got.Queue)
+	}
+}

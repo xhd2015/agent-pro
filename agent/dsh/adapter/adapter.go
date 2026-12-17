@@ -29,6 +29,7 @@ const RunnerKind = "dsh"
 type Adapter struct {
 	src         sessiondata.Source
 	fold        sessionadapter.FoldFunc
+	peekFold    sessionadapter.FoldFunc
 	titleWriter sessionadapter.TitleWriterFunc
 	stores      storeCache
 
@@ -63,6 +64,11 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivi
 // composes the activity verdict with. There is deliberately no SetActivity: the
 // registry hands its fallback reader only to adapters that take one.
 func (a *Adapter) SetFold(fn sessionadapter.FoldFunc) { a.fold = fn }
+
+// SetPeekFold installs the peek-only fold reader: the record the fold already
+// holds, with no sync. Facts reads through it so a scan never turns a row into a
+// log read.
+func (a *Adapter) SetPeekFold(fn sessionadapter.FoldFunc) { a.peekFold = fn }
 
 // SetTitleWriter installs the caller's rename transport. DSH's rename is a web
 // RPC whose endpoint and credentials the caller owns, so the transport is
@@ -154,12 +160,32 @@ func (a *Adapter) Facts(ctx context.Context, sessionID string) (sessiondata.Sess
 	if err := ctx.Err(); err != nil {
 		return sessiondata.SessionFacts{}, err
 	}
+	// The peek-only reader answers a scan: it is the record the fold already
+	// holds, so no row can pay for a log read. An adapter opened without one
+	// falls back to the catch-up reader, which syncs.
+	reader := a.peekFold
+	if reader == nil {
+		reader = a.fold
+	}
+	return a.factsFrom(reader, sessionID), nil
+}
+
+// FactsAfterFold answers the same facts with the fold caught up first: for a
+// caller that must see what it has just written.
+func (a *Adapter) FactsAfterFold(ctx context.Context, sessionID string) (sessiondata.SessionFacts, error) {
+	if err := ctx.Err(); err != nil {
+		return sessiondata.SessionFacts{}, err
+	}
 	if a.fold == nil {
 		return sessiondata.SessionFacts{}, nil
 	}
+	return a.factsFrom(a.fold, sessionID), nil
+}
+
+func (a *Adapter) factsFrom(reader sessionadapter.FoldFunc, sessionID string) sessiondata.SessionFacts {
 	facts := sessiondata.SessionFacts{SessionID: sessionID}
-	if a.fold != nil {
-		if snapshot, ok := a.fold(a.src, sessionID); ok {
+	if reader != nil {
+		if snapshot, ok := reader(a.src, sessionID); ok {
 			facts = folds.Facts(snapshot)
 		}
 	}
@@ -173,7 +199,7 @@ func (a *Adapter) Facts(ctx context.Context, sessionID string) (sessiondata.Sess
 			}
 		}
 	}
-	return facts, nil
+	return facts
 }
 
 type factory struct{ opts Options }

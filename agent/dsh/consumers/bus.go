@@ -394,6 +394,16 @@ func (b *Bus) statForPeek(id string) (sessions.LogRef, error) {
 	return ref, err
 }
 
+// ForgetStat drops one session's memoized stat, so the next peek asks the
+// filesystem again. It is the read-after-write lever: a caller that just caused
+// a write (a rename, a queue edit, an answer) must not read the artifact as it
+// was a moment ago inside the window.
+func (b *Bus) ForgetStat(id string) {
+	b.mu.Lock()
+	delete(b.peekStats, id)
+	b.mu.Unlock()
+}
+
 // noteStat records what a stat just answered, so the next peek in this window
 // answers the same identity without asking the filesystem again.
 func (b *Bus) noteStat(id string, ref sessions.LogRef, err error) {

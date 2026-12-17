@@ -80,4 +80,102 @@ type SessionFacts struct {
 	Tail         *TailFacts
 	Presence     *PresenceFacts
 	Outcome      *Outcome
+	Goal         *GoalFacts
+	Permission   *PermissionFacts
+	Steering     *SteeringFacts
+	TouchMain    *TouchMainFacts
+	Queue        []QueueMessage
+	UserRows     *UserRowsFacts
+	WorkingDir   *WorkingDirFacts
+}
+
+// GoalFacts is the session's current goal as its log records it.
+type GoalFacts struct {
+	ID             string `json:"id,omitempty"`
+	Revision       int    `json:"revision,omitempty"`
+	Objective      string `json:"objective,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	MaxGoalRounds  int    `json:"maxGoalRounds,omitempty"`
+	RoundsStarted  int    `json:"roundsStarted,omitempty"`
+	BlockedCode    string `json:"blockedCode,omitempty"`
+	BlockedMessage string `json:"blockedMessage,omitempty"`
+	CreatedAt      int64  `json:"createdAt,omitempty"`
+	UpdatedAt      int64  `json:"updatedAt,omitempty"`
+}
+
+// PermissionOption is one gear a runner offers.
+type PermissionOption struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Sandbox     string `json:"sandbox"`
+	Approval    string `json:"approval"`
+}
+
+// PermissionFacts is the session's current permission gear and the gears its
+// runner offers. Current is empty when the log recorded none, and Recorded says
+// whether it recorded any policy row at all.
+type PermissionFacts struct {
+	Current  string             `json:"currentValue"`
+	Recorded bool               `json:"recorded"`
+	Options  []PermissionOption `json:"options,omitempty"`
+}
+
+// SteeringFacts is the splice reconstruction of a session's pending queues.
+type SteeringFacts struct {
+	SteeredSeqs []int64  `json:"steeredSeqs,omitempty"`
+	NextTurn    []string `json:"nextTurn,omitempty"`
+	NextStep    []string `json:"nextStep,omitempty"`
+	Claimed     []string `json:"claimed,omitempty"`
+}
+
+// TouchMainWrite is one write-tool target and when the log recorded it.
+type TouchMainWrite struct {
+	Path string `json:"path"`
+	At   int64  `json:"at,omitempty"`
+}
+
+// TouchMainFacts folds the write calls of the session's current turn.
+type TouchMainFacts struct {
+	Turn   int64            `json:"turn,omitempty"`
+	Writes []TouchMainWrite `json:"writes,omitempty"`
+}
+
+// QueueMessage is one pending message a runner holds for the next turn.
+type QueueMessage struct {
+	ID     string `json:"id"`
+	Index  int    `json:"index"`
+	Text   string `json:"text,omitempty"`
+	Images int    `json:"images,omitempty"`
+	Files  int    `json:"files,omitempty"`
+	RPCID  string `json:"rpcId,omitempty"`
+}
+
+// AgentReply is one agent sentence with the instant it was written.
+type AgentReply struct {
+	Seq  int64  `json:"seq,omitempty"`
+	Text string `json:"text"`
+	Time int64  `json:"time,omitempty"`
+}
+
+// UserRowFacts is one user message the session's fold kept.
+type UserRowFacts struct {
+	Seq   int64       `json:"seq"`
+	Text  string      `json:"text"`
+	Time  int64       `json:"time,omitempty"`
+	Reply *AgentReply `json:"reply,omitempty"`
+}
+
+// UserRowsFacts is the tail of a session's user messages, oldest first.
+type UserRowsFacts struct {
+	Rows  []UserRowFacts `json:"rows,omitempty"`
+	Last  int64          `json:"last,omitempty"`
+	Total int64          `json:"total,omitempty"`
+	Reply *AgentReply    `json:"reply,omitempty"`
+}
+
+// WorkingDirFacts is the newest directory a session's own log names.
+type WorkingDirFacts struct {
+	Cwd string `json:"cwd,omitempty"`
+	Seq int64  `json:"seq,omitempty"`
 }

@@ -52,9 +52,13 @@ type Options struct {
 	// leaves each adapter its own default.
 	Activity ActivityFunc
 	// Fold is the folded-record reader adapters project facts, usage and title
-	// from. Empty leaves an adapter that needs it unable to answer those
-	// capabilities.
+	// from. It catches the fold up; empty leaves an adapter that needs it unable
+	// to answer those capabilities.
 	Fold FoldFunc
+	// PeekFold is the same reader without the catch-up: the record the fold
+	// already holds. A scan reads through it so no row can turn into a log read.
+	// Empty makes an adapter answer Facts from Fold, which syncs.
+	PeekFold FoldFunc
 	// SetTitle is the runner-side rename transport for adapters that take one.
 	// It is handed to each adapter that installs a title writer; an adapter that
 	// owns its own transport (Codex's app-server) ignores it.
@@ -78,6 +82,7 @@ type Registry struct {
 	adapters  map[string]Adapter
 	activity  ActivityFunc
 	fold      FoldFunc
+	peekFold  FoldFunc
 	setTitle  TitleWriterFunc
 
 	consumerSets    map[string][]consumers.Consumer
@@ -95,6 +100,7 @@ func New(opts Options) (*Registry, error) {
 		adapters:  map[string]Adapter{},
 		activity:  opts.Activity,
 		fold:      opts.Fold,
+		peekFold:  opts.PeekFold,
 		setTitle:  opts.SetTitle,
 		warmer:    sessiontranscript.NewWarmer(opts.Warm),
 	}
@@ -192,6 +198,11 @@ func (r *Registry) Adapter(sourceID string) (Adapter, error) {
 	if r.fold != nil {
 		if setter, ok := adapter.(foldSetter); ok {
 			setter.SetFold(r.fold)
+		}
+	}
+	if r.peekFold != nil {
+		if setter, ok := adapter.(peekFoldSetter); ok {
+			setter.SetPeekFold(r.peekFold)
 		}
 	}
 	if r.setTitle != nil {

@@ -532,6 +532,142 @@ func (r *Registry) FoldForHome(runner, home, sessionID string) (sessiondata.Fold
 	return sessiondata.FoldSnapshot{}, false
 }
 
+// PeekFold answers one session's folded record as the fold already holds it: no
+// sync, no log read. It is the read a scan makes for every row, where the cost
+// of a cold log would land on a page that only wants what is already known.
+func (r *Registry) PeekFold(sourceID, sessionID string) (sessiondata.FoldSnapshot, bool) {
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return sessiondata.FoldSnapshot{}, false
+	}
+	snap, ok := entry.bus.Peek(sessionID)
+	if !ok {
+		return sessiondata.FoldSnapshot{}, false
+	}
+	return FoldSnapshotOf(snap), true
+}
+
+// PeekFoldForHome is PeekFold addressed by (runner kind, directory).
+func (r *Registry) PeekFoldForHome(runner, home, sessionID string) (sessiondata.FoldSnapshot, bool) {
+	runner = strings.ToLower(strings.TrimSpace(runner))
+	home = strings.TrimSpace(home)
+	if r == nil || sessionID == "" {
+		return sessiondata.FoldSnapshot{}, false
+	}
+	for _, src := range r.Sources() {
+		if src.Runner != runner {
+			continue
+		}
+		if home == "" || sessionactivity.SameDir(src.Home, home) {
+			return r.PeekFold(src.ID, sessionID)
+		}
+	}
+	return sessiondata.FoldSnapshot{}, false
+}
+
+// RequestFold brings one session's fold up to date behind the caller: single
+// flight per session, bounded by wall time and by progress. It never blocks and
+// never returns an answer -- a caller that needs one peeks again, and the record
+// it finds is the fold that ran.
+//
+// One Sync reads at most a few batches inside the bus's own budget, so a large
+// log needs several rounds; the loop stops when the fold catches up, when it
+// stops advancing for three rounds, or when the wall budget is spent. The next
+// poll starts it again.
+func (r *Registry) RequestFold(sourceID, sessionID string) {
+	if r == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	key := sourceID + "\x00" + sessionID
+	if _, busy := requestFoldInFlight.LoadOrStore(key, struct{}{}); busy {
+		return
+	}
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		requestFoldInFlight.Delete(key)
+		return
+	}
+	RequestFoldWG.Add(1)
+	go func() {
+		defer RequestFoldWG.Done()
+		defer requestFoldInFlight.Delete(key)
+		deadline := time.Now().Add(RequestFoldMaxWall)
+		lastSeq := int64(-1)
+		stalls := 0
+		for time.Now().Before(deadline) {
+			snap, err := entry.bus.Sync(sessionID)
+			if err != nil {
+				return
+			}
+			if snap.CaughtUp {
+				return
+			}
+			if snap.LastSeq == lastSeq {
+				stalls++
+				if stalls >= RequestFoldStallRounds {
+					return
+				}
+			} else {
+				stalls = 0
+				lastSeq = snap.LastSeq
+			}
+		}
+	}()
+}
+
+// SyncFold brings one session's fold up to date on the caller's path, inside a
+// wall budget, and reports whether it caught up. It is for a caller that cannot
+// retry: a send that has to read the current gear before it changes it.
+func (r *Registry) SyncFold(sourceID, sessionID string, budget time.Duration) bool {
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return false
+	}
+	deadline := time.Now().Add(budget)
+	for {
+		snap, err := entry.bus.Sync(sessionID)
+		if err != nil {
+			return false
+		}
+		if snap.CaughtUp {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+}
+
+// ForgetStat drops one session's memoized artifact stat, so the next peek reads
+// the filesystem again. A caller that just caused a write -- a rename, a queue
+// edit, an answer -- uses it so the write is visible at once rather than after
+// the peek window.
+func (r *Registry) ForgetStat(sourceID, sessionID string) {
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return
+	}
+	entry.bus.ForgetStat(sessionID)
+}
+
+// RequestFoldMaxWall bounds one background fold. One Sync reads about 9MB of a
+// large artifact, so a 204MB log needs roughly two dozen rounds and takes tens
+// of seconds: the cap only stops a pathological file from pinning a worker for
+// the life of the process, and the next poll starts it again.
+var RequestFoldMaxWall = 90 * time.Second
+
+// RequestFoldStallRounds is how many Sync calls may make no progress before the
+// fold gives up. The next poll starts it again.
+const RequestFoldStallRounds = 3
+
+var (
+	requestFoldInFlight sync.Map
+	// RequestFoldWG counts the background folds this process started. A fold
+	// writes into the home's fold directory and the goroutine outlives the call
+	// that asked for it, so a fixture that removes a TempDir waits on this first.
+	RequestFoldWG sync.WaitGroup
+)
+
 // RefreshSession brings one session's folds up to date now and answers the
 // record it reached. It is the explicit read for a caller that already asked
 // whether a record was fresh and was told it was not. Refresh (no session) is
