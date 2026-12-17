@@ -560,22 +560,21 @@ func TestRegistryKeepsAStaleAnswerAbstention(t *testing.T) {
 		Sources:   []Source{{ID: "dsh-foreign", Runner: sessionactivity.RunnerDSH, Home: home}},
 		CacheRoot: t.TempDir(),
 	})
-	t.Cleanup(func() {
-		sessionactivity.SetDefaultRunStatus(nil)
-		sessionactivity.SetDefaultOutcome(nil)
-		sessionactivity.SetDefaultWriter(nil)
+	source := sessionactivity.Source{Runner: sessionactivity.RunnerDSH, Home: home}
+	sessionactivity.RegisterSourceProbe(source, sessionactivity.Probe{
+		RunStatus: func(string, string) sessionactivity.Lookup {
+			return sessionactivity.Lookup{Present: true, Answered: true, At: time.UnixMilli(1000)}
+		},
+		Outcome: func(string, string) sessionactivity.DurableOutcome {
+			return sessionactivity.DurableOutcome{
+				Known: true, Current: true,
+				Last:     dshconsumers.OutcomeCompleted,
+				Modified: time.UnixMilli(2000),
+			}
+		},
+		Writers: func(string, string) (bool, bool) { return false, true },
 	})
-	sessionactivity.SetDefaultRunStatus(func(string, string) sessionactivity.Lookup {
-		return sessionactivity.Lookup{Present: true, Answered: true, At: time.UnixMilli(1000)}
-	})
-	sessionactivity.SetDefaultOutcome(func(string, string) sessionactivity.DurableOutcome {
-		return sessionactivity.DurableOutcome{
-			Known: true, Current: true,
-			Last:     dshconsumers.OutcomeCompleted,
-			Modified: time.UnixMilli(2000),
-		}
-	})
-	sessionactivity.SetDefaultWriter(func(string, string) (bool, bool) { return false, true })
+	t.Cleanup(func() { sessionactivity.UnregisterSourceProbe(source) })
 
 	snap, err := registry.Read("dsh-foreign", id)
 	if err != nil {

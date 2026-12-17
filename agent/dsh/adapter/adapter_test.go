@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"context"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"os"
 	"path/filepath"
@@ -31,29 +30,25 @@ func writeDSHLog(t *testing.T, home, id string, rows ...string) string {
 
 // The adapter answers Activity through the reader the registry installs; a
 // dsh-go row keeps its own id and home while sharing the DSH implementation.
-func TestDSHAdapterAnswersActivityThroughTheInstalledReader(t *testing.T) {
+// The adapter answers Activity itself and takes no injected reader: one
+// process-wide reader cannot describe two DSH homes, and the verdict is this
+// adapter's own composition.
+func TestDSHAdapterOwnsActivityAndTakesNoInjectedReader(t *testing.T) {
 	home := t.TempDir()
 	const id = "s-dsh-adapter-activity"
-	writeDSHLog(t, home, id, `{"type":"turn/end","seq":1,"time":200,"data":{"turn":1,"reason":{"kind":"completed"}}}`)
+	writeDSHLog(t, home, id, `{"type":"turn/end","seq":0,"time":200,"data":{"turn":1,"reason":{"kind":"completed"}}}`)
 	factory := NewFactory()
 	adapter, err := factory.Open(sessiondata.Source{ID: "dsh-go", Runner: RunnerKind, Home: home})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var gotSrc sessiondata.Source
-	var gotID string
-	adapter.(interface {
+	if setter, ok := adapter.(interface {
 		SetActivity(sessionadapter.ActivityFunc)
-	}).SetActivity(func(src sessiondata.Source, sessionID string) (sessionactivity.Snapshot, error) {
-		gotSrc, gotID = src, sessionID
-		return sessionactivity.Snapshot{Kind: sessionactivity.Idle, LastEventAt: 200, UpdatedAt: 200}, nil
-	})
-	snap, err := adapter.Activity(context.Background(), id)
-	if err != nil || snap.Kind != sessionactivity.Idle || snap.UpdatedAt != 200 {
-		t.Fatalf("snap=%+v err=%v", snap, err)
-	}
-	if gotSrc.ID != "dsh-go" || gotID != id {
-		t.Fatalf("reader got src=%+v id=%q", gotSrc, gotID)
+	}); ok {
+		setter.SetActivity(func(sessiondata.Source, string) (sessionactivity.Snapshot, error) {
+			t.Fatal("a DSH adapter took an injected activity reader")
+			return sessionactivity.Snapshot{}, nil
+		})
 	}
 	if adapter.Source().ID != "dsh-go" || adapter.Source().Runner != RunnerKind {
 		t.Fatalf("source = %+v", adapter.Source())

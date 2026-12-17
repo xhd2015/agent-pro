@@ -18,7 +18,7 @@ import (
 // keeps its meaning; this one names the directory, which is the only way two
 // Codex trees (or two DSH homes) can be told apart.
 func ReadSource(src Source, sessionID string) (Snapshot, error) {
-	return Default().ReadSource(src, sessionID)
+	return ProbeForSource(src).ReadSource(src, sessionID)
 }
 
 // ReadSource reports one session's activity in the source's directory.
@@ -57,7 +57,7 @@ func (p Probe) ReadSource(src Source, sessionID string) (Snapshot, error) {
 
 // FollowSource returns activity plus a transcript tail for one source.
 func FollowSource(src Source, sessionID string, afterSeq int64, tail int) (Snapshot, []dshsessions.TranscriptRow, error) {
-	return Default().FollowSource(src, sessionID, afterSeq, tail)
+	return ProbeForSource(src).FollowSource(src, sessionID, afterSeq, tail)
 }
 
 // FollowSource returns activity plus a transcript tail for one source.

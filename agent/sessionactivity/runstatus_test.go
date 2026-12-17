@@ -63,40 +63,18 @@ func stubDSHSeams(t *testing.T, tail *dshsessions.Tail, tailErr error, hdr dshHe
 	return seams
 }
 
-func TestSetDefaultRunStatusInstallsAndClears(t *testing.T) {
-	t.Cleanup(func() { SetDefaultRunStatus(nil) })
-
-	if defaultRunStatus() != nil {
-		t.Fatal("a hook was installed before the test")
-	}
-	want := RunStatus(func(string, string) Lookup { return Lookup{Running: true, Present: true, Answered: true} })
-	SetDefaultRunStatus(want)
-	if got := defaultRunStatus(); got == nil {
-		t.Fatal("installed hook is missing")
-	} else if look := got("", "s1"); !look.Running || !look.Present || !look.Answered {
-		t.Fatalf("installed hook answered %+v", look)
-	}
-	SetDefaultRunStatus(nil)
-	if defaultRunStatus() != nil {
-		t.Fatal("hook survived clearing")
-	}
-}
-
-func TestProbeRunStatusHookPrecedence(t *testing.T) {
-	t.Cleanup(func() { SetDefaultRunStatus(nil) })
-	installed := RunStatus(func(string, string) Lookup { return Lookup{Present: true, Answered: true} })
+func TestProbeRunStatusHookComesFromTheProbeOnly(t *testing.T) {
 	own := RunStatus(func(string, string) Lookup { return Lookup{Running: true, Present: true, Answered: true} })
 
-	SetDefaultRunStatus(installed)
-	if got := (Probe{}).runStatusHook(); got == nil {
-		t.Fatal("probe without a field ignored the installed hook")
-	} else if look := got("", "s1"); look.Running {
-		t.Fatal("probe without a field did not use the installed hook")
+	if got := (Probe{}).runStatusHook(); got != nil {
+		t.Fatal("a probe without a field invented a liveness hook")
 	}
-	if got := (Probe{RunStatus: own}).runStatusHook(); got == nil {
+	got := (Probe{RunStatus: own}).runStatusHook()
+	if got == nil {
 		t.Fatal("probe field was ignored")
-	} else if look := got("", "s1"); !look.Running {
-		t.Fatal("probe did not prefer its own hook")
+	}
+	if look := got("", "s1"); !look.Running {
+		t.Fatal("probe did not answer from its own hook")
 	}
 }
 

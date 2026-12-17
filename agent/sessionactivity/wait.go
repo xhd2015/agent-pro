@@ -136,5 +136,5 @@ func ClosedTurnsSource(src Source, sessionID string) int64 {
 	if src.Runner != RunnerDSH || sessionID == "" {
 		return 0
 	}
-	return pickOutcome(src.Home, sessionID, Default().outcomeSource()).Turns
+	return pickOutcome(src.Home, sessionID, ProbeForSource(src).outcomeSource()).Turns
 }

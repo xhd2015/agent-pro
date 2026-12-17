@@ -60,34 +60,42 @@ type Probe struct {
 	Grok  func(sessionID string) (Snapshot, error)
 	Codex func(sessionID string) (Snapshot, error)
 
-	// RunStatus decides liveness for the default DSH reader when set; nil uses
-	// the installed default from SetDefaultRunStatus. It does not apply when DSH
-	// is set, because that reader answers liveness itself, and it never applies
-	// to Grok or Codex. It is asked with the directory the session was found in,
-	// because a daemon answers only for the sessions it loaded from its own home.
+	// RunStatus decides liveness for the default DSH reader when set. It does
+	// not apply when DSH is set, because that reader answers liveness itself,
+	// and it never applies to Grok or Codex. It is asked with the directory the
+	// session was found in, because a daemon answers only for the sessions it
+	// loaded from its own home.
+	//
+	// There is no process-wide default: a hook answers for one directory, and a
+	// process reads several. A probe without one abstains, which reads as
+	// unknown -- never as idle.
 	RunStatus RunStatus
 
 	// Outcome and Writers complete that reader's verdict: whether the newest
 	// turn in the folded log closed, and whether a process still holds the log's
-	// write lease. Nil uses the installed defaults from SetDefaultOutcome and
-	// SetDefaultWriter, and a missing hook makes the reader abstain rather than
-	// call a turn dead. Like RunStatus they are asked with the session's own
-	// directory -- a lease lives inside one home, and a fold describes one log.
-	// They do not apply when DSH is set, and they never apply to Grok or Codex.
+	// write lease. A missing field makes the reader abstain rather than call a
+	// turn dead, and there is no process-wide fallback for the same reason as
+	// RunStatus: one fold describes one log. Like RunStatus they are asked with
+	// the session's own directory -- a lease lives inside one home. They do not
+	// apply when DSH is set, and they never apply to Grok or Codex.
 	Outcome DurableOutcomeSource
 	Writers WriterSource
 }
 
-// Default is the production probe: every nil field reads the live agent home,
-// and the DSH reader therefore also consults the installed RunStatus, Outcome
-// and Writer hooks.
+// Default is the probe a caller with no directory-pinned evidence gets: every
+// nil field reads the live agent home, and the DSH reader abstains because it
+// has no liveness, outcome or lease source. A runner adapter builds its own
+// probe instead.
 func Default() Probe {
 	return Probe{}
 }
 
-// Read reports one session's activity using the production probe.
+// Read reports one session's activity using the probe registered for the
+// runner's own directory. A caller that knows the directory uses ReadSource:
+// this entry point answers the default home, which is one directory and not
+// necessarily the session's.
 func Read(runner, sessionID string) (Snapshot, error) {
-	return Default().Read(runner, sessionID)
+	return ReadSource(Source{Runner: runner}, sessionID)
 }
 
 // Read reports one session's activity.

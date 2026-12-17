@@ -38,6 +38,10 @@ func NormalizeSource(s sessiondata.Source) sessiondata.Source {
 		ID:     strings.TrimSpace(s.ID),
 		Runner: strings.ToLower(strings.TrimSpace(s.Runner)),
 		Home:   strings.TrimSpace(s.Home),
+		Endpoint: sessiondata.Endpoint{
+			Origin: strings.TrimSpace(s.Endpoint.Origin),
+			Token:  strings.TrimSpace(s.Endpoint.Token),
+		},
 	}
 }
 
@@ -128,6 +132,21 @@ type TurnReader interface {
 // TranscriptSearcher searches neutral message rows inside a runner's log.
 type TranscriptSearcher interface {
 	Search(ctx context.Context, sessionID string, q sessiondata.SearchQuery) (sessiondata.SearchResult, error)
+}
+
+// SessionLiveness answers, for a batch of session ids, which of them the runner
+// is executing a turn in right now.
+//
+// It is the batch form of the fact a Snapshot carries one session at a time, for
+// a surface that lists sessions (an attach picker's live mark) and cannot afford
+// one read per row. The answer is the runner's own: whatever it counts as "in a
+// turn" -- a registry entry, a lease, a process -- stays behind this call, so a
+// caller never reads a runner's bookkeeping to draw a dot.
+//
+// A session absent from the map is not live. A runner that cannot answer refuses
+// with ErrUnsupportedRunner, and the caller draws no mark rather than guessing.
+type SessionLiveness interface {
+	LiveSessions(ctx context.Context, sessionIDs []string) (map[string]bool, error)
 }
 
 // ActivityFunc is the runner-side answer an adapter is opened with.

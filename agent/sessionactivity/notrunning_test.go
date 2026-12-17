@@ -54,17 +54,15 @@ func writeDSHLog(t *testing.T, id string, events ...dshEvent) {
 	}
 }
 
-// presentIdle makes session/status answer with a known, not-running session:
-// the exact shape eluc gets for a session that already exists but has no live
-// process.
-func presentIdle(t *testing.T) {
-	t.Helper()
-	t.Cleanup(func() { SetDefaultRunStatus(nil) })
-	SetDefaultRunStatus(func(string, string) Lookup { return Lookup{Answered: true, Present: true} })
+// presentIdle is the probe whose session/status answer is a known, not-running
+// session: the exact shape a caller gets for a session that already exists but
+// has no live process.
+func presentIdle() Probe {
+	return Probe{RunStatus: func(string, string) Lookup { return Lookup{Answered: true, Present: true} }}
 }
 
 func TestNotRunningClassifiesTail(t *testing.T) {
-	presentIdle(t)
+	probe := presentIdle()
 	// A present-but-idle session is not "unknown": session/status answered, so
 	// liveness is known to be false, and the tail still owns the last word on
 	// how the last turn ended.
@@ -106,7 +104,7 @@ func TestNotRunningClassifiesTail(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			id := "s-not-running-" + tc.name
 			writeDSHLog(t, id, tc.events...)
-			got, err := Read(RunnerDSH, id)
+			got, err := probe.Read(RunnerDSH, id)
 			if err != nil {
 				t.Fatalf("read: %v", err)
 			}
@@ -126,10 +124,10 @@ func TestNotRunningClassifiesTail(t *testing.T) {
 // The failed case is the regression this test exists for: v0.0.229 reported
 // kind=idle with outcome=error for exactly this log.
 func TestNotRunningKeepsOutcomeAndKindInStep(t *testing.T) {
-	presentIdle(t)
+	probe := presentIdle()
 	id := "s-not-running-outcome"
 	writeDSHLog(t, id, turnStart(), turnEnd("error"))
-	got, err := Read(RunnerDSH, id)
+	got, err := probe.Read(RunnerDSH, id)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}

@@ -479,18 +479,35 @@ func (r *Registry) Bus(sourceID string) (*consumers.Bus, error) {
 	return entry.bus, nil
 }
 
-// Fold answers one session's folded record in the neutral FoldSnapshot shape,
-// and never reads the log. It is the read every adapter projects facts, usage
-// and titles from: the bus records stay inside this package, and a caller that
-// needs a fact asks for the fact, not for a runner's own snapshot.
+// Fold answers one session's folded record in the neutral FoldSnapshot shape. It
+// is the read every adapter projects facts, usage and titles from: the bus
+// records stay inside this package, and a caller that needs a fact asks for the
+// fact, not for a runner's own snapshot.
 func (r *Registry) Fold(sourceID, sessionID string) (sessiondata.FoldSnapshot, bool) {
 	entry, err := r.entryFor(sourceID)
 	if err != nil {
 		return sessiondata.FoldSnapshot{}, false
 	}
-	snap, ok := entry.bus.Peek(sessionID)
-	if !ok {
-		return sessiondata.FoldSnapshot{}, false
+	// Catch the fold up before answering. A record folded an interval ago answers
+	// the path a session took, not the one it is on, and a verdict read from it
+	// abstains for ever when nothing else syncs the bus -- which is the case once
+	// the runner adapter answers activity itself. Sync resumes from the checkpoint
+	// and reads only the appended bytes, bounded by the bus's own budget; a fresh
+	// record costs one stat, and a failed sync falls back to what is in hand.
+	snap, err := entry.bus.Sync(sessionID)
+	if err != nil {
+		peeked, ok := entry.bus.Peek(sessionID)
+		if !ok {
+			return sessiondata.FoldSnapshot{}, false
+		}
+		return FoldSnapshotOf(peeked), true
+	}
+	if !snap.Fresh {
+		// One sync can land short of the newest write; catching up again costs
+		// the new bytes and is what makes Fresh true.
+		if again, err := entry.bus.Sync(sessionID); err == nil {
+			snap = again
+		}
 	}
 	return FoldSnapshotOf(snap), true
 }

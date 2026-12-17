@@ -1,7 +1,6 @@
 package sessionactivity
 
 import (
-	"sync"
 	"time"
 )
 
@@ -68,65 +67,19 @@ type DurableOutcomeSource func(home, sessionID string) DurableOutcome
 // cannot see it and would report a turn that is still running as dead.
 type WriterSource func(home, sessionID string) (held bool, known bool)
 
-var (
-	durableMu sync.RWMutex
-	durableFn DurableOutcomeSource
-
-	writerMu sync.RWMutex
-	writerFn WriterSource
-)
-
-// SetDefaultOutcome installs the process-wide DurableOutcomeSource that the
-// default DSH reader consults; a nil hook uninstalls it and leaves the folded
-// turn state unknown, which makes the reader abstain rather than guess.
-//
-// Only the DSH reader consults it. Grok and Codex report liveness from their own
-// registries, so installing a hook can never change their answer.
-func SetDefaultOutcome(fn DurableOutcomeSource) {
-	durableMu.Lock()
-	durableFn = fn
-	durableMu.Unlock()
-}
-
-// defaultOutcome returns the installed hook, or nil when none is installed.
-func defaultOutcome() DurableOutcomeSource {
-	durableMu.RLock()
-	defer durableMu.RUnlock()
-	return durableFn
-}
-
-// SetDefaultWriter installs the process-wide WriterSource that tells the DSH
-// reader whether a session's write lease is still held; a nil hook uninstalls
-// it, and the reader then abstains from calling an open turn dead.
-func SetDefaultWriter(fn WriterSource) {
-	writerMu.Lock()
-	writerFn = fn
-	writerMu.Unlock()
-}
-
-// defaultWriter returns the installed hook, or nil when none is installed.
-func defaultWriter() WriterSource {
-	writerMu.RLock()
-	defer writerMu.RUnlock()
-	return writerFn
-}
-
-// outcomeSource is the hook this probe consults: its own field when set, else
-// the installed default.
+// outcomeSource is the folded turn state this probe consults. A probe without
+// one has no fold, and the reader abstains rather than guessing: there is
+// deliberately no process-wide default, because one fold describes one log in
+// one directory and a process reads several.
 func (p Probe) outcomeSource() DurableOutcomeSource {
-	if p.Outcome != nil {
-		return p.Outcome
-	}
-	return defaultOutcome()
+	return p.Outcome
 }
 
-// writerSource is the hook this probe consults for the write lease: its own
-// field when set, else the installed default.
+// writerSource is the write lease this probe consults. A probe without one has
+// no evidence about a live writer, and the reader abstains instead of calling an
+// open turn dead.
 func (p Probe) writerSource() WriterSource {
-	if p.Writers != nil {
-		return p.Writers
-	}
-	return defaultWriter()
+	return p.Writers
 }
 
 func pickOutcome(home, sessionID string, fn DurableOutcomeSource) DurableOutcome {

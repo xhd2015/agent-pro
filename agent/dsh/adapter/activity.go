@@ -1,0 +1,373 @@
+package adapter
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/xhd2015/agent-pro/agent/dsh/folds"
+	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
+	dshweb "github.com/xhd2015/agent-pro/agent/dsh/web"
+	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+	"github.com/xhd2015/agent-pro/pkgs/procresolve"
+)
+
+// The DSH activity reader, owned by the DSH adapter.
+//
+// Three observations decide what one session is doing, and every one of them is
+// DSH's own vocabulary: the daemon's registry says whether a turn runs, the
+// folded log says whether the newest turn ever closed, and the write lease says
+// whether a process still holds the log. None of that belongs to a caller: a
+// caller asks Activity and reads the snapshot. Keeping the composition here is
+// what lets a second DSH home be answered on its own terms (its daemon, its
+// leases, its folds) instead of through one process-wide set of hooks.
+
+// Options are the doors this adapter reads the machine through.
+//
+// They exist for tests and for the caller that owns a transport: production
+// leaves every field nil and the live doors are used. Nothing here is a second
+// contract -- the adapter answers the same Activity either way.
+type Options struct {
+	// HTTP is the transport the DSH web client sends over. A caller that owns
+	// the HTTP door (a mocked client, a proxy, an embedded handler dispatched in
+	// its own process) supplies it here; nil uses the client's own transport.
+	HTTP func() *http.Client
+	// ListLive answers the write leases of one directory. Nil scans the live
+	// process table.
+	ListLive func(root string) ([]dshsessions.LiveSession, error)
+	// Now is the clock the sticky status window is measured on.
+	Now func() time.Time
+}
+
+func (o Options) now() time.Time {
+	if o.Now != nil {
+		return o.Now()
+	}
+	return time.Now()
+}
+
+func (o Options) listLive(root string) ([]dshsessions.LiveSession, error) {
+	if o.ListLive != nil {
+		return o.ListLive(root)
+	}
+	return dshsessions.ListLive(&dshsessions.ListLiveOpts{Root: root})
+}
+
+func (o Options) httpClient() *http.Client {
+	if o.HTTP != nil {
+		return o.HTTP()
+	}
+	return nil
+}
+
+// statusSticky is how long a remembered liveness answer stays usable while the
+// daemon does not answer.
+//
+// A batch that fails is "unknown for everything", which is right for a dead
+// daemon and wrong for a busy one: the board must not flip a running session to
+// unknown because one reply was late. After this window the answer stops being
+// believed, so a daemon that really went away drifts to unknown instead of
+// showing a frozen past forever.
+const statusSticky = 30 * time.Second
+
+// runnerStatus answers "is a turn running" from one source's daemon, remembering
+// the last answer for a bounded window.
+type runnerStatus struct {
+	rs  *dshweb.RunStatus
+	now func() time.Time
+
+	mu         sync.Mutex
+	answers    map[string]dshweb.Answer
+	refreshing map[string]bool
+	fetching   bool
+}
+
+func newRunnerStatus(client dshweb.Client, now func() time.Time) *runnerStatus {
+	return &runnerStatus{rs: dshweb.NewRunStatus(client), now: now}
+}
+
+// lookup reports one session's liveness, preferring the answer in hand so a slow
+// daemon cannot make the board wait for a batch it already has.
+func (s *runnerStatus) lookup(sessionID string) sessionactivity.Lookup {
+	s.mu.Lock()
+	cached, has := s.answers[sessionID]
+	s.mu.Unlock()
+	if has {
+		s.refreshInBackground(sessionID)
+		return lookupFromAnswer(cached)
+	}
+
+	// Nothing in hand: one caller asks, the rest answer from silence rather than
+	// queueing behind the client's own mutex.
+	s.mu.Lock()
+	if s.fetching {
+		last, had := s.answers[sessionID]
+		s.mu.Unlock()
+		if had {
+			return lookupFromAnswer(last)
+		}
+		return sessionactivity.Lookup{}
+	}
+	s.fetching = true
+	s.mu.Unlock()
+
+	answer := s.rs.Lookup(sessionID)
+	s.mu.Lock()
+	s.fetching = false
+	s.rememberLocked(sessionID, answer)
+	s.mu.Unlock()
+	return lookupFromAnswer(answer)
+}
+
+// refreshInBackground re-reads one session without making the caller wait.
+func (s *runnerStatus) refreshInBackground(sessionID string) {
+	s.mu.Lock()
+	if s.refreshing == nil {
+		s.refreshing = map[string]bool{}
+	}
+	if s.refreshing[sessionID] {
+		s.mu.Unlock()
+		return
+	}
+	s.refreshing[sessionID] = true
+	s.mu.Unlock()
+
+	go func() {
+		answer := s.rs.Lookup(sessionID)
+		s.mu.Lock()
+		delete(s.refreshing, sessionID)
+		s.rememberLocked(sessionID, answer)
+		s.mu.Unlock()
+	}()
+}
+
+// rememberLocked keeps an answered batch and drops one that is older than the
+// window, so `lookup` can never replay a past forever.
+func (s *runnerStatus) rememberLocked(sessionID string, answer dshweb.Answer) {
+	if answer.Answered {
+		if s.answers == nil {
+			s.answers = map[string]dshweb.Answer{}
+		}
+		s.answers[sessionID] = answer
+		return
+	}
+	if last, ok := s.answers[sessionID]; ok && s.now().Sub(last.At) > statusSticky {
+		delete(s.answers, sessionID)
+	}
+}
+
+func lookupFromAnswer(answer dshweb.Answer) sessionactivity.Lookup {
+	return sessionactivity.Lookup{
+		Running:  answer.Running,
+		Present:  answer.Present,
+		Answered: answer.Answered,
+		At:       answer.At,
+	}
+}
+
+// activityProbe is the probe this source's sessions are read through.
+func (a *Adapter) activityProbe() sessionactivity.Probe {
+	return sessionactivity.Probe{
+		RunStatus: a.runStatus(),
+		Outcome:   a.durableOutcome,
+		Writers:   a.writeLease,
+	}
+}
+
+// readActivity answers one session's snapshot for this source.
+func (a *Adapter) readActivity(ctx context.Context, sessionID string) (sessionactivity.Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return sessionactivity.Snapshot{}, err
+	}
+	snap, err := a.activityProbe().ReadSource(sessionactivity.Source{
+		ID:     a.src.ID,
+		Runner: RunnerKind,
+		Home:   a.src.Home,
+	}, sessionID)
+	if err != nil || snap.Unanswered || snap.LastEventAt != 0 {
+		return snap, err
+	}
+	// The newest event row's own time is the fold's answer, and a phase decided
+	// from the fold's ending (a settled turn, an interrupted one) does not carry
+	// it. Filling it here is what keeps one clock for one log: a caller comparing
+	// a human decision against "when did anything last happen" must not be told
+	// zero because the phase happened to come from the ending rather than the
+	// tail.
+	if a.fold != nil {
+		if folded, ok := a.fold(a.src, sessionID); ok && folded.LastEventAt > 0 {
+			snap.LastEventAt = folded.LastEventAt
+		}
+	}
+	return snap, nil
+}
+
+// durableOutcome is the folded half of the verdict: the turn state the log itself
+// records, which survives a daemon restart.
+//
+// Current is Fresh, not CaughtUp: a caught-up record can sit behind rows appended
+// since, and a record that predates the newest rows cannot testify about the turn
+// those rows opened. Answering it as current is how a live turn would be called
+// dead, so it abstains instead.
+func (a *Adapter) durableOutcome(home, sessionID string) sessionactivity.DurableOutcome {
+	if a.fold == nil {
+		return sessionactivity.DurableOutcome{}
+	}
+	folded, ok := a.fold(a.src, sessionID)
+	if !ok {
+		return sessionactivity.DurableOutcome{}
+	}
+	out := sessionactivity.DurableOutcome{
+		Known:    true,
+		Current:  folded.Fresh,
+		Modified: time.UnixMilli(folded.ModifiedAt),
+	}
+	if state := folds.Facts(folded).Outcome; state != nil {
+		out.Running = state.Running
+		out.Last = state.Last
+		out.Paused = state.Paused
+		out.Turns = state.Turns
+	}
+	return out
+}
+
+// writeLease reports whether a live process still holds one session's write
+// lease -- and, crucially, whether that process is a *writer* at all.
+//
+// A DSH service opens a session's write handle when it loads the session and
+// holds it until it exits. Read as a turn, that descriptor says "tool calling"
+// forever for a session whose log stopped hours ago: the service is not
+// executing anything, it just never dropped the handle. The service is not a
+// writer here, so its lease answers "nobody is running this turn" and the
+// verdict falls through to the interrupted ending the log itself supports.
+//
+// A session writer -- the TUI, one `dsh` run on one conversation -- keeps its
+// lease exactly while it executes, and that lease is the only evidence that an
+// open turn outside the daemon's registry is still alive. It is reported as
+// held.
+func (a *Adapter) writeLease(home, sessionID string) (bool, bool) {
+	if strings.TrimSpace(sessionID) == "" {
+		return false, false
+	}
+	rows, err := a.opts.listLive(sessionRoot(home))
+	if err != nil {
+		// A failed scan is unknown, not "nobody": an unreadable process table
+		// must not turn every open turn into a dead one.
+		return false, false
+	}
+	for _, row := range rows {
+		if row.ID != sessionID {
+			continue
+		}
+		return !procresolve.IsDSHServer(row.Cmd), true
+	}
+	return false, true
+}
+
+// sessionRoot resolves one directory's sessions root the way the lease scan
+// filters it. Empty home is the runner's own default.
+func sessionRoot(home string) string {
+	root, err := dshsessions.ResolveRoot(dshsessions.Options{Home: home})
+	if err != nil {
+		return ""
+	}
+	return root
+}
+
+// runStatus returns the liveness hook for this source, building it once.
+func (a *Adapter) runStatus() sessionactivity.RunStatus {
+	a.statusOnce.Do(func() {
+		client, err := a.webClient()
+		if err != nil {
+			a.statusErr = err
+			return
+		}
+		a.status = newRunnerStatus(client, a.opts.now)
+	})
+	if a.status == nil {
+		return func(string, string) sessionactivity.Lookup { return sessionactivity.Lookup{} }
+	}
+	return func(_ string, sessionID string) sessionactivity.Lookup {
+		return a.status.lookup(sessionID)
+	}
+}
+
+// LiveSessions answers which of these sessions is executing a turn right now.
+//
+// It is the batch form of the same evidence the snapshot carries: the daemon's
+// registry first, then the leases of writers that are not the service itself. A
+// caller listing sessions asks this once instead of reading a lease table, which
+// is DSH's business.
+func (a *Adapter) LiveSessions(ctx context.Context, sessionIDs []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(sessionIDs))
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	status := a.runStatus()
+	leases := map[string]bool{}
+	if rows, err := a.opts.listLive(sessionRoot(a.src.Home)); err == nil {
+		for _, row := range rows {
+			if row.ID == "" || procresolve.IsDSHServer(row.Cmd) {
+				continue
+			}
+			leases[row.ID] = true
+		}
+	}
+	if sessionIDs == nil {
+		// No ids named: the sessions a *writer* holds -- the lease table, minus the
+		// service's own bookkeeping. This is the batch form a listing asks for
+		// ("which sessions have a live process"), and it answers from this machine
+		// alone. "Which of these is executing a turn" is the ids form below, where
+		// the daemon's registry can be asked about the sessions in hand.
+		for id := range leases {
+			out[id] = true
+		}
+		return out, nil
+	}
+	for _, id := range sessionIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if leases[id] {
+			out[id] = true
+			continue
+		}
+		if status(a.src.Home, id).Running {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
+// webClient is this source's DSH web client.
+//
+// The address comes from the caller's configuration when it named one (a pinned
+// origin, a credential) and from the runner's own discovery otherwise; the
+// transport is the caller's when it owns one. Nothing about the protocol is
+// decided here beyond which client to open.
+func (a *Adapter) webClient() (dshweb.Client, error) {
+	a.clientOnce.Do(func() {
+		client := dshweb.Client{Home: a.src.Home, HTTPClient: a.opts.httpClient()}
+		if !a.src.Endpoint.Empty() {
+			endpoint := a.src.Endpoint
+			client.ReadListen = func() (dshweb.Listen, error) {
+				return dshweb.Listen{Origin: endpoint.Origin, Token: endpoint.Token}, nil
+			}
+		}
+		a.client = client
+	})
+	return a.client, a.clientErr
+}
+
+// rename is the one write this adapter sends over the wire: the session's name.
+func (a *Adapter) rename(ctx context.Context, sessionID, title string) error {
+	client, err := a.webClient()
+	if err != nil {
+		return err
+	}
+	return client.Call(ctx, "session/rename", map[string]any{
+		"request": map[string]any{"sessionId": sessionID, "title": title},
+	}, nil)
+}

@@ -7,6 +7,36 @@ type Source struct {
 	ID     string
 	Runner string
 	Home   string
+	// Endpoint is where this instance answers, when its backend is a service
+	// the caller reaches instead of a directory it reads. It is the caller's
+	// configuration -- a pinned origin, a credential it holds, a transport it
+	// saved -- and its zero value means "the runner's own default".
+	//
+	// It carries no behaviour: choosing a client, mutating a cache or asking a
+	// server anything belongs to the runner's adapter, which is the only code
+	// that knows what an endpoint means for its runner.
+	Endpoint Endpoint
+}
+
+// Endpoint is one runner instance's reachable address, as configured by the
+// caller that owns the setting.
+//
+// Origin is an absolute http(s) base URL. A runner that answers inside the
+// caller's own process (an embedded handler) still names the origin it is
+// addressed by: the caller's transport is what dispatches the request, and the
+// data here stays a plain address.
+//
+// Token is a credential and is never serialized: a source travels through logs
+// and API payloads, and a token in a log is a token that leaked.
+type Endpoint struct {
+	Origin string `json:"origin,omitempty"`
+	Token  string `json:"-"`
+}
+
+// Empty reports whether the caller configured no endpoint, which leaves the
+// runner's own default discovery in charge.
+func (e Endpoint) Empty() bool {
+	return e.Origin == "" && e.Token == ""
 }
 
 const (

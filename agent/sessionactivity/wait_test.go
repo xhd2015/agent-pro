@@ -8,17 +8,22 @@ import (
 	"time"
 )
 
-// waitFixture drives Wait without a real session log: the run-status hook says
-// whether a process is live, the outcome hook says how the folded log reads.
+// waitHome is the one directory these fixtures declare; a second one is
+// registered by the test that needs it.
+const waitHome = "/tmp/sessionactivity-wait-home"
+
+// waitFixture drives Wait without a real session log: the run-status observation
+// says whether a process is live, the outcome observation says how the folded log
+// reads. Both are bound to the runner's own directory, which is the only way the
+// shared waiter now learns them.
 func waitFixture(t *testing.T, look func(string, string) Lookup, out func(string, string) DurableOutcome) {
 	t.Helper()
 	restore := waitPollInterval
 	waitPollInterval = time.Millisecond
 	t.Cleanup(func() { waitPollInterval = restore })
-	t.Cleanup(func() { SetDefaultRunStatus(nil) })
-	t.Cleanup(func() { SetDefaultOutcome(nil) })
-	SetDefaultRunStatus(look)
-	SetDefaultOutcome(out)
+	src := Source{Runner: RunnerDSH, Home: waitHome}
+	RegisterSourceProbe(src, Probe{RunStatus: look, Outcome: out})
+	t.Cleanup(func() { UnregisterSourceProbe(src) })
 }
 
 // TestWaitReturnsOnASettledTurn is the contract the verifier needs: one call, and
@@ -29,7 +34,7 @@ func TestWaitReturnsOnASettledTurn(t *testing.T) {
 		func(string, string) DurableOutcome {
 			return DurableOutcome{Known: true, Current: true, Running: false, Last: "completed", Turns: 3}
 		})
-	snap, err := Wait(context.Background(), RunnerDSH, "s-done")
+	snap, err := WaitAfterSource(context.Background(), Source{Runner: RunnerDSH, Home: waitHome}, "s-done", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,15 +144,18 @@ func TestWaitDoesNotTreatAnUnansweredProbeAsAnEnding(t *testing.T) {
 func TestWaitAfterSourceCountsTheTurnsOfTheDirectoryItWasGiven(t *testing.T) {
 	const secondHome = "/tmp/sessionactivity-second-home"
 	var advanced atomic.Bool
-	waitFixture(t,
-		func(string, string) Lookup { return Lookup{Answered: true, Present: true} },
-		func(home, _ string) DurableOutcome {
-			turns := int64(3)
-			if home == secondHome && advanced.Load() {
-				turns = 4
-			}
-			return DurableOutcome{Known: true, Current: true, Running: false, Last: "completed", Turns: turns}
-		})
+	look := func(string, string) Lookup { return Lookup{Answered: true, Present: true} }
+	out := func(home, _ string) DurableOutcome {
+		turns := int64(3)
+		if home == secondHome && advanced.Load() {
+			turns = 4
+		}
+		return DurableOutcome{Known: true, Current: true, Running: false, Last: "completed", Turns: turns}
+	}
+	waitFixture(t, look, out)
+	second := Source{Runner: RunnerDSH, Home: secondHome}
+	RegisterSourceProbe(second, Probe{RunStatus: look, Outcome: out})
+	t.Cleanup(func() { UnregisterSourceProbe(second) })
 	// The runner's own home never holds this session, so its count stands still.
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
 	defer cancel()

@@ -11,9 +11,11 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/dsh/folds"
+	dshweb "github.com/xhd2015/agent-pro/agent/dsh/web"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
@@ -26,33 +28,40 @@ const RunnerKind = "dsh"
 // Adapter is one DSH source bound to the adapter contract.
 type Adapter struct {
 	src         sessiondata.Source
-	activity    sessionadapter.ActivityFunc
 	fold        sessionadapter.FoldFunc
 	titleWriter sessionadapter.TitleWriterFunc
 	stores      storeCache
+
+	opts Options
+
+	clientOnce sync.Once
+	client     dshweb.Client
+	clientErr  error
+
+	statusOnce sync.Once
+	status     *runnerStatus
+	statusErr  error
 }
 
 // Source returns the agent runner source this adapter was opened for.
 func (a *Adapter) Source() sessiondata.Source { return a.src }
 
-// Activity answers this session's DSH activity snapshot through the runner's own
-// reader (the fold, the tail and the liveness answer).
+// Activity answers this session's DSH activity snapshot from the adapter's own
+// evidence: its daemon, its fold and its leases.
+//
+// It deliberately implements no SetActivity: the registry hands its fallback
+// reader only to adapters that take one, and a DSH verdict reads two DSH homes
+// with two daemons -- one process-wide reader cannot describe that, which is the
+// arrangement this composition replaces.
 func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivity.Snapshot, error) {
-	if err := ctx.Err(); err != nil {
-		return sessionactivity.Snapshot{}, err
-	}
-	if a.activity != nil {
-		return a.activity(a.src, sessionID)
-	}
-	return sessionactivity.ReadSource(sessionactivity.Source{
-		ID: a.src.ID, Runner: RunnerKind, Home: a.src.Home,
-	}, sessionID)
+	return a.readActivity(ctx, sessionID)
 }
 
-// SetActivity installs the caller's activity reader.
-func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn }
-
 // SetFold installs the caller's folded-record reader.
+//
+// It is the fold this adapter projects usage and facts from, and the outcome it
+// composes the activity verdict with. There is deliberately no SetActivity: the
+// registry hands its fallback reader only to adapters that take one.
 func (a *Adapter) SetFold(fn sessionadapter.FoldFunc) { a.fold = fn }
 
 // SetTitleWriter installs the caller's rename transport. DSH's rename is a web
@@ -85,15 +94,15 @@ func (a *Adapter) SetTitle(ctx context.Context, sessionID, title string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if a.titleWriter == nil {
-		return fmt.Errorf("dsh adapter has no title writer")
-	}
 	sessionID = strings.TrimSpace(sessionID)
 	title = strings.TrimSpace(title)
 	if sessionID == "" || title == "" {
 		return fmt.Errorf("session and title are required")
 	}
-	return a.titleWriter(ctx, a.src, sessionID, title)
+	if a.titleWriter != nil {
+		return a.titleWriter(ctx, a.src, sessionID, title)
+	}
+	return a.rename(ctx, sessionID, title)
 }
 
 // Usage answers the neutral usage snapshot from the DSH stats and context folds.
@@ -145,10 +154,20 @@ func (a *Adapter) Facts(ctx context.Context, sessionID string) (sessiondata.Sess
 	return facts, nil
 }
 
-type factory struct{}
+type factory struct{ opts Options }
 
 // NewFactory returns the factory that opens DSH adapters.
-func NewFactory() sessionadapter.Factory { return factory{} }
+//
+// The optional Options are the machine doors (HTTP transport, lease scan,
+// clock). Production passes none and reads the live machine; a test passes the
+// answers it declared.
+func NewFactory(opts ...Options) sessionadapter.Factory {
+	var o Options
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	return factory{opts: o}
+}
 
 func (factory) Kind() string { return RunnerKind }
 
@@ -173,10 +192,21 @@ func (factory) LegacyConsumers() []string {
 	return []string{"tail", "context", "working-directory", "touchmain", "goal", "user-rows", "permission", "presence", "steering"}
 }
 
-func (factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
+func (f factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
 	src = sessionadapter.NormalizeSource(src)
 	if src.Runner != RunnerKind {
 		return nil, fmt.Errorf("dsh adapter cannot serve runner %q", src.Runner)
 	}
-	return &Adapter{src: src}, nil
+	a := &Adapter{src: src, opts: f.opts}
+	// The source's evidence is filed under its directory, so every caller that
+	// holds only a Source -- the shared waiter, a follow of the same log -- reads
+	// through this adapter instead of through a process-wide hook. It is the
+	// adapter's own composition: the daemon it asks, the fold it was handed, the
+	// leases it scans.
+	sessionactivity.RegisterSourceProbe(sessionactivity.Source{
+		ID:     src.ID,
+		Runner: RunnerKind,
+		Home:   src.Home,
+	}, a.activityProbe())
+	return a, nil
 }

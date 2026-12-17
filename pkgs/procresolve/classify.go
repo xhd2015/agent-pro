@@ -109,3 +109,43 @@ func IsDSHWriter(cmd string) bool {
 	}
 	return strings.Contains(joined, " integration dsh-go")
 }
+
+// IsDSHServer reports whether cmd is a DSH *service* -- the process that keeps
+// a home loaded for many sessions -- rather than one session's writer.
+//
+// The two hold the same lease for different reasons, and only the second is a
+// turn. A service opens a session's write handle when it loads the session and
+// keeps it until it shuts down; a session writer (the TUI, one `dsh` run on one
+// conversation) holds the handle exactly while it executes. Reading the first as
+// a running turn is how a session that died hours ago kept reading as "tool
+// calling": the log had stopped, nothing was executing, and the service's own
+// bookkeeping descriptor was the only thing left saying otherwise.
+//
+// The shapes are the same three IsDSHWriter knows, plus the subcommand that
+// makes them a service:
+//
+//   - `dsh web` -- the TypeScript CLI's server;
+//   - `node … apps/cli/src/bin.ts web …` -- the same server without the name;
+//   - `dsh-go serve --home …` and `eluc integration dsh-go …` -- the Go one.
+func IsDSHServer(cmd string) bool {
+	fields := strings.Fields(cmd)
+	if len(fields) == 0 {
+		return false
+	}
+	switch filepath.Base(fields[0]) {
+	case "dsh", "dsh-go":
+		for _, f := range fields[1:] {
+			if strings.HasPrefix(f, "-") {
+				break
+			}
+			if f == "web" || f == "serve" {
+				return true
+			}
+		}
+	}
+	joined := strings.Join(fields, " ")
+	if strings.Contains(joined, "apps/cli/src/bin.ts") && strings.Contains(joined, " web") {
+		return true
+	}
+	return strings.Contains(joined, " integration dsh-go")
+}

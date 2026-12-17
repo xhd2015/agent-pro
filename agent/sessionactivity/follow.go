@@ -7,9 +7,10 @@ import (
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 )
 
-// Follow returns activity plus a committed transcript tail.
+// Follow returns activity plus a committed transcript tail for the runner's own
+// directory. A caller that knows the directory calls FollowSource instead.
 func Follow(runner, sessionID string, afterSeq int64, tail int) (Snapshot, []dshsessions.TranscriptRow, error) {
-	return Default().Follow(runner, sessionID, afterSeq, tail)
+	return FollowSource(Source{Runner: runner}, sessionID, afterSeq, tail)
 }
 
 // Follow returns activity plus a committed transcript tail.

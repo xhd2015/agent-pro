@@ -375,40 +375,35 @@ func TestFollowMissingLogIsNotFound(t *testing.T) {
 	}
 }
 
-// The production probe is the composition eluc installs: a daemon that no longer
-// lists the session, a fold that left the turn open, and no process holding the
-// lease.
-func TestDefaultProbeComposesTheInstalledHooks(t *testing.T) {
-	t.Cleanup(func() {
-		SetDefaultRunStatus(nil)
-		SetDefaultOutcome(nil)
-		SetDefaultWriter(nil)
-	})
+// A probe with all three observations is the composition the DSH adapter
+// builds: a daemon that no longer lists the session, a fold that left the turn
+// open, and no process holding the lease.
+func TestProbeComposesItsThreeObservations(t *testing.T) {
 	id := "s-verdict-probe"
 	writeDSHLog(t, id, turnStart())
 
-	SetDefaultRunStatus(answers(Lookup{Answered: true}))
-	SetDefaultOutcome(func(string, string) DurableOutcome {
-		return DurableOutcome{Known: true, Current: true, Running: true}
-	})
-	SetDefaultWriter(func(string, string) (bool, bool) { return false, true })
-
-	snap, err := Read(RunnerDSH, id)
+	probe := Probe{
+		RunStatus: func(string, string) Lookup { return Lookup{Answered: true} },
+		Outcome: func(string, string) DurableOutcome {
+			return DurableOutcome{Known: true, Current: true, Running: true}
+		},
+		Writers: func(string, string) (bool, bool) { return false, true },
+	}
+	snap, err := probe.Read(RunnerDSH, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if snap.Kind != ErrorKind || snap.Detail != DetailInterrupted {
-		t.Fatalf("%+v, the installed hooks must compose the interrupted verdict", snap)
+		t.Fatalf("%+v, the probe's observations must compose the interrupted verdict", snap)
 	}
 }
 
-func TestDefaultProbeAbstainsWithoutTheOutcomeHook(t *testing.T) {
-	t.Cleanup(func() { SetDefaultRunStatus(nil) })
+func TestProbeAbstainsWithoutTheOutcomeObservation(t *testing.T) {
 	id := "s-verdict-probe-no-fold"
 	writeDSHLog(t, id, turnStart())
-	SetDefaultRunStatus(answers(Lookup{Answered: true}))
+	probe := Probe{RunStatus: answers(Lookup{Answered: true})}
 
-	snap, err := Read(RunnerDSH, id)
+	snap, err := probe.Read(RunnerDSH, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,69 +476,45 @@ func TestPickWriter(t *testing.T) {
 	}
 }
 
-func TestSetDefaultDurableHooksInstallAndClear(t *testing.T) {
-	t.Cleanup(func() {
-		SetDefaultOutcome(nil)
-		SetDefaultWriter(nil)
-	})
-	if defaultOutcome() != nil || defaultWriter() != nil {
-		t.Fatal("a hook was installed before the test")
+
+func TestProbeDurableObservationsComeFromTheProbeOnly(t *testing.T) {
+	if (Probe{}).outcomeSource() != nil {
+		t.Fatal("a probe without a field invented an outcome observation")
 	}
-	SetDefaultOutcome(func(string, string) DurableOutcome { return DurableOutcome{Known: true, Last: "error"} })
-	SetDefaultWriter(func(string, string) (bool, bool) { return false, true })
-	if got := defaultOutcome()("", "s1"); got.Last != "error" {
-		t.Fatalf("installed outcome hook answered %+v", got)
+	if (Probe{}).writerSource() != nil {
+		t.Fatal("a probe without a field invented a writer observation")
 	}
-	if held, known := defaultWriter()("", "s1"); held || !known {
-		t.Fatalf("installed writer hook answered held=%v known=%v", held, known)
+	outcome := func(string, string) DurableOutcome { return DurableOutcome{Last: "aborted"} }
+	writers := func(string, string) (bool, bool) { return true, true }
+	probe := Probe{Outcome: outcome, Writers: writers}
+	if got := probe.outcomeSource()("", "s1"); got.Last != "aborted" {
+		t.Fatalf("probe did not answer from its own outcome observation: %+v", got)
 	}
-	SetDefaultOutcome(nil)
-	SetDefaultWriter(nil)
-	if defaultOutcome() != nil || defaultWriter() != nil {
-		t.Fatal("a hook survived clearing")
+	if held, known := probe.writerSource()("", "s1"); !held || !known {
+		t.Fatalf("probe did not answer from its own writer observation: %v/%v", held, known)
 	}
 }
 
-func TestProbeDurableHookPrecedence(t *testing.T) {
-	t.Cleanup(func() {
-		SetDefaultOutcome(nil)
-		SetDefaultWriter(nil)
-	})
-	SetDefaultOutcome(func(string, string) DurableOutcome { return DurableOutcome{Known: true, Last: "completed"} })
-	SetDefaultWriter(func(string, string) (bool, bool) { return false, true })
-
-	if got := (Probe{}).outcomeSource()("", "s1"); got.Last != "completed" {
-		t.Fatalf("probe without a field ignored the installed outcome hook: %+v", got)
-	}
-	if got := (Probe{Outcome: func(string, string) DurableOutcome { return DurableOutcome{Last: "aborted"} }}).outcomeSource()("", "s1"); got.Last != "aborted" {
-		t.Fatalf("probe did not prefer its own outcome hook: %+v", got)
-	}
-	if held, known := (Probe{}).writerSource()("", "s1"); held || !known {
-		t.Fatalf("probe without a field ignored the installed writer hook: %v/%v", held, known)
-	}
-	if held, known := (Probe{Writers: func(string, string) (bool, bool) { return true, true }}).writerSource()("", "s1"); !held || !known {
-		t.Fatalf("probe did not prefer its own writer hook: %v/%v", held, known)
-	}
-}
-
-// The hooks belong to the DSH reader only: installing them must not change how
-// Grok or Codex answer, nor make a fixed reader consult them.
-func TestProbeDurableHooksDoNotLeak(t *testing.T) {
-	t.Cleanup(func() {
-		SetDefaultOutcome(nil)
-		SetDefaultWriter(nil)
-	})
-	SetDefaultOutcome(func(string, string) DurableOutcome {
-		t.Fatal("outcome hook consulted for a reader that must not use it")
+// A probe whose reader is fixed must not consult its other observations: the
+// adapter that answers for itself cannot be second-guessed by evidence it does
+// not need.
+func TestProbeObservationsDoNotLeak(t *testing.T) {
+	panicOutcome := func(string, string) DurableOutcome {
+		t.Fatal("outcome observation consulted for a reader that must not use it")
 		return DurableOutcome{}
-	})
-	SetDefaultWriter(func(string, string) (bool, bool) {
-		t.Fatal("writer hook consulted for a reader that must not use it")
+	}
+	panicWriters := func(string, string) (bool, bool) {
+		t.Fatal("writer observation consulted for a reader that must not use it")
 		return false, false
-	})
+	}
+	panicStatus := func(string, string) Lookup {
+		t.Fatal("run-status observation consulted for a reader that must not use it")
+		return Lookup{}
+	}
 	fixed := func(id string) (Snapshot, error) { return Snapshot{SessionID: id}, nil }
+	probe := Probe{DSH: fixed, Grok: fixed, Codex: fixed, RunStatus: panicStatus, Outcome: panicOutcome, Writers: panicWriters}
 	for _, runner := range []string{RunnerDSH, RunnerGrok, RunnerCodex} {
-		if _, err := (Probe{DSH: fixed, Grok: fixed, Codex: fixed}).Read(runner, "s1"); err != nil {
+		if _, err := probe.Read(runner, "s1"); err != nil {
 			t.Fatal(err)
 		}
 	}

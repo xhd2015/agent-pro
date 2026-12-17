@@ -16,6 +16,12 @@ import (
 type LiveSession struct {
 	ID  string
 	PID int
+	// Cmd is the lease holder's command line, as the process table reported it.
+	// It is what tells one session's writer from the service that opened the
+	// session's handle for its own bookkeeping: both hold the same descriptor,
+	// and only the first is executing anything. Empty when the process was gone
+	// before the listing took the snapshot.
+	Cmd string
 }
 
 // ListLiveOpts drives ListLive. Nil hooks use the live process list and lsof.
@@ -114,6 +120,7 @@ func scanListLive(opts *ListLiveOpts, root string) ([]LiveSession, error) {
 	}
 
 	var pids []int
+	cmdByPID := map[int]string{}
 	for _, p := range listProcs() {
 		if !procresolve.IsDSHWriter(p.Cmd) {
 			continue
@@ -122,6 +129,7 @@ func scanListLive(opts *ListLiveOpts, root string) ([]LiveSession, error) {
 			continue
 		}
 		pids = append(pids, p.PID)
+		cmdByPID[p.PID] = p.Cmd
 	}
 
 	filesByPID := map[int][]string{}
@@ -157,7 +165,7 @@ func scanListLive(opts *ListLiveOpts, root string) ([]LiveSession, error) {
 	sort.Strings(ids)
 	out := make([]LiveSession, 0, len(ids))
 	for _, id := range ids {
-		out = append(out, LiveSession{ID: id, PID: seen[id]})
+		out = append(out, LiveSession{ID: id, PID: seen[id], Cmd: cmdByPID[seen[id]]})
 	}
 	return out, nil
 }
