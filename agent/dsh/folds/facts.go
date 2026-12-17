@@ -20,6 +20,7 @@ import (
 func Facts(snap sessiondata.FoldSnapshot) sessiondata.SessionFacts {
 	facts := sessiondata.SessionFacts{
 		SessionID:    snap.SessionID,
+		Title:        snap.Title,
 		HaveRecord:   true,
 		CaughtUp:     snap.CaughtUp,
 		Fresh:        snap.Fresh,

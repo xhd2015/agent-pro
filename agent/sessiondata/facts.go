@@ -67,6 +67,9 @@ type PresenceFacts struct {
 // the file" -- and only Fresh may carry a statement about now.
 type SessionFacts struct {
 	SessionID string
+	// Title is the name the runner's fold holds for the session, when it folds
+	// one. Empty means the fold has no name (or no fold has read it yet).
+	Title string
 	// HaveRecord reports that the fold bus holds a record for this session at
 	// all. A caught-up fold with no rows and no fold record are different
 	// states: the first answered "nothing here", the second has not read yet.
