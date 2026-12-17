@@ -83,6 +83,7 @@ func Facts(snap sessiondata.FoldSnapshot) sessiondata.SessionFacts {
 		facts.TouchMain = &sessiondata.TouchMainFacts{Turn: touch.Turn, Writes: writes}
 	}
 	if queue, ok := queueFactsOf(snap); ok {
+		facts.QueueKnown = true
 		facts.Queue = queue
 	}
 	var rows dshUserRowState

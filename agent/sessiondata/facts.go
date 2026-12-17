@@ -87,11 +87,15 @@ type SessionFacts struct {
 	Permission   *PermissionFacts
 	Steering     *SteeringFacts
 	TouchMain    *TouchMainFacts
-	Queue        []QueueMessage
-	UserRows     *UserRowsFacts
-	WorkingDir   *WorkingDirFacts
-	Model        *ModelFacts
-	Failure      *FailureFacts
+	// QueueKnown reports that the runner could read the pending queue. An
+	// unreadable splice leaves the queue unknown, which is not the empty queue a
+	// composer shows as ready.
+	QueueKnown bool
+	Queue      []QueueMessage
+	UserRows   *UserRowsFacts
+	WorkingDir *WorkingDirFacts
+	Model      *ModelFacts
+	Failure    *FailureFacts
 }
 
 // ModelRouteFacts is one model route a session selected.
