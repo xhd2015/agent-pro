@@ -175,6 +175,22 @@ func queueFactsOf(snap sessiondata.FoldSnapshot) ([]sessiondata.QueueMessage, bo
 	return out, true
 }
 
+// OutcomeOf reads the turn outcome alone, without projecting the rest of the
+// facts. A caller that needs one fact must not pay for twelve decodes.
+func OutcomeOf(snap sessiondata.FoldSnapshot) *sessiondata.Outcome {
+	var state consumers.OutcomeState
+	if !ValueOf(snap, consumers.OutcomeID, &state) {
+		return nil
+	}
+	return &sessiondata.Outcome{
+		Running: state.Running,
+		Turn:    state.Turn,
+		Last:    state.Last,
+		Paused:  state.Paused,
+		Turns:   state.Turns,
+	}
+}
+
 // ValueOf decodes one consumer's state out of a fold snapshot. It is the same
 // answer Snapshot.Value gives, for a snapshot that no longer carries a runner's
 // own type: an absent id is false, a state that does not decode is false.

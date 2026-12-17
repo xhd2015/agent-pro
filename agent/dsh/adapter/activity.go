@@ -223,7 +223,10 @@ func (a *Adapter) durableOutcome(home, sessionID string) sessionactivity.Durable
 		Current:  folded.Fresh,
 		Modified: time.UnixMilli(folded.ModifiedAt),
 	}
-	if state := folds.Facts(folded).Outcome; state != nil {
+	// One consumer's state, not the whole projection: the activity read asks this
+	// for every row of every scan, and decoding the other eleven consumers to
+	// answer one turn count is what made a probe cost more than the fold itself.
+	if state := folds.OutcomeOf(folded); state != nil {
 		out.Running = state.Running
 		out.Last = state.Last
 		out.Paused = state.Paused

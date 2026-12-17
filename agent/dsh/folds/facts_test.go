@@ -121,3 +121,19 @@ func TestFactsLeavesAnInvalidQueueUnknown(t *testing.T) {
 		t.Fatalf("an invalid splice projected a queue: %+v", got.Queue)
 	}
 }
+
+// A caller that needs one fact must not project twelve: the activity read asks
+// for the outcome on every row of every scan.
+func TestOutcomeOfReadsOneConsumer(t *testing.T) {
+	snap := foldSnapshotOfStates(t, map[string]any{
+		consumers.OutcomeID: consumers.OutcomeState{Running: true, Turn: 3, Turns: 2, Paused: true},
+		GoalID:              dshGoalState{ID: "g1", Phase: "active"},
+	})
+	got := OutcomeOf(snap)
+	if got == nil || !got.Running || got.Turn != 3 || got.Turns != 2 || !got.Paused {
+		t.Fatalf("outcome = %+v", got)
+	}
+	if OutcomeOf(sessiondata.FoldSnapshot{}) != nil {
+		t.Fatal("an absent outcome read as a fact")
+	}
+}
