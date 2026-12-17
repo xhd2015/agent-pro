@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
+	"github.com/xhd2015/dot-pkgs/go-pkgs/logs"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/xhd2015/agent-pro/pkgs/agentdriver"
@@ -78,6 +80,11 @@ type DeliverOpts struct {
 	AppServerJoin func(ctx context.Context, codexHome, sessionID string, d Delivery) (bool, error)
 }
 
+// ErrDeliverSessionBusy reports a delivery whose session is mid-turn in a
+// terminal this process owns: stopping that terminal would abort the turn, and
+// the message's own content (a picture) cannot join a turn that is running.
+var ErrDeliverSessionBusy = errors.New("a turn is still running in this session")
+
 // ErrDeliverImagesNeedPTYOwner reports a message with images whose session is
 // driven through a terminal: a TUI is typed into, and a picture cannot be typed.
 //
@@ -92,6 +99,10 @@ type Delivery struct {
 	Text      string
 	Images    []DeliveryImage
 	RequestID string
+	// AllowServiceStart lets this delivery start the runner's own service (the
+	// managed Codex app-server) when it is not running. The caller's settings
+	// own that choice.
+	AllowServiceStart bool
 }
 
 // DeliveryImage is one attachment: the bytes and the media type they are.
@@ -172,15 +183,14 @@ func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery
 		return DeliveryReceipt{}, fmt.Errorf("codex session %s has no recorded workspace; pass --dir", sessionID)
 	}
 
-	// A message that carries a picture needs the app-server: a terminal cannot
-	// take one, and the managed Codex daemon is the native way in anyway. When it
-	// is there and takes the thread, it delivers the message whatever else owns
-	// the session; when it is not, the terminal paths below answer the refusal
-	// rather than typing a picture into a TUI.
-	if len(d.Images) > 0 {
-		if used, receipt, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, d); used {
-			return receipt, err
-		}
+	// The managed Codex app-server is this runner's own service: the native
+	// driver, and the only one that takes a picture. It is asked first and
+	// started on demand when the caller allows it; the agent-run terminal below
+	// is what remains when no service answers.
+	service := AppServerReady(ctx, codexHome, d.AllowServiceStart)
+	if !service && len(d.Images) > 0 {
+		// No service to carry a picture and only a terminal to fall back on: a
+		// terminal is typed into, so refuse before starting one.
 		return DeliveryReceipt{}, ErrDeliverImagesNeedPTYOwner
 	}
 
@@ -275,7 +285,29 @@ func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery
 			return DeliveryReceipt{}, probeErr
 		}
 		if ownAlive || (report.RunnerExited != nil && !*report.RunnerExited) {
-			// A live PTY bound in this store is ours: send into it.
+			// Our own terminal owns the session. The service takes it over when
+			// it is there and the terminal is idle; a turn in flight is never
+			// stopped under itself.
+			if service {
+				if turnInProgress(path) {
+					if len(d.Images) > 0 {
+						return DeliveryReceipt{}, ErrDeliverSessionBusy
+					}
+					return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, d, opts, path)
+				}
+				if err := stopOwnTerminal(store, meta); err != nil {
+					return DeliveryReceipt{}, err
+				}
+				if used, receipt, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, d); used {
+					return receipt, err
+				}
+				// The service could not take the thread after the terminal was
+				// retired: start a terminal again rather than leaving no writer.
+				if err := launchCodexPTY(ctx, store, meta, workspace, model, codexHome, opts); err != nil {
+					return DeliveryReceipt{}, err
+				}
+				meta = refreshMeta(store, meta)
+			}
 			return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, d, opts, path)
 		}
 		if liveElsewhere {
@@ -283,6 +315,11 @@ func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery
 				return receipt, err
 			}
 			return DeliveryReceipt{}, fmt.Errorf("%w: %s", ErrDeliverLiveElsewhere, sessionID)
+		}
+		if service {
+			if used, receipt, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, d); used {
+				return receipt, err
+			}
 		}
 		if err := launchCodexPTY(ctx, store, meta, workspace, model, codexHome, opts); err != nil {
 			return DeliveryReceipt{}, err
@@ -297,9 +334,15 @@ func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery
 		}
 		return DeliveryReceipt{}, fmt.Errorf("%w: %s", ErrDeliverLiveElsewhere, sessionID)
 	}
+	if service {
+		if used, receipt, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, d); used {
+			return receipt, err
+		}
+	}
 
-	// No agent-run binding yet: create one bound to the existing Codex session
-	// so later sends reuse the same PTY and single writer.
+	// No driver holds the session yet: create an agent-run binding so a later
+	// delivery through a terminal reuses the same PTY and single writer, and
+	// deliver into it.
 	agentRunID := "codex-" + sessionID
 	created := agentstorage.SessionMeta{
 		Runner:                "codex-tty",
@@ -324,6 +367,42 @@ func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery
 	}
 	meta = refreshMeta(store, meta)
 	return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, d, opts, path)
+}
+
+// turnInProgress reports whether the session's log ends inside an open turn:
+// task_started with no task_complete (or turn_aborted) after it.
+func turnInProgress(rolloutPath string) bool {
+	cls, err := classifyTurnDetailed(rolloutPath, logs.ScanLinesFromTail)
+	return err == nil && cls.inProgress
+}
+
+// stopOwnTerminal retires the agent-run terminal this store owns for one
+// session, so the service can be the session's one writer. It is only called
+// when no turn is in flight: the terminal's codex child exits with it.
+func stopOwnTerminal(store agentstorage.Store, meta agentstorage.SessionMeta) error {
+	term, err := agenttty.ResolveRunnerTerminal(store, meta.Runner, meta.SessionID)
+	if err != nil {
+		// No registry entry: nothing of ours is alive to stop.
+		return nil
+	}
+	pid := term.Registry.CommandPID
+	cfg := ttywatch.RegistryConfig{Home: store.Home(), Subdir: meta.Runner + "-registry"}
+	if err := ttywatch.ReclaimSessionID(cfg, term.TerminalSessionID); err != nil {
+		return fmt.Errorf("stop the codex terminal for %s: %w", meta.RunnerSessionID, err)
+	}
+	// The terminal's own teardown is what ends the codex child; wait for it so
+	// the service that resumes the thread is the only writer.
+	if pid > 0 {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) && ttywatch.ProcessAlive(pid) {
+			appServerSleep(100 * time.Millisecond)
+		}
+		if ttywatch.ProcessAlive(pid) {
+			_ = signalHolderPID(pid, syscall.SIGKILL)
+			appServerSleep(300 * time.Millisecond)
+		}
+	}
+	return nil
 }
 
 // joinCodexAppServer uses the injected join hook or the production app-server

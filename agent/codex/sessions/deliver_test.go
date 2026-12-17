@@ -322,11 +322,25 @@ func TestDeliver_ImagesNeedTheAppServerNotATerminal(t *testing.T) {
 	}
 }
 
-// A message with a picture goes to the app-server even when the session has no
-// live process and no agent-run binding: the daemon takes the thread, and the
-// terminal the other paths would start cannot take a picture at all.
+// withAppServer makes the runner's service answer (or not) for one test, and
+// counts the starts it was asked for.
+func withAppServer(t *testing.T, ready bool) *int {
+	t.Helper()
+	starts := 0
+	prevPing, prevStart, prevSleep := appServerPing, appServerStart, appServerSleep
+	appServerPing = func(context.Context, string) bool { return ready }
+	appServerStart = func(context.Context, string) error { starts++; return nil }
+	appServerSleep = func(time.Duration) {}
+	t.Cleanup(func() { appServerPing, appServerStart, appServerSleep = prevPing, prevStart, prevSleep })
+	return &starts
+}
+
+// A message with a picture goes to the service even when the session has no
+// live process and no agent-run binding: the terminal the other paths would
+// start cannot take a picture at all.
 func TestDeliver_ImagesPreferTheAppServerOverAPTYY(t *testing.T) {
 	codexHome, agentRunHome, _ := deliverFixture(t)
+	withAppServer(t, true)
 	var launched int
 	var joined Delivery
 	receipt, err := DeliverMessage(context.Background(), codexHome, deliverTestSessionID, Delivery{
@@ -353,5 +367,136 @@ func TestDeliver_ImagesPreferTheAppServerOverAPTYY(t *testing.T) {
 	}
 	if receipt.RequestID != "msg-9" {
 		t.Fatalf("receipt = %+v", receipt)
+	}
+}
+
+// Words go through the service too while our own terminal is idle: the service
+// becomes the session's one writer, and the terminal is retired first.
+func TestDeliver_ServiceTakesOverAnIdleOwnTerminal(t *testing.T) {
+	codexHome, agentRunHome, _ := deliverFixture(t)
+	withAppServer(t, true)
+	store, err := agentstorage.NewFileStore(agentRunHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arid := "codex-" + deliverTestSessionID
+	if err := store.CreateSession(arid, agentstorage.SessionMeta{
+		Runner: "codex-tty", SessionID: arid, RunnerSessionID: deliverTestSessionID,
+		TerminalSessionID: "term-live", Status: "running",
+		Workspace: "/tmp/deliver-ws", AgentRunnerConfigHome: codexHome,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var sends, joined int
+	_, err = DeliverMessage(context.Background(), codexHome, deliverTestSessionID, Delivery{Text: "hello"}, &DeliverOpts{
+		AgentRunHome: agentRunHome,
+		LiveHits:     func(string) ([]LiveHit, error) { return nil, nil },
+		Probe: func(agentstorage.Store, agentstorage.SessionMeta) (agentrunapi.ProbeReport, error) {
+			live := false
+			return agentrunapi.ProbeReport{RunnerExited: &live}, nil
+		},
+		Launch: func(context.Context, agentui.RunOptions) error { return nil },
+		Send: func(context.Context, agentstorage.Store, agentstorage.SessionMeta, string) error {
+			sends++
+			return nil
+		},
+		AppServerJoin: func(context.Context, string, string, Delivery) (bool, error) {
+			joined++
+			return true, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if joined != 1 || sends != 0 {
+		t.Fatalf("joined=%d sends=%d, want the service to carry it", joined, sends)
+	}
+}
+
+// A turn in flight in our own terminal is never stopped under itself: a picture
+// waits for it to end, while words still queue into the terminal.
+func TestDeliver_RefusesImagesWhileOurTerminalIsMidTurn(t *testing.T) {
+	codexHome, agentRunHome, rollout := deliverFixture(t)
+	withAppServer(t, true)
+	store, err := agentstorage.NewFileStore(agentRunHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arid := "codex-" + deliverTestSessionID
+	if err := store.CreateSession(arid, agentstorage.SessionMeta{
+		Runner: "codex-tty", SessionID: arid, RunnerSessionID: deliverTestSessionID,
+		TerminalSessionID: "term-live", Status: "running",
+		Workspace: "/tmp/deliver-ws", AgentRunnerConfigHome: codexHome,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	busyOpts := &DeliverOpts{
+		AgentRunHome: agentRunHome,
+		LiveHits:     func(string) ([]LiveHit, error) { return nil, nil },
+		Probe: func(agentstorage.Store, agentstorage.SessionMeta) (agentrunapi.ProbeReport, error) {
+			live := false
+			return agentrunapi.ProbeReport{RunnerExited: &live}, nil
+		},
+		Launch: func(context.Context, agentui.RunOptions) error { return nil },
+		Send: func(context.Context, agentstorage.Store, agentstorage.SessionMeta, string) error {
+			return nil
+		},
+		Confirm: func(context.Context, string, string, int) error { return nil },
+		AppServerJoin: func(context.Context, string, string, Delivery) (bool, error) {
+			return true, nil
+		},
+	}
+	// Open the turn in the rollout: task_started with nothing after it.
+	f, ferr := os.OpenFile(rollout, os.O_APPEND|os.O_WRONLY, 0)
+	if ferr != nil {
+		t.Fatal(ferr)
+	}
+	if _, werr := f.WriteString(line(t, map[string]any{
+		"timestamp": "2026-01-02T03:05:02.000Z", "type": "event_msg",
+		"payload": map[string]any{"type": "task_started"},
+	})); werr != nil {
+		t.Fatal(werr)
+	}
+	_ = f.Close()
+	// Words queue into the terminal that is running the turn.
+	if _, err := DeliverMessage(context.Background(), codexHome, deliverTestSessionID, Delivery{Text: "next"}, busyOpts); err != nil {
+		t.Fatalf("text into a busy terminal: %v", err)
+	}
+	_, err = DeliverMessage(context.Background(), codexHome, deliverTestSessionID, Delivery{
+		Text: "look", Images: []DeliveryImage{{Data: []byte{0x89, 'P', 'N', 'G'}, MimeType: "image/png"}},
+	}, busyOpts)
+	if !errors.Is(err, ErrDeliverSessionBusy) {
+		t.Fatalf("err = %v, want ErrDeliverSessionBusy", err)
+	}
+}
+
+// The runner's service is asked first and started on demand only when the
+// caller allows it: a home with no daemon and no permission answers false, and
+// a permission is a start plus a wait for the socket.
+func TestAppServerReadyStartsOnlyWhenAllowed(t *testing.T) {
+	prevPing, prevStart, prevSleep := appServerPing, appServerStart, appServerSleep
+	t.Cleanup(func() { appServerPing, appServerStart, appServerSleep = prevPing, prevStart, prevSleep })
+	appServerSleep = func(time.Duration) {}
+
+	ready := false
+	starts := 0
+	appServerPing = func(context.Context, string) bool { return ready }
+	appServerStart = func(context.Context, string) error { starts++; ready = true; return nil }
+
+	if AppServerReady(context.Background(), "/w/codex", false) {
+		t.Fatal("an unstarted service was reported ready without permission")
+	}
+	if starts != 0 {
+		t.Fatalf("started the service %d time(s) without permission", starts)
+	}
+	if !AppServerReady(context.Background(), "/w/codex", true) {
+		t.Fatal("the service was not ready after a start")
+	}
+	if starts != 1 {
+		t.Fatalf("starts = %d, want 1", starts)
+	}
+	// A service that already answers costs no start.
+	if !AppServerReady(context.Background(), "/w/codex", true) || starts != 1 {
+		t.Fatalf("a ready service was started again (starts=%d)", starts)
 	}
 }

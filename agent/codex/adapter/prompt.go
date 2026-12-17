@@ -22,8 +22,9 @@ func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prom
 		return sessiondata.PromptReceipt{}, err
 	}
 	d := codexsessions.Delivery{
-		Text:      strings.TrimSpace(p.Text),
-		RequestID: strings.TrimSpace(p.RequestID),
+		Text:              strings.TrimSpace(p.Text),
+		RequestID:         strings.TrimSpace(p.RequestID),
+		AllowServiceStart: p.AllowServiceStart,
 	}
 	for _, image := range p.Images {
 		d.Images = append(d.Images, codexsessions.DeliveryImage{
@@ -50,6 +51,8 @@ func submitRefusal(sessionID string, err error) error {
 		return fmt.Errorf("%w: %s", sessiondata.ErrPromptMediaUnsupported, sessionID)
 	case errors.Is(err, codexsessions.ErrDeliverSessionNotFound):
 		return fmt.Errorf("%w: %s", sessiondata.ErrPromptSessionNotFound, sessionID)
+	case errors.Is(err, codexsessions.ErrDeliverSessionBusy):
+		return fmt.Errorf("%w: %s", sessiondata.ErrPromptSessionBusy, sessionID)
 	default:
 		return err
 	}

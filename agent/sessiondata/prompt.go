@@ -20,6 +20,10 @@ type Prompt struct {
 	// rather than the next one. A runner without that distinction delivers it as
 	// an ordinary message.
 	Steer bool
+	// AllowServiceStart lets the runner start its own background service when a
+	// delivery needs one (a runner whose service is its native driver). The
+	// caller's settings own the choice; a runner never reads them itself.
+	AllowServiceStart bool
 }
 
 // PromptImage is one attachment of a prompt: its bytes and their media type.
@@ -50,4 +54,8 @@ var (
 	// ErrPromptSessionNotFound reports that the runner holds no session under
 	// the id the message named: the message was not delivered.
 	ErrPromptSessionNotFound = errors.New("session not found")
+	// ErrPromptSessionBusy reports that the session is mid-turn somewhere the
+	// message could not join: the same words would queue, but what rides this
+	// message needs the turn to end first.
+	ErrPromptSessionBusy = errors.New("a turn is still running in this session")
 )
