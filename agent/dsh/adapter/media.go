@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
-	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 func dshEventContent(event dshsessions.Event) []map[string]json.RawMessage {
@@ -130,7 +130,7 @@ func dshUserImageBytes(home string, event dshsessions.Event, index int) (string,
 // beside that log is the only one that can hold these bytes: a digest names
 // bytes, not a directory, and the same picture can be missing from the home this
 // process happens to read.
-func dshUserImageFromRow(home string, row sessiontranscript.Message, index int) (string, []byte, bool) {
+func dshUserImageFromRow(home string, row sessiondata.Message, index int) (string, []byte, bool) {
 	for _, image := range row.Images {
 		if image.Index != index {
 			continue
@@ -167,7 +167,7 @@ func dshUserImageFromRow(home string, row sessiontranscript.Message, index int) 
 //
 // A row with a content address for the requested index is answered by
 // dshUserImageFromRow; anything else with a MIME type and no address is inline.
-func dshRowHasInlineImage(row sessiontranscript.Message, index int) bool {
+func dshRowHasInlineImage(row sessiondata.Message, index int) bool {
 	for _, image := range row.Images {
 		if image.Index != index {
 			continue
@@ -323,16 +323,16 @@ func dshSessionImageAt(home, sessionID string, seq int64, index int) ([]byte, st
 //
 // The image reader and the message-to-TODO action both start here: one row by
 // its offset, bounded by the same page budget.
-func dshSessionRowAt(store *dshsessions.Store, sessionID string, seq int64) (sessiontranscript.Message, bool, error) {
+func dshSessionRowAt(store *dshsessions.Store, sessionID string, seq int64) (sessiondata.Message, bool, error) {
 	anchor := seq + 1
 	for page := 0; page < dshSessionImagePages; page++ {
 		view, err := store.ViewTailBefore(sessionID, anchor, imagePageRows, nil)
 		if err != nil {
-			return sessiontranscript.Message{}, false, err
+			return sessiondata.Message{}, false, err
 		}
 		rows := convertRows(view.Rows)
 		if len(rows) == 0 {
-			return sessiontranscript.Message{}, false, nil
+			return sessiondata.Message{}, false, nil
 		}
 		for _, row := range rows {
 			if row.Seq == seq {
@@ -342,11 +342,11 @@ func dshSessionRowAt(store *dshsessions.Store, sessionID string, seq int64) (ses
 		// Nothing in this page is old enough to be the row: step the anchor back.
 		oldest := rows[0].Seq
 		if oldest <= 0 {
-			return sessiontranscript.Message{}, false, nil
+			return sessiondata.Message{}, false, nil
 		}
 		anchor = oldest
 	}
-	return sessiontranscript.Message{}, false, nil
+	return sessiondata.Message{}, false, nil
 }
 
 const (
@@ -370,10 +370,10 @@ func (a *Adapter) Attachment(digest string) (string, []byte, bool) {
 }
 
 // RowAt finds one projected message row by seq within the image scan budget.
-func (a *Adapter) RowAt(sessionID string, seq int64) (sessiontranscript.Message, bool, error) {
+func (a *Adapter) RowAt(sessionID string, seq int64) (sessiondata.Message, bool, error) {
 	store, err := a.stores.open(a.src.Home)
 	if err != nil {
-		return sessiontranscript.Message{}, false, err
+		return sessiondata.Message{}, false, err
 	}
 	return dshSessionRowAt(store, sessionID, seq)
 }

@@ -1,4 +1,4 @@
-package sessiontranscript
+package sessiondata
 
 import "errors"
 

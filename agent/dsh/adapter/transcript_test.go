@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
-	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 func writeDSHLogForTranscript(t *testing.T, home, id string, rows ...string) string {
@@ -37,7 +37,7 @@ func TestDSHAdapterTranscriptPagesAndReportsTruncated(t *testing.T) {
 		rows = append(rows, fmt.Sprintf(`{"type":"user/message","seq":%d,"time":%d,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"msg-%d"}]}}`, seq, 100+seq, seq))
 	}
 	writeDSHLogForTranscript(t, home, id, rows...)
-	a, err := NewFactory().Open(sessionadapter.Source{ID: "dsh-go", Runner: RunnerKind, Home: home})
+	a, err := NewFactory().Open(sessiondata.Source{ID: "dsh-go", Runner: RunnerKind, Home: home})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestDSHAdapterTranscriptPagesAndReportsTruncated(t *testing.T) {
 	if !ok {
 		t.Fatal("DSH adapter has no Transcript")
 	}
-	page, err := reader.Transcript(context.Background(), id, sessiontranscript.Query{Tail: 5, IncludeTools: true})
+	page, err := reader.Transcript(context.Background(), id, sessiondata.Query{Tail: 5, IncludeTools: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,11 +77,11 @@ func TestDSHAdapterOpeningPageShape(t *testing.T) {
 		rows = append(rows, fmt.Sprintf(`{"type":"assistant/message","seq":%d,"time":%d,"data":{"turn":0,"step":0,"message":{"role":"assistant","content":[{"type":"text","text":"line-%d"}]}}}`, seq, 100+seq, seq))
 	}
 	writeDSHLogForTranscript(t, home, id, rows...)
-	a, err := NewFactory().Open(sessionadapter.Source{ID: "dsh-go", Runner: RunnerKind, Home: home})
+	a, err := NewFactory().Open(sessiondata.Source{ID: "dsh-go", Runner: RunnerKind, Home: home})
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := a.(sessionadapter.TranscriptReader).Transcript(context.Background(), id, sessiontranscript.Query{Opening: true, IncludeTools: true})
+	page, err := a.(sessionadapter.TranscriptReader).Transcript(context.Background(), id, sessiondata.Query{Opening: true, IncludeTools: true})
 	if err != nil {
 		t.Fatal(err)
 	}

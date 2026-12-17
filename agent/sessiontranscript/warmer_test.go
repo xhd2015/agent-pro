@@ -2,6 +2,7 @@ package sessiontranscript
 
 import (
 	"context"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"sync"
 	"testing"
 	"time"
@@ -19,10 +20,10 @@ func newTestWarmer(t *testing.T, cacheable func(string) bool) *Warmer {
 func TestWarmerServesUntilTTLExpires(t *testing.T) {
 	w := newTestWarmer(t, nil)
 	rev := "rev-1"
-	w.SetBuilders(func(context.Context, string, string) (Page, string, error) {
-		return Page{Provider: "p", Rows: []Message{{Seq: 1}}}, rev, nil
+	w.SetBuilders(func(context.Context, string, string) (sessiondata.Page, string, error) {
+		return sessiondata.Page{Provider: "p", Rows: []sessiondata.Message{{Seq: 1}}}, rev, nil
 	}, func(_, _ string) (string, error) { return rev, nil })
-	w.SetPage("src", "s1", Page{Provider: "p", Rows: []Message{{Seq: 1}}}, rev)
+	w.SetPage("src", "s1", sessiondata.Page{Provider: "p", Rows: []sessiondata.Message{{Seq: 1}}}, rev)
 	if page, ok := w.Lookup("src", "s1"); !ok || !page.Warm || page.Source != "warm" {
 		t.Fatalf("lookup=%+v ok=%v", page, ok)
 	}
@@ -38,10 +39,10 @@ func TestWarmerServesUntilTTLExpires(t *testing.T) {
 func TestWarmerDropsOnRevisionChange(t *testing.T) {
 	w := newTestWarmer(t, nil)
 	rev := "rev-1"
-	w.SetBuilders(func(context.Context, string, string) (Page, string, error) {
-		return Page{Rows: []Message{{Seq: 1}}}, rev, nil
+	w.SetBuilders(func(context.Context, string, string) (sessiondata.Page, string, error) {
+		return sessiondata.Page{Rows: []sessiondata.Message{{Seq: 1}}}, rev, nil
 	}, func(_, _ string) (string, error) { return rev, nil })
-	w.SetPage("src", "s2", Page{Rows: []Message{{Seq: 1}}}, rev)
+	w.SetPage("src", "s2", sessiondata.Page{Rows: []sessiondata.Message{{Seq: 1}}}, rev)
 	if _, ok := w.Lookup("src", "s2"); !ok {
 		t.Fatal("fresh entry missed")
 	}
@@ -53,10 +54,10 @@ func TestWarmerDropsOnRevisionChange(t *testing.T) {
 
 func TestWarmerStateMachineOnlyWarmsSettledAndRequeuesOnChange(t *testing.T) {
 	w := newTestWarmer(t, func(bucket string) bool { return bucket == "finished" })
-	w.SetBuilders(func(context.Context, string, string) (Page, string, error) {
-		return Page{Rows: []Message{{Seq: 1}}}, "rev", nil
+	w.SetBuilders(func(context.Context, string, string) (sessiondata.Page, string, error) {
+		return sessiondata.Page{Rows: []sessiondata.Message{{Seq: 1}}}, "rev", nil
 	}, func(_, _ string) (string, error) { return "rev", nil })
-	w.Observe([]Observed{
+	w.Observe([]sessiondata.Observed{
 		{SourceID: "src", SessionID: "warm", State: "finished", UpdatedAt: time.Now()},
 		{SourceID: "src", SessionID: "idle", State: "idle", UpdatedAt: time.Now()},
 	})
@@ -74,8 +75,8 @@ func TestWarmerStateMachineOnlyWarmsSettledAndRequeuesOnChange(t *testing.T) {
 		t.Fatal("non-cacheable state gained a window")
 	}
 	// A state change drops the window; a move back to a cacheable state builds again.
-	w.SetPage("src", "warm", Page{Rows: []Message{{Seq: 1}}}, "rev")
-	w.Observe([]Observed{{SourceID: "src", SessionID: "warm", State: "idle", UpdatedAt: time.Now()}})
+	w.SetPage("src", "warm", sessiondata.Page{Rows: []sessiondata.Message{{Seq: 1}}}, "rev")
+	w.Observe([]sessiondata.Observed{{SourceID: "src", SessionID: "warm", State: "idle", UpdatedAt: time.Now()}})
 	if _, ok := w.Lookup("src", "warm"); ok {
 		t.Fatal("state change kept the window")
 	}
@@ -85,11 +86,11 @@ func TestWarmerDedupesInFlightBuilds(t *testing.T) {
 	w := newTestWarmer(t, nil)
 	var calls int
 	var mu sync.Mutex
-	w.SetBuilders(func(context.Context, string, string) (Page, string, error) {
+	w.SetBuilders(func(context.Context, string, string) (sessiondata.Page, string, error) {
 		mu.Lock()
 		calls++
 		mu.Unlock()
-		return Page{Rows: []Message{{Seq: 1}}}, "rev", nil
+		return sessiondata.Page{Rows: []sessiondata.Message{{Seq: 1}}}, "rev", nil
 	}, func(_, _ string) (string, error) { return "rev", nil })
 	w.Enqueue("src", "s3")
 	w.Enqueue("src", "s3")

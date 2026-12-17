@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,7 +35,7 @@ func TestCodexAdapterUsesNewestEventTime(t *testing.T) {
 	if err := os.Chtimes(path, mtime, mtime); err != nil {
 		t.Fatal(err)
 	}
-	adapter, err := NewFactory().Open(sessionadapter.Source{ID: "codex", Runner: RunnerKind, Home: home})
+	adapter, err := NewFactory().Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: home})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestCodexAdapterUsesNewestEventTime(t *testing.T) {
 	// path; without one the adapter falls back to the chat reader.
 	adapter.(interface {
 		SetActivity(sessionadapter.ActivityFunc)
-	}).SetActivity(func(sessionadapter.Source, string) (sessionactivity.Snapshot, error) {
+	}).SetActivity(func(sessiondata.Source, string) (sessionactivity.Snapshot, error) {
 		return sessionactivity.Snapshot{Kind: sessionactivity.Idle, LastEventAt: 7, UpdatedAt: 7}, nil
 	})
 	snap, err := adapter.Activity(context.Background(), id)

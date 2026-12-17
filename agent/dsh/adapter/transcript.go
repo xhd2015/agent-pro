@@ -6,7 +6,7 @@ import (
 	"sync"
 
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
-	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 const (
@@ -38,13 +38,13 @@ func (s *storeCache) open(home string) (*dshsessions.Store, error) {
 
 // Transcript answers one bounded transcript window from the DSH store and maps
 // the runner's own rows onto the neutral DTOs.
-func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiontranscript.Query) (sessiontranscript.Page, error) {
+func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondata.Query) (sessiondata.Page, error) {
 	if err := ctx.Err(); err != nil {
-		return sessiontranscript.Page{}, err
+		return sessiondata.Page{}, err
 	}
 	store, err := a.stores.open(a.src.Home)
 	if err != nil {
-		return sessiontranscript.Page{}, err
+		return sessiondata.Page{}, err
 	}
 	tail := q.Tail
 	if tail <= 0 {
@@ -53,7 +53,7 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiontra
 	if q.Opening {
 		view, err := store.ViewTailBefore(sessionID, 0, warmScan, nil)
 		if err != nil {
-			return sessiontranscript.Page{}, err
+			return sessiondata.Page{}, err
 		}
 		page := pageOf(view)
 		rows := convertRows(view.Rows)
@@ -68,7 +68,7 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiontra
 	}
 	view, err := store.ViewTailBefore(sessionID, q.BeforeSeq, tail, eligible)
 	if err != nil {
-		return sessiontranscript.Page{}, err
+		return sessiondata.Page{}, err
 	}
 	page := pageOf(view)
 	rows := convertRows(view.Rows)
@@ -87,25 +87,25 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiontra
 	return page, nil
 }
 
-func pageOf(view *dshsessions.View) sessiontranscript.Page {
+func pageOf(view *dshsessions.View) sessiondata.Page {
 	if view == nil {
-		return sessiontranscript.Page{}
+		return sessiondata.Page{}
 	}
-	return sessiontranscript.Page{
+	return sessiondata.Page{
 		Provider: view.Provider, Model: view.Model, ReasoningEffort: view.ReasoningEffort,
 		Title: view.Title, UpdatedAt: view.UpdatedAt, Todos: convertTodos(view.Todos),
 	}
 }
 
-func shapeOpening(rows []sessiontranscript.Message, truncated bool) ([]sessiontranscript.Message, *sessiontranscript.Gap, bool, int64) {
+func shapeOpening(rows []sessiondata.Message, truncated bool) ([]sessiondata.Message, *sessiondata.Gap, bool, int64) {
 	recentAt := 0
 	if len(rows) > warmRows {
 		recentAt = len(rows) - warmRows
 	}
-	recent := append([]sessiontranscript.Message(nil), rows[recentAt:]...)
+	recent := append([]sessiondata.Message(nil), rows[recentAt:]...)
 	out := recent
 	hasMore := truncated
-	var gap *sessiontranscript.Gap
+	var gap *sessiondata.Gap
 	user := -1
 	for i := recentAt - 1; i >= 0; i-- {
 		if rows[i].Kind == "user" {
@@ -114,10 +114,10 @@ func shapeOpening(rows []sessiontranscript.Message, truncated bool) ([]sessiontr
 		}
 	}
 	if user >= 0 {
-		out = append([]sessiontranscript.Message{rows[user]}, recent...)
+		out = append([]sessiondata.Message{rows[user]}, recent...)
 		hasMore = truncated || user > 0
 		if omitted := rows[user+1 : recentAt]; len(omitted) > 0 {
-			gap = &sessiontranscript.Gap{FromSeq: rows[user].Seq + 1, ToSeq: recent[0].Seq - 1, Count: len(omitted)}
+			gap = &sessiondata.Gap{FromSeq: rows[user].Seq + 1, ToSeq: recent[0].Seq - 1, Count: len(omitted)}
 		}
 	}
 	var afterSeq int64

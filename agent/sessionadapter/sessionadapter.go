@@ -1,11 +1,11 @@
 // Package sessionadapter is the one door a consumer (eluc) uses to reach a
 // runner's sessions.
 //
-// A Source is one configured agent runner instance, addressed by its agent
+// A sessiondata.Source is one configured agent runner instance, addressed by its agent
 // runner id: the identity a session binding records (for example "dsh",
 // "dsh-go", "dsh@~/.dsh-test", "codex"). Runner is the log/protocol kind that
 // decides which adapter implementation serves the source; dsh and dsh-go rows
-// share the dsh kind and differ only by their Source (id + home/endpoint).
+// share the dsh kind and differ only by their sessiondata.Source (id + home/endpoint).
 //
 // The Adapter here is deliberately the minimal identity contract of the
 // scaffold. Reads, transcripts, actions and runner-specific details are added
@@ -20,9 +20,8 @@ import (
 	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
-	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionstats"
-	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
 	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
@@ -34,31 +33,18 @@ var (
 	ErrUnsupportedRunner = errors.New("sessionadapter: no adapter for runner")
 )
 
-// Source is one configured runner instance.
-type Source struct {
-	// ID is the agent runner id: the identity bindings record and callers
-	// address. It is unique across a Registry.
-	ID string
-	// Runner is the log/protocol kind that selects the adapter implementation:
-	// dsh, codex or grok. dsh and dsh-go rows share the dsh kind.
-	Runner string
-	// Home is the directory this source reads, when it is not its runner's
-	// default. Empty means the runner's own default.
-	Home string
-}
-
-// Normalize cleans a source without changing its meaning.
-func (s Source) Normalize() Source {
-	return Source{
+// NormalizeSource cleans a source without changing its meaning.
+func NormalizeSource(s sessiondata.Source) sessiondata.Source {
+	return sessiondata.Source{
 		ID:     strings.TrimSpace(s.ID),
 		Runner: strings.ToLower(strings.TrimSpace(s.Runner)),
 		Home:   strings.TrimSpace(s.Home),
 	}
 }
 
-// Validate reports whether the source can be registered.
-func (s Source) Validate() error {
-	s = s.Normalize()
+// ValidateSource reports whether the source can be registered.
+func ValidateSource(s sessiondata.Source) error {
+	s = NormalizeSource(s)
 	if s.ID == "" {
 		return fmt.Errorf("sessionadapter: source needs an agent runner id")
 	}
@@ -69,13 +55,13 @@ func (s Source) Validate() error {
 }
 
 // Adapter is the identity contract every runner adapter implements. It is the
-// adapter instance bound to one Source, so two rows of one kind (dsh and
+// adapter instance bound to one sessiondata.Source, so two rows of one kind (dsh and
 // dsh-go) resolve to two adapters that answer their own id and home.
 //
 // Optional capabilities are separate interfaces that a runner may implement;
 // they are introduced with the calls they serve rather than declared up front.
 type Adapter interface {
-	Source() Source
+	Source() sessiondata.Source
 	// Activity answers one session's current activity snapshot: the phase, the
 	// durable outcome, the workspace and route, and the activity clock (the
 	// newest event row's own time in the session's log -- never the file write
@@ -85,18 +71,18 @@ type Adapter interface {
 	// its LastEventAt and UpdatedAt are that activity clock. A snapshot may be
 	// Unanswered when the runner has not caught up yet, which callers must read
 	// as absence of evidence rather than as a phase.
-	Activity(ctx context.Context, sessionID string) (sessionactivity.Snapshot, error)
+	Activity(ctx context.Context, sessionID string) (sessiondata.Snapshot, error)
 }
 
 // TranscriptReader is the transcript capability a runner adapter implements.
 type TranscriptReader interface {
-	Transcript(ctx context.Context, sessionID string, q sessiontranscript.Query) (sessiontranscript.Page, error)
+	Transcript(ctx context.Context, sessionID string, q sessiondata.Query) (sessiondata.Page, error)
 }
 
 // ToolPartReader is the transcript-detail capability: one tool call read in
 // full by its call row's seq.
 type ToolPartReader interface {
-	ToolPart(ctx context.Context, sessionID string, seq, limit int64) (sessiontranscript.ToolPart, error)
+	ToolPart(ctx context.Context, sessionID string, seq, limit int64) (sessiondata.ToolPart, error)
 }
 
 // MediaReader is the transcript media capability: one image of a row, plus
@@ -104,7 +90,7 @@ type ToolPartReader interface {
 type MediaReader interface {
 	Image(sessionID string, seq int64, index int) ([]byte, string, bool, error)
 	Attachment(digest string) (string, []byte, bool)
-	RowAt(sessionID string, seq int64) (sessiontranscript.Message, bool, error)
+	RowAt(sessionID string, seq int64) (sessiondata.Message, bool, error)
 }
 
 // TranscriptRevisioner answers the cheap artifact identity a warm window is
@@ -129,18 +115,34 @@ type UsageReader interface {
 	Usage(ctx context.Context, sessionID string) (sessionusage.Snapshot, error)
 }
 
+// SessionDescriber reports where a session's event log lives and how it is
+// encoded.
+type SessionDescriber interface {
+	Describe(ctx context.Context, sessionID string) (sessiondata.SessionDescriptor, error)
+}
+
+// TurnReader lists a session's turns, newest first.
+type TurnReader interface {
+	Turns(ctx context.Context, sessionID string, q sessiondata.TurnQuery) (sessiondata.TurnPage, error)
+}
+
+// TranscriptSearcher searches neutral message rows inside a runner's log.
+type TranscriptSearcher interface {
+	Search(ctx context.Context, sessionID string, q sessiondata.SearchQuery) (sessiondata.SearchResult, error)
+}
+
 // ActivityFunc is the runner-side answer an adapter is opened with.
 //
-// The adapter layer binds a Source to the implementation that can answer for
+// The adapter layer binds a sessiondata.Source to the implementation that can answer for
 // its kind; the implementation (the DSH fold, the Codex consumer bus, the Grok
 // chat reader) is supplied by the package that owns it, so this package carries
 // no runner knowledge of its own.
-type ActivityFunc func(src Source, sessionID string) (sessionactivity.Snapshot, error)
+type ActivityFunc func(src sessiondata.Source, sessionID string) (sessiondata.Snapshot, error)
 
 // SnapshotFunc answers the folded consumer state of one source's session.
 // Adaptors that project folded facts (usage, permission, context) are handed
 // this reader by the registry, so the bus stays owned by the caller.
-type SnapshotFunc func(src Source, sessionID string) (consumers.Snapshot, bool)
+type SnapshotFunc func(src sessiondata.Source, sessionID string) (consumers.Snapshot, bool)
 
 // activitySetter is the optional half a concrete adapter implements so a
 // registry can hand it the caller's activity reader. A runner adapter that has
@@ -160,6 +162,6 @@ type Factory interface {
 	// Source.Runner.
 	Kind() string
 	// Open binds one source to an adapter. The adapter must report the same
-	// normalized Source it was opened with.
-	Open(src Source) (Adapter, error)
+	// normalized sessiondata.Source it was opened with.
+	Open(src sessiondata.Source) (Adapter, error)
 }

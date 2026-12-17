@@ -10,6 +10,7 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/dsh/folds"
@@ -23,14 +24,14 @@ const RunnerKind = "dsh"
 
 // Adapter is one DSH source bound to the adapter contract.
 type Adapter struct {
-	src      sessionadapter.Source
+	src      sessiondata.Source
 	activity sessionadapter.ActivityFunc
 	snapshot sessionadapter.SnapshotFunc
 	stores   storeCache
 }
 
 // Source returns the agent runner source this adapter was opened for.
-func (a *Adapter) Source() sessionadapter.Source { return a.src }
+func (a *Adapter) Source() sessiondata.Source { return a.src }
 
 // Activity answers this session's DSH activity snapshot through the runner's own
 // reader (the fold, the tail and the liveness answer).
@@ -97,8 +98,8 @@ func (factory) LegacyConsumers() []string {
 	return []string{"tail", "context", "working-directory", "touchmain", "goal", "user-rows", "permission", "presence", "steering"}
 }
 
-func (factory) Open(src sessionadapter.Source) (sessionadapter.Adapter, error) {
-	src = src.Normalize()
+func (factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
+	src = sessionadapter.NormalizeSource(src)
 	if src.Runner != RunnerKind {
 		return nil, fmt.Errorf("dsh adapter cannot serve runner %q", src.Runner)
 	}

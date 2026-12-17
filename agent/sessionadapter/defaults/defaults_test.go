@@ -1,6 +1,7 @@
 package defaults
 
 import (
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"testing"
 
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
@@ -10,7 +11,7 @@ import (
 // opens an adapter bound to the source it was handed.
 func TestDefaultsOpenEachRunnerKind(t *testing.T) {
 	registry, err := sessionadapter.New(sessionadapter.Options{
-		Sources: []sessionadapter.Source{
+		Sources: []sessiondata.Source{
 			{ID: "dsh", Runner: "dsh"},
 			{ID: "dsh-go", Runner: "dsh", Home: "/w/dsh-go"},
 			{ID: "codex", Runner: "codex", Home: "/w/codex"},

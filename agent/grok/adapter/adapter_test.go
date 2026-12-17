@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -34,13 +35,13 @@ func TestGrokAdapterUsesSessionUpdatedAt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "summary.json"), append(body, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	adapter, err := NewFactory().Open(sessionadapter.Source{ID: "grok", Runner: RunnerKind, Home: home})
+	adapter, err := NewFactory().Open(sessiondata.Source{ID: "grok", Runner: RunnerKind, Home: home})
 	if err != nil {
 		t.Fatal(err)
 	}
 	adapter.(interface {
 		SetActivity(sessionadapter.ActivityFunc)
-	}).SetActivity(func(sessionadapter.Source, string) (sessionactivity.Snapshot, error) {
+	}).SetActivity(func(sessiondata.Source, string) (sessionactivity.Snapshot, error) {
 		return sessionactivity.Snapshot{Kind: sessionactivity.Idle, UpdatedAt: 42}, nil
 	})
 	snap, err := adapter.Activity(context.Background(), id)

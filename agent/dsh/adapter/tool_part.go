@@ -5,43 +5,43 @@ import (
 	"errors"
 
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
-	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 // ToolPart reads one tool call in full and maps the runner's own detail onto
 // the neutral DTOs.
-func (a *Adapter) ToolPart(ctx context.Context, sessionID string, seq int64, limit int64) (sessiontranscript.ToolPart, error) {
+func (a *Adapter) ToolPart(ctx context.Context, sessionID string, seq int64, limit int64) (sessiondata.ToolPart, error) {
 	if err := ctx.Err(); err != nil {
-		return sessiontranscript.ToolPart{}, err
+		return sessiondata.ToolPart{}, err
 	}
 	store, err := a.stores.open(a.src.Home)
 	if err != nil {
-		return sessiontranscript.ToolPart{}, err
+		return sessiondata.ToolPart{}, err
 	}
 	if limit <= 0 {
-		limit = sessiontranscript.ToolPartDefaultCap
+		limit = sessiondata.ToolPartDefaultCap
 	}
-	if limit > sessiontranscript.ToolPartMaxCap {
-		limit = sessiontranscript.ToolPartMaxCap
+	if limit > sessiondata.ToolPartMaxCap {
+		limit = sessiondata.ToolPartMaxCap
 	}
 	part, err := store.ToolPart(sessionID, seq, limit)
 	if err != nil {
 		switch {
 		case errors.Is(err, dshsessions.ErrToolCallNotFound):
-			return sessiontranscript.ToolPart{}, sessiontranscript.ErrToolPartNotFound
+			return sessiondata.ToolPart{}, sessiondata.ErrToolPartNotFound
 		case errors.Is(err, dshsessions.ErrToolCallTooOld):
-			return sessiontranscript.ToolPart{}, sessiontranscript.ErrToolPartTooOld
+			return sessiondata.ToolPart{}, sessiondata.ErrToolPartTooOld
 		}
-		return sessiontranscript.ToolPart{}, err
+		return sessiondata.ToolPart{}, err
 	}
-	out := sessiontranscript.ToolPart{
+	out := sessiondata.ToolPart{
 		CallID: part.CallID, Tool: part.Tool, State: part.State,
 		StartedAt: part.StartedAt, SettledAt: part.SettledAt,
-		Args:   sessiontranscript.ToolPartText{Text: part.Args.Text, Bytes: part.Args.Bytes, Lines: part.Args.Lines, Truncated: part.Args.Truncated},
-		Result: sessiontranscript.ToolPartText{Text: part.Result.Text, Bytes: part.Result.Bytes, Lines: part.Result.Lines, Truncated: part.Result.Truncated},
+		Args:   sessiondata.ToolPartText{Text: part.Args.Text, Bytes: part.Args.Bytes, Lines: part.Args.Lines, Truncated: part.Args.Truncated},
+		Result: sessiondata.ToolPartText{Text: part.Result.Text, Bytes: part.Result.Bytes, Lines: part.Result.Lines, Truncated: part.Result.Truncated},
 	}
 	if part.Image != nil {
-		out.Image = &sessiontranscript.ToolImage{AttachmentID: part.Image.AttachmentID, MimeType: part.Image.MimeType, Bytes: part.Image.Bytes, Width: part.Image.Width, Height: part.Image.Height, Name: part.Image.Name}
+		out.Image = &sessiondata.ToolImage{AttachmentID: part.Image.AttachmentID, MimeType: part.Image.MimeType, Bytes: part.Image.Bytes, Width: part.Image.Width, Height: part.Image.Height, Name: part.Image.Name}
 	}
 	return out, nil
 }

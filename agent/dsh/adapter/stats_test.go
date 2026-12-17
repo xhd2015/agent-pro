@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"testing"
 
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
@@ -88,7 +89,7 @@ func TestStatsReadsTheLogThroughTheAdapter(t *testing.T) {
 		`{"type":"step/end","seq":5,"time":` + fmt.Sprint(base+4800) + `,"data":{"turn":1,"step":1}}`,
 	}
 	writeDSHLogForTranscript(t, home, id, rows...)
-	a, err := NewFactory().Open(sessionadapter.Source{ID: "dsh-go", Runner: RunnerKind, Home: home})
+	a, err := NewFactory().Open(sessiondata.Source{ID: "dsh-go", Runner: RunnerKind, Home: home})
 	if err != nil {
 		t.Fatal(err)
 	}

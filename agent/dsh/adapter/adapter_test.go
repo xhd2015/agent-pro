@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,15 +36,15 @@ func TestDSHAdapterAnswersActivityThroughTheInstalledReader(t *testing.T) {
 	const id = "s-dsh-adapter-activity"
 	writeDSHLog(t, home, id, `{"type":"turn/end","seq":1,"time":200,"data":{"turn":1,"reason":{"kind":"completed"}}}`)
 	factory := NewFactory()
-	adapter, err := factory.Open(sessionadapter.Source{ID: "dsh-go", Runner: RunnerKind, Home: home})
+	adapter, err := factory.Open(sessiondata.Source{ID: "dsh-go", Runner: RunnerKind, Home: home})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var gotSrc sessionadapter.Source
+	var gotSrc sessiondata.Source
 	var gotID string
 	adapter.(interface {
 		SetActivity(sessionadapter.ActivityFunc)
-	}).SetActivity(func(src sessionadapter.Source, sessionID string) (sessionactivity.Snapshot, error) {
+	}).SetActivity(func(src sessiondata.Source, sessionID string) (sessionactivity.Snapshot, error) {
 		gotSrc, gotID = src, sessionID
 		return sessionactivity.Snapshot{Kind: sessionactivity.Idle, LastEventAt: 200, UpdatedAt: 200}, nil
 	})

@@ -1,7 +1,7 @@
 package sessions
 
 import (
-	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"strings"
 	"unicode/utf8"
 
@@ -17,7 +17,7 @@ import (
 // the call.
 func ToolPart(codexHome, sessionID string, seq int64, limit int64) (dshsessions.ToolPart, error) {
 	if seq <= 0 {
-		return dshsessions.ToolPart{}, sessiontranscript.ErrToolPartNotFound
+		return dshsessions.ToolPart{}, sessiondata.ErrToolPartNotFound
 	}
 	if limit <= 0 {
 		limit = dshsessions.ToolPartDefaultCap
@@ -31,11 +31,11 @@ func ToolPart(codexHome, sessionID string, seq int64, limit int64) (dshsessions.
 	}
 	index := int(seq - 1)
 	if index < 0 || index >= len(res.Messages) {
-		return dshsessions.ToolPart{}, sessiontranscript.ErrToolPartNotFound
+		return dshsessions.ToolPart{}, sessiondata.ErrToolPartNotFound
 	}
 	msg := res.Messages[index]
 	if msg.Kind != MessageKindTool {
-		return dshsessions.ToolPart{}, sessiontranscript.ErrToolPartNotFound
+		return dshsessions.ToolPart{}, sessiondata.ErrToolPartNotFound
 	}
 	part := dshsessions.ToolPart{
 		CallID:    msg.callID,

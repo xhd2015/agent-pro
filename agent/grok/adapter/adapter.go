@@ -8,6 +8,7 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
@@ -18,12 +19,12 @@ const RunnerKind = "grok"
 
 // Adapter is one Grok source bound to the adapter contract.
 type Adapter struct {
-	src      sessionadapter.Source
+	src      sessiondata.Source
 	activity sessionadapter.ActivityFunc
 }
 
 // Source returns the agent runner source this adapter was opened for.
-func (a *Adapter) Source() sessionadapter.Source { return a.src }
+func (a *Adapter) Source() sessiondata.Source { return a.src }
 
 // SetActivity installs the caller's activity reader.
 func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn }
@@ -49,8 +50,8 @@ func NewFactory() sessionadapter.Factory { return factory{} }
 
 func (factory) Kind() string { return RunnerKind }
 
-func (factory) Open(src sessionadapter.Source) (sessionadapter.Adapter, error) {
-	src = src.Normalize()
+func (factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
+	src = sessionadapter.NormalizeSource(src)
 	if src.Runner != RunnerKind {
 		return nil, fmt.Errorf("grok adapter cannot serve runner %q", src.Runner)
 	}

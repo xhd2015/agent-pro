@@ -8,6 +8,7 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"strings"
 	"sync"
 	"time"
@@ -24,7 +25,7 @@ const RunnerKind = "codex"
 
 // Adapter is one Codex source bound to the adapter contract.
 type Adapter struct {
-	src      sessionadapter.Source
+	src      sessiondata.Source
 	activity sessionadapter.ActivityFunc
 	snapshot sessionadapter.SnapshotFunc
 	mu       sync.Mutex
@@ -32,7 +33,7 @@ type Adapter struct {
 }
 
 // Source returns the agent runner source this adapter was opened for.
-func (a *Adapter) Source() sessionadapter.Source { return a.src }
+func (a *Adapter) Source() sessiondata.Source { return a.src }
 
 // activityCursorsMax bounds the per-session incremental cursors one adapter
 // retains, matching the catalogue's own cursor budget.
@@ -135,8 +136,8 @@ func (factory) Consumers() []consumers.Consumer {
 // LegacyConsumers drops the old unprefixed title record once.
 func (factory) LegacyConsumers() []string { return []string{"codex-title"} }
 
-func (factory) Open(src sessionadapter.Source) (sessionadapter.Adapter, error) {
-	src = src.Normalize()
+func (factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
+	src = sessionadapter.NormalizeSource(src)
 	if src.Runner != RunnerKind {
 		return nil, fmt.Errorf("codex adapter cannot serve runner %q", src.Runner)
 	}

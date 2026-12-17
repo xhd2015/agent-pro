@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
 )
 
@@ -44,7 +45,7 @@ func validateConsumerSet(kind string, set []consumers.Consumer) error {
 // Options configures a Registry.
 type Options struct {
 	// Sources are the configured runner instances, in the caller's order.
-	Sources []Source
+	Sources []sessiondata.Source
 	// Factories are the runner implementations available to this registry.
 	Factories []Factory
 	// Activity is the reader every adapter answers Activity through. Empty
@@ -67,7 +68,7 @@ type Options struct {
 // adapter once per source.
 type Registry struct {
 	mu        sync.Mutex
-	sources   map[string]Source
+	sources   map[string]sessiondata.Source
 	order     []string
 	factories map[string]Factory
 	adapters  map[string]Adapter
@@ -84,7 +85,7 @@ type Registry struct {
 // are refused here instead of surfacing as a wrong adapter later.
 func New(opts Options) (*Registry, error) {
 	r := &Registry{
-		sources:   make(map[string]Source, len(opts.Sources)),
+		sources:   make(map[string]sessiondata.Source, len(opts.Sources)),
 		factories: make(map[string]Factory, len(opts.Factories)),
 		adapters:  map[string]Adapter{},
 		activity:  opts.Activity,
@@ -121,8 +122,8 @@ func New(opts Options) (*Registry, error) {
 		}
 	}
 	for _, src := range opts.Sources {
-		src = src.Normalize()
-		if err := src.Validate(); err != nil {
+		src = NormalizeSource(src)
+		if err := ValidateSource(src); err != nil {
 			return nil, err
 		}
 		if _, exists := r.sources[src.ID]; exists {
@@ -136,10 +137,10 @@ func New(opts Options) (*Registry, error) {
 }
 
 // Sources lists the configured sources in registration order.
-func (r *Registry) Sources() []Source {
+func (r *Registry) Sources() []sessiondata.Source {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]Source, 0, len(r.order))
+	out := make([]sessiondata.Source, 0, len(r.order))
 	for _, id := range r.order {
 		out = append(out, r.sources[id])
 	}
@@ -174,7 +175,7 @@ func (r *Registry) Adapter(sourceID string) (Adapter, error) {
 	if adapter == nil {
 		return nil, fmt.Errorf("sessionadapter: factory %q returned no adapter for %s", src.Runner, src.ID)
 	}
-	if got := adapter.Source().Normalize(); got != src {
+	if got := NormalizeSource(adapter.Source()); got != src {
 		return nil, fmt.Errorf("sessionadapter: adapter source %+v does not match %+v", got, src)
 	}
 	if r.activity != nil {
@@ -214,14 +215,14 @@ func (r *Registry) LegacyConsumers() map[string][]string {
 
 // Transcript is the one read door for a session's transcript. An opening query
 // consults the warm cache first and schedules a background build on a miss.
-func (r *Registry) Transcript(ctx context.Context, sourceID, sessionID string, q sessiontranscript.Query) (sessiontranscript.Page, error) {
+func (r *Registry) Transcript(ctx context.Context, sourceID, sessionID string, q sessiondata.Query) (sessiondata.Page, error) {
 	adapter, err := r.Adapter(sourceID)
 	if err != nil {
-		return sessiontranscript.Page{}, err
+		return sessiondata.Page{}, err
 	}
 	reader, ok := adapter.(TranscriptReader)
 	if !ok {
-		return sessiontranscript.Page{}, fmt.Errorf("%w: transcript for %s", ErrUnsupportedRunner, sourceID)
+		return sessiondata.Page{}, fmt.Errorf("%w: transcript for %s", ErrUnsupportedRunner, sourceID)
 	}
 	if q.Opening {
 		if page, hit := r.warmer.Lookup(sourceID, sessionID); hit {
@@ -229,7 +230,7 @@ func (r *Registry) Transcript(ctx context.Context, sourceID, sessionID string, q
 		}
 		page, err := reader.Transcript(ctx, sessionID, q)
 		if err != nil {
-			return sessiontranscript.Page{}, err
+			return sessiondata.Page{}, err
 		}
 		r.warmer.Enqueue(sourceID, sessionID)
 		return page, nil
@@ -240,18 +241,18 @@ func (r *Registry) Transcript(ctx context.Context, sourceID, sessionID string, q
 // PrimeTranscript builds and stores one opening page synchronously. It exists
 // for callers that already have the listing and want the next open warm, and
 // for tests; a normal open never blocks on a build.
-func (r *Registry) PrimeTranscript(ctx context.Context, sourceID, sessionID string) (sessiontranscript.Page, error) {
+func (r *Registry) PrimeTranscript(ctx context.Context, sourceID, sessionID string) (sessiondata.Page, error) {
 	adapter, err := r.Adapter(sourceID)
 	if err != nil {
-		return sessiontranscript.Page{}, err
+		return sessiondata.Page{}, err
 	}
 	reader, ok := adapter.(TranscriptReader)
 	if !ok {
-		return sessiontranscript.Page{}, fmt.Errorf("%w: transcript for %s", ErrUnsupportedRunner, sourceID)
+		return sessiondata.Page{}, fmt.Errorf("%w: transcript for %s", ErrUnsupportedRunner, sourceID)
 	}
-	page, err := reader.Transcript(ctx, sessionID, sessiontranscript.Query{Opening: true, IncludeTools: true, Tail: 400})
+	page, err := reader.Transcript(ctx, sessionID, sessiondata.Query{Opening: true, IncludeTools: true, Tail: 400})
 	if err != nil {
-		return sessiontranscript.Page{}, err
+		return sessiondata.Page{}, err
 	}
 	revision := page.Revision
 	if rev, ok := adapter.(TranscriptRevisioner); ok {
@@ -265,7 +266,7 @@ func (r *Registry) PrimeTranscript(ctx context.Context, sourceID, sessionID stri
 
 // ObserveTranscripts feeds one listing's product states to the warm state
 // machine. The cacheable predicate is the product's policy.
-func (r *Registry) ObserveTranscripts(entries []sessiontranscript.Observed) {
+func (r *Registry) ObserveTranscripts(entries []sessiondata.Observed) {
 	r.warmer.Observe(entries)
 }
 
@@ -282,18 +283,18 @@ func (r *Registry) ForgetTranscriptAny(sessionID string) {
 // SetWarmerBuilders wires build and revision to the adapters. It is called by
 // New and exists for tests that build a registry by hand.
 func (r *Registry) SetWarmerBuilders() {
-	r.warmer.SetBuilders(func(ctx context.Context, sourceID, sessionID string) (sessiontranscript.Page, string, error) {
+	r.warmer.SetBuilders(func(ctx context.Context, sourceID, sessionID string) (sessiondata.Page, string, error) {
 		adapter, err := r.Adapter(sourceID)
 		if err != nil {
-			return sessiontranscript.Page{}, "", err
+			return sessiondata.Page{}, "", err
 		}
 		reader, ok := adapter.(TranscriptReader)
 		if !ok {
-			return sessiontranscript.Page{}, "", fmt.Errorf("%w: transcript for %s", ErrUnsupportedRunner, sourceID)
+			return sessiondata.Page{}, "", fmt.Errorf("%w: transcript for %s", ErrUnsupportedRunner, sourceID)
 		}
-		page, err := reader.Transcript(ctx, sessionID, sessiontranscript.Query{Opening: true, IncludeTools: true, Tail: 400})
+		page, err := reader.Transcript(ctx, sessionID, sessiondata.Query{Opening: true, IncludeTools: true, Tail: 400})
 		if err != nil {
-			return sessiontranscript.Page{}, "", err
+			return sessiondata.Page{}, "", err
 		}
 		revision := page.Revision
 		if rev, ok := adapter.(TranscriptRevisioner); ok {
@@ -312,4 +313,43 @@ func (r *Registry) SetWarmerBuilders() {
 		}
 		return "", nil
 	})
+}
+
+// Describe returns the runner-reported location and encoding of one session.
+func (r *Registry) Describe(ctx context.Context, sourceID, sessionID string) (sessiondata.SessionDescriptor, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.SessionDescriptor{}, err
+	}
+	describer, ok := adapter.(SessionDescriber)
+	if !ok {
+		return sessiondata.SessionDescriptor{}, fmt.Errorf("%w: descriptor for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return describer.Describe(ctx, sessionID)
+}
+
+// Turns lists a session's turns through its runner adapter.
+func (r *Registry) Turns(ctx context.Context, sourceID, sessionID string, q sessiondata.TurnQuery) (sessiondata.TurnPage, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.TurnPage{}, err
+	}
+	reader, ok := adapter.(TurnReader)
+	if !ok {
+		return sessiondata.TurnPage{}, fmt.Errorf("%w: turns for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return reader.Turns(ctx, sessionID, q)
+}
+
+// Search searches neutral message rows through the runner adapter.
+func (r *Registry) Search(ctx context.Context, sourceID, sessionID string, q sessiondata.SearchQuery) (sessiondata.SearchResult, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.SearchResult{}, err
+	}
+	searcher, ok := adapter.(TranscriptSearcher)
+	if !ok {
+		return sessiondata.SearchResult{}, fmt.Errorf("%w: search for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return searcher.Search(ctx, sessionID, q)
 }

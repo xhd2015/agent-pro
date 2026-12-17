@@ -7,54 +7,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 // Query asks for one transcript window.
-type Query struct {
-	BeforeSeq    int64
-	AfterSeq     int64
-	Tail         int
-	IncludeTools bool
-	ImagePage    bool
-	// Opening asks for the cached opening window and, on a miss, schedules a
-	// background build.
-	Opening bool
-}
-
-// Gap is a run of rows omitted between the opening user row and the tail.
-type Gap struct {
-	FromSeq int64 `json:"fromSeq"`
-	ToSeq   int64 `json:"toSeq"`
-	Count   int   `json:"count"`
-}
-
-// Page is one runner-neutral transcript answer.
-type Page struct {
-	Provider        string
-	Model           string
-	ReasoningEffort string
-	Title           string
-	Cwd             string
-	UpdatedAt       int64
-	Rows            []Message
-	Todos           []Todo
-	HasMore         bool
-	AfterSeq        int64
-	Truncated       bool
-	Warm            bool
-	Source          string
-	Omitted         *Gap
-	Revision        string
-}
-
-// Observed is one listing row product state handed to the warmer.
-type Observed struct {
-	SourceID  string
-	SessionID string
-	State     string
-	UpdatedAt time.Time
-}
-
 // WarmerOptions configures the opening-window cache.
 type WarmerOptions struct {
 	Entries     int
@@ -71,7 +28,7 @@ type warmState struct {
 }
 
 type warmEntry struct {
-	page     Page
+	page     sessiondata.Page
 	revision string
 	builtAt  time.Time
 	lastUsed int64
@@ -84,7 +41,7 @@ type Warmer struct {
 	opts WarmerOptions
 	mu   sync.Mutex
 	// build and revision are supplied by the registry.
-	build    func(ctx context.Context, sourceID, sessionID string) (Page, string, error)
+	build    func(ctx context.Context, sourceID, sessionID string) (sessiondata.Page, string, error)
 	revision func(sourceID, sessionID string) (string, error)
 
 	items   map[string]*warmEntry
@@ -130,7 +87,7 @@ func splitKey(key string) (string, string) {
 }
 
 // SetBuilders wires the adapter route. It must be called once before use.
-func (w *Warmer) SetBuilders(build func(ctx context.Context, sourceID, sessionID string) (Page, string, error), revision func(sourceID, sessionID string) (string, error)) {
+func (w *Warmer) SetBuilders(build func(ctx context.Context, sourceID, sessionID string) (sessiondata.Page, string, error), revision func(sourceID, sessionID string) (string, error)) {
 	w.build = build
 	w.revision = revision
 }
@@ -174,30 +131,30 @@ func (w *Warmer) evictLocked() {
 }
 
 // Lookup answers a warm opening page, validating state, TTL and revision.
-func (w *Warmer) Lookup(sourceID, sessionID string) (Page, bool) {
+func (w *Warmer) Lookup(sourceID, sessionID string) (sessiondata.Page, bool) {
 	key := warmKey(sourceID, sessionID)
 	w.mu.Lock()
 	entry := w.items[key]
 	state, known := w.states[key]
 	w.mu.Unlock()
 	if entry == nil {
-		return Page{}, false
+		return sessiondata.Page{}, false
 	}
 	if entry.builtAt.IsZero() || time.Since(entry.builtAt) >= w.opts.TTL || (known && !w.opts.Cacheable(state.bucket)) {
 		w.Forget(sourceID, sessionID)
-		return Page{}, false
+		return sessiondata.Page{}, false
 	}
 	if w.revision != nil {
 		rev, err := w.revision(sourceID, sessionID)
 		if err != nil || rev != entry.revision {
 			w.Forget(sourceID, sessionID)
-			return Page{}, false
+			return sessiondata.Page{}, false
 		}
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.items[key] != entry {
-		return Page{}, false
+		return sessiondata.Page{}, false
 	}
 	w.order++
 	entry.lastUsed = w.order
@@ -237,7 +194,7 @@ func (w *Warmer) Enqueue(sourceID, sessionID string) {
 // Observe applies one listing's product states: first sighting warms only a
 // recently settled session; a state change drops the window and requeues when
 // the new state is cacheable.
-func (w *Warmer) Observe(entries []Observed) {
+func (w *Warmer) Observe(entries []sessiondata.Observed) {
 	now := time.Now()
 	listed := map[string]bool{}
 	var queue []string
@@ -307,7 +264,7 @@ func (w *Warmer) ForgetAny(sessionID string) {
 }
 
 // SetPage updates one entry's page (used by adapters that shape opening pages).
-func (w *Warmer) SetPage(sourceID, sessionID string, page Page, revision string) {
+func (w *Warmer) SetPage(sourceID, sessionID string, page sessiondata.Page, revision string) {
 	key := warmKey(sourceID, sessionID)
 	w.mu.Lock()
 	w.order++
