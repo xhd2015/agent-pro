@@ -8,6 +8,12 @@ import (
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 )
 
+// dshSession is one session's activity cursor.
+//
+// The tail is summary-only: this cache is per session for the life of the
+// process, and a tail that retained transcript rows would hold a decoded copy of
+// every log the board ever painted. A phase needs the folded summary and the turn
+// state, both of which a summary tail carries.
 type dshSession struct {
 	mu   sync.Mutex
 	tail *dshsessions.Tail
@@ -69,7 +75,7 @@ func dshTail(home, sessionID string) (*dshsessions.Tail, error) {
 	if err != nil {
 		return nil, err
 	}
-	tail, err := store.SyncTail(sessionID, g.tail)
+	tail, err := store.SyncSummaryTail(sessionID, g.tail)
 	if err != nil {
 		return nil, err
 	}

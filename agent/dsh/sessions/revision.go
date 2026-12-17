@@ -30,14 +30,14 @@ func (s *Store) Revision(id string) (string, bool) {
 //
 // A title is one `session/title` row near the end of the artifact and the latest
 // one wins, so folding the whole log to find it is what makes a board scan over a
-// 200MB session cost minutes. SyncTail reads a suffix on a cold cursor and only
-// the appended frames afterwards, which answers the same question for a fixed
-// cost per poll.
+// 200MB session cost minutes. A summary tail reads a suffix on a cold cursor and
+// only the appended frames afterwards, which answers the same question for a
+// fixed cost per poll -- and keeps no rows, because a title needs none.
 //
 // ok is false when the tail does not carry a title (an old title, or no
 // artifact), and the caller then falls back to the folded Title consumer.
 func (s *Store) Title(id string) (string, bool) {
-	tail, err := s.SyncTail(id, nil)
+	tail, err := s.SyncSummaryTail(id, nil)
 	if err != nil || tail == nil {
 		return "", false
 	}

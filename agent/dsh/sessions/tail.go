@@ -65,7 +65,9 @@ type Tail struct {
 	windowed  bool
 	sawAnchor bool
 	// seen keeps the parsed events so an edit can rebuild the rows it changes.
-	// Only populated when transcript rows are wanted.
+	// Only populated when transcript rows are wanted, and every entry carries the
+	// event's own bytes: a Tail that retains it grows with the whole log, so a
+	// long-lived cursor asks for SyncSummaryTail instead.
 	seen []Event
 	// summaryOnly keeps only the newest turn event and drops transcript rows,
 	// so a listing reads a smaller suffix than a transcript poll.
@@ -88,7 +90,27 @@ func (t *Tail) LastEventAt() (time.Time, bool) {
 
 // SyncTail reads only bytes after the previous offset (new jsonl lines or
 // new zstd frames). prev may be nil. It does not call readArtifact.
+//
+// The answer carries transcript rows, so it keeps every event it parsed: that is
+// what an edit needs to rebuild the rows it changes. A caller that reads a phase,
+// a title or a clock wants SyncSummaryTail instead -- the same walk without the
+// retained events.
 func (s *Store) SyncTail(id string, prev *Tail) (*Tail, error) {
+	return s.syncTail(id, prev, false)
+}
+
+// SyncSummaryTail is SyncTail for a caller that reads only the folded summary and
+// the turn state: a phase, a title, the newest event's time.
+//
+// It is the same incremental walk with summaryOnly set, so the tail keeps no
+// transcript rows and no parsed events. A process that polls every session on a
+// board therefore holds a kilobyte per session rather than a decoded copy of its
+// log, which is what a per-session cursor in a long-lived process must cost.
+func (s *Store) SyncSummaryTail(id string, prev *Tail) (*Tail, error) {
+	return s.syncTail(id, prev, true)
+}
+
+func (s *Store) syncTail(id string, prev *Tail, summaryOnly bool) (*Tail, error) {
 	a, err := s.lookupArtifact(id)
 	if err != nil {
 		return nil, err
@@ -101,8 +123,12 @@ func (s *Store) SyncTail(id string, prev *Tail) (*Tail, error) {
 		return prev, nil
 	}
 	t := prev
-	if t == nil || t.Path != a.path || info.Size() < t.Size {
-		t = &Tail{Path: a.path, Summary: Summary{Path: a.path, Encoding: a.encoding, FormatVersion: int(a.version), Outcome: "empty"}}
+	if t == nil || t.Path != a.path || info.Size() < t.Size || t.summaryOnly != summaryOnly {
+		t = &Tail{
+			Path:        a.path,
+			summaryOnly: summaryOnly,
+			Summary:     Summary{Path: a.path, Encoding: a.encoding, FormatVersion: int(a.version), Outcome: "empty"},
+		}
 	}
 	if err := t.advance(a, info.Size()); err != nil {
 		return nil, err

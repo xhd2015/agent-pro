@@ -410,3 +410,41 @@ func TestPlainColdReadStaysWithinOneWindow(t *testing.T) {
 		t.Fatalf("windowed=%v offset=%d", tail.windowed, tail.Offset)
 	}
 }
+
+// A summary tail answers the same phase and clock as a full one, and keeps
+// neither the rows nor the parsed events: it is what a long-lived per-session
+// cursor may hold.
+func TestSyncSummaryTailKeepsNoRows(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "sessions")
+	const id = "s-summary"
+	body := headerAt(id, 4) +
+		row("user/message", 0, `{"source":{"kind":"user"},"content":[{"type":"text","text":"hello"}]}`) +
+		row("assistant/message", 1, `{"message":{"content":[{"type":"text","text":"hi there"}]}}`)
+	put(t, root, "p", "session.v4.jsonl", body)
+	store := &Store{Root: root}
+	full, err := store.SyncTail(id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := store.SyncSummaryTail(id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.Summary.Outcome != summary.Summary.Outcome || full.Summary.UpdatedAt != summary.Summary.UpdatedAt {
+		t.Fatalf("summary=%+v full=%+v", summary.Summary, full.Summary)
+	}
+	if len(summary.Rows) != 0 || len(summary.seen) != 0 {
+		t.Fatalf("a summary tail kept %d rows and %d events", len(summary.Rows), len(summary.seen))
+	}
+	if len(full.Rows) == 0 {
+		t.Fatal("the full tail kept no rows, so this test proves nothing")
+	}
+	// One incremental step keeps the summary shape: a reused cursor must not
+	// quietly switch back to retaining rows.
+	if _, err := store.SyncSummaryTail(id, summary); err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Rows) != 0 || len(summary.seen) != 0 {
+		t.Fatalf("after a second read the summary tail kept %d rows", len(summary.Rows))
+	}
+}
