@@ -321,3 +321,37 @@ func TestDeliver_ImagesNeedTheAppServerNotATerminal(t *testing.T) {
 		t.Fatalf("err = %v, want ErrDeliverImagesNeedPTYOwner", err)
 	}
 }
+
+// A message with a picture goes to the app-server even when the session has no
+// live process and no agent-run binding: the daemon takes the thread, and the
+// terminal the other paths would start cannot take a picture at all.
+func TestDeliver_ImagesPreferTheAppServerOverAPTYY(t *testing.T) {
+	codexHome, agentRunHome, _ := deliverFixture(t)
+	var launched int
+	var joined Delivery
+	receipt, err := DeliverMessage(context.Background(), codexHome, deliverTestSessionID, Delivery{
+		Text:      "look",
+		Images:    []DeliveryImage{{Data: []byte{0x89, 'P', 'N', 'G'}, MimeType: "image/png"}},
+		RequestID: "msg-9",
+	}, &DeliverOpts{
+		AgentRunHome: agentRunHome,
+		LiveHits:     func(string) ([]LiveHit, error) { return nil, nil },
+		Launch:       func(context.Context, agentui.RunOptions) error { launched++; return nil },
+		AppServerJoin: func(_ context.Context, _, _ string, d Delivery) (bool, error) {
+			joined = d
+			return true, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launched != 0 {
+		t.Fatalf("a terminal was started for a message with an image (%d launches)", launched)
+	}
+	if joined.Text != "look" || len(joined.Images) != 1 || joined.RequestID != "msg-9" {
+		t.Fatalf("join got %+v", joined)
+	}
+	if receipt.RequestID != "msg-9" {
+		t.Fatalf("receipt = %+v", receipt)
+	}
+}

@@ -172,6 +172,18 @@ func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery
 		return DeliveryReceipt{}, fmt.Errorf("codex session %s has no recorded workspace; pass --dir", sessionID)
 	}
 
+	// A message that carries a picture needs the app-server: a terminal cannot
+	// take one, and the managed Codex daemon is the native way in anyway. When it
+	// is there and takes the thread, it delivers the message whatever else owns
+	// the session; when it is not, the terminal paths below answer the refusal
+	// rather than typing a picture into a TUI.
+	if len(d.Images) > 0 {
+		if used, receipt, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, d); used {
+			return receipt, err
+		}
+		return DeliveryReceipt{}, ErrDeliverImagesNeedPTYOwner
+	}
+
 	agentRunHome, err := resolveAgentRunHome(opts.AgentRunHome)
 	if err != nil {
 		return DeliveryReceipt{}, err
