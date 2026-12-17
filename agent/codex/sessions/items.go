@@ -101,13 +101,18 @@ func mapThreadItem(row ThreadItemRow) (sessiondata.Message, bool) {
 	}
 	switch item.Type {
 	case "userMessage":
-		text := UserMessageText(userInputText(item.Content))
-		if text == "" {
+		text, images := userContentParts(item.Content)
+		text = UserMessageText(text)
+		// A message that is only a picture is still a message: the row carries
+		// the image and an empty text, and dropping it would make the prompt the
+		// model answered disappear from the transcript.
+		if text == "" && len(images) == 0 {
 			return sessiondata.Message{}, false
 		}
 		msg := base
 		msg.Kind = "user"
 		msg.Text = text
+		msg.Images = images
 		msg.RequestID = strings.TrimSpace(item.ClientID)
 		return finish(msg), true
 
@@ -214,24 +219,105 @@ func mapThreadItem(row ThreadItemRow) (sessiondata.Message, bool) {
 	}
 }
 
-// userInputText joins the text blocks a user message carries. Non-text blocks
-// (images, audio) are the neutral row's Images or omitted; the row's text is
-// the words.
+// userInputText joins the text blocks a user message carries.
 func userInputText(raw json.RawMessage) string {
+	text, _ := userContentParts(raw)
+	return text
+}
+
+// userContentParts reads one user message's content list: its words joined and
+// its images in the order the message carries them.
+//
+// An image reaches this mapper in one of two shapes. A page that deferred its
+// images carries an imageRef (the turn, item and content index of the picture);
+// a page that did not (or a store on a filesystem that keeps images inline)
+// carries the data URL itself. Either way the row names the image by its
+// ordinal among this message's images, which is what the media read takes; the
+// bytes stay out of the row.
+func userContentParts(raw json.RawMessage) (string, []sessiondata.Image) {
 	var blocks []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
+		URL  string `json:"url"`
+		Ref  struct {
+			TurnID string `json:"turnId"`
+			ItemID string `json:"itemId"`
+			Index  int    `json:"index"`
+		} `json:"imageRef"`
 	}
 	if json.Unmarshal(raw, &blocks) != nil {
-		return ""
+		return "", nil
 	}
-	parts := make([]string, 0, len(blocks))
+	texts := make([]string, 0, len(blocks))
+	images := make([]sessiondata.Image, 0, 1)
 	for _, block := range blocks {
-		if text := strings.TrimSpace(block.Text); text != "" {
-			parts = append(parts, text)
+		switch block.Type {
+		case "image", "localImage":
+			images = append(images, sessiondata.Image{
+				MimeType: dataURLMime(block.URL),
+				Index:    len(images),
+			})
+		default:
+			if text := strings.TrimSpace(block.Text); text != "" {
+				texts = append(texts, text)
+			}
 		}
 	}
-	return strings.Join(parts, "\n")
+	return strings.Join(texts, "\n"), images
+}
+
+// UserImageRef is one image of one user message, as the item store keeps it:
+// where the picture sits in the item's content list, and the data URL when the
+// item carries the bytes inline (empty when the page deferred them).
+type UserImageRef struct {
+	// ContentIndex is the entry's position in the message's content list, which
+	// is the index a media read names it by.
+	ContentIndex int
+	// URL is the inline data URL, when this copy of the item has it.
+	URL string
+}
+
+// UserImageRefs lists one user message's images in order.
+func UserImageRefs(item json.RawMessage) []UserImageRef {
+	var probe struct {
+		Type    string          `json:"type"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(item, &probe) != nil || probe.Type != "userMessage" {
+		return nil
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		URL  string `json:"url"`
+	}
+	if json.Unmarshal(probe.Content, &blocks) != nil {
+		return nil
+	}
+	refs := make([]UserImageRef, 0, 1)
+	for i, block := range blocks {
+		switch block.Type {
+		case "image", "localImage":
+			refs = append(refs, UserImageRef{ContentIndex: i, URL: strings.TrimSpace(block.URL)})
+		}
+	}
+	return refs
+}
+
+// dataURLMime is the media type a data URL names, or empty when the reference
+// carries no bytes of its own (a deferred image names a picture the store still
+// holds; the media read answers its type).
+func dataURLMime(url string) string {
+	url = strings.TrimSpace(url)
+	if !strings.HasPrefix(url, "data:") {
+		return ""
+	}
+	rest := url[len("data:"):]
+	if i := strings.Index(rest, ";"); i >= 0 {
+		rest = rest[:i]
+	} else if i := strings.Index(rest, ","); i >= 0 {
+		rest = rest[:i]
+	}
+	return strings.TrimSpace(rest)
 }
 
 // stringList decodes a JSON array of strings; an empty or unreadable payload is

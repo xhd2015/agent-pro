@@ -285,11 +285,11 @@ func TestDeliver_JoinsHostedCodexAppServer(t *testing.T) {
 			return []LiveHit{{SessionID: deliverTestSessionID, PIDs: []int{77}}}, nil
 		},
 		Launch: func(context.Context, agentui.RunOptions) error { launches++; return nil },
-		AppServerJoin: func(_ context.Context, home, sessionID, prompt string) (bool, error) {
+		AppServerJoin: func(_ context.Context, home, sessionID string, d Delivery) (bool, error) {
 			if home != codexHome || sessionID != deliverTestSessionID {
 				t.Fatalf("join target = %q/%q", home, sessionID)
 			}
-			joinedPrompt = prompt
+			joinedPrompt = d.Text
 			return true, nil
 		},
 	})
@@ -298,5 +298,26 @@ func TestDeliver_JoinsHostedCodexAppServer(t *testing.T) {
 	}
 	if launches != 0 || joinedPrompt != "hello joined" {
 		t.Fatalf("launches=%d prompt=%q", launches, joinedPrompt)
+	}
+}
+
+// A terminal is typed into: a message that carries a picture is refused rather
+// than delivered without it.
+func TestDeliver_ImagesNeedTheAppServerNotATerminal(t *testing.T) {
+	codexHome, agentRunHome, _ := deliverFixture(t)
+	_, err := DeliverMessage(context.Background(), codexHome, deliverTestSessionID, Delivery{
+		Text:   "look",
+		Images: []DeliveryImage{{Data: []byte{0x89, 'P', 'N', 'G'}, MimeType: "image/png"}},
+	}, &DeliverOpts{
+		AgentRunHome: agentRunHome,
+		LiveHits:     func(string) ([]LiveHit, error) { return nil, nil },
+		Launch:       func(context.Context, agentui.RunOptions) error { return nil },
+		Send: func(context.Context, agentstorage.Store, agentstorage.SessionMeta, string) error {
+			t.Fatal("a picture was typed into a terminal")
+			return nil
+		},
+	})
+	if !errors.Is(err, ErrDeliverImagesNeedPTYOwner) {
+		t.Fatalf("err = %v, want ErrDeliverImagesNeedPTYOwner", err)
 	}
 }

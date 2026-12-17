@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"io"
 	"os"
 	"os/exec"
@@ -74,7 +75,39 @@ type DeliverOpts struct {
 	Confirm  func(ctx context.Context, codexHome, sessionID string, baseline int) error
 	// AppServerJoin is the rejoin probe. Nil uses deliverViaAppServer. It
 	// returns used=false when no managed Codex app-server can join the session.
-	AppServerJoin func(ctx context.Context, codexHome, sessionID, prompt string) (bool, error)
+	AppServerJoin func(ctx context.Context, codexHome, sessionID string, d Delivery) (bool, error)
+}
+
+// ErrDeliverImagesNeedPTYOwner reports a message with images whose session is
+// driven through a terminal: a TUI is typed into, and a picture cannot be typed.
+//
+// It is a refusal of this delivery, not of the runner: the same Codex session
+// takes images when the managed app-server owns it.
+var ErrDeliverImagesNeedPTYOwner = errors.New("codex session is driven through its terminal; images need the app-server")
+
+// Delivery is one user message a caller asks a Codex session to accept: the
+// words, the images that ride them, and the identity the committed row should
+// carry.
+type Delivery struct {
+	Text      string
+	Images    []DeliveryImage
+	RequestID string
+}
+
+// DeliveryImage is one attachment: the bytes and the media type they are.
+type DeliveryImage struct {
+	Data     []byte
+	MimeType string
+}
+
+// DeliveryReceipt is what an accepted delivery answers.
+type DeliveryReceipt struct {
+	// RequestID is the identity the message was committed under: the caller's
+	// when it named one, a minted one otherwise. Codex records it on the item as
+	// `clientId`, which is what a reader retires its own copy by.
+	RequestID string
+	// TurnID names the turn the message went into.
+	TurnID string
 }
 
 // Deliver sends prompt into one Codex session as the next user message.
@@ -84,6 +117,13 @@ type DeliverOpts struct {
 // caller's own PTY or the live-elsewhere refusal applies. The session's rollout
 // must exist; its cwd and model are restored from that rollout.
 func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *DeliverOpts) error {
+	_, err := DeliverMessage(ctx, codexHome, sessionID, Delivery{Text: prompt}, opts)
+	return err
+}
+
+// DeliverMessage delivers one message, with the images that ride it, and
+// answers the identity it was committed under.
+func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery, opts *DeliverOpts) (DeliveryReceipt, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -92,15 +132,21 @@ func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *Del
 	}
 	codexHome = strings.TrimSpace(codexHome)
 	sessionID = strings.TrimSpace(sessionID)
-	prompt = strings.TrimSpace(prompt)
+	d.Text = strings.TrimSpace(d.Text)
 	if codexHome == "" {
-		return fmt.Errorf("codex home is required")
+		return DeliveryReceipt{}, fmt.Errorf("codex home is required")
 	}
 	if sessionID == "" {
-		return fmt.Errorf("session id is required")
+		return DeliveryReceipt{}, fmt.Errorf("session id is required")
 	}
-	if prompt == "" {
-		return fmt.Errorf("prompt is required")
+	if d.Text == "" && len(d.Images) == 0 {
+		return DeliveryReceipt{}, fmt.Errorf("a prompt or an image is required")
+	}
+	// One identity for this send: the row Codex commits carries it, and a
+	// reader retires its own copy by it. A caller that named one gets it back.
+	d.RequestID = strings.TrimSpace(d.RequestID)
+	if d.RequestID == "" {
+		d.RequestID = uuid.NewString()
 	}
 
 	unlock := lockDeliverSession(codexHome, sessionID)
@@ -108,7 +154,7 @@ func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *Del
 
 	path, err := Find(codexHome, sessionID)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrDeliverSessionNotFound, err)
+		return DeliveryReceipt{}, fmt.Errorf("%w: %v", ErrDeliverSessionNotFound, err)
 	}
 	workspace := strings.TrimSpace(opts.Workspace)
 	model := strings.TrimSpace(opts.Model)
@@ -123,31 +169,31 @@ func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *Del
 		}
 	}
 	if workspace == "" {
-		return fmt.Errorf("codex session %s has no recorded workspace; pass --dir", sessionID)
+		return DeliveryReceipt{}, fmt.Errorf("codex session %s has no recorded workspace; pass --dir", sessionID)
 	}
 
 	agentRunHome, err := resolveAgentRunHome(opts.AgentRunHome)
 	if err != nil {
-		return err
+		return DeliveryReceipt{}, err
 	}
 	if strings.TrimSpace(agentRunHome) == "" {
-		return fmt.Errorf("agent-run home is required")
+		return DeliveryReceipt{}, fmt.Errorf("agent-run home is required")
 	}
 	store, err := agentstorage.NewFileStore(agentRunHome)
 	if err != nil {
-		return err
+		return DeliveryReceipt{}, err
 	}
 
 	metas, err := agentstorage.ListByRunnerSessionID(store, sessionID, "codex", "codex-tty")
 	if err != nil {
-		return err
+		return DeliveryReceipt{}, err
 	}
 	if len(metas) > 1 {
 		ids := make([]string, 0, len(metas))
 		for _, m := range metas {
 			ids = append(ids, m.SessionID)
 		}
-		return fmt.Errorf("ambiguous agent-run sessions bound to codex session %s: %s", sessionID, strings.Join(ids, ", "))
+		return DeliveryReceipt{}, fmt.Errorf("ambiguous agent-run sessions bound to codex session %s: %s", sessionID, strings.Join(ids, ", "))
 	}
 	found := len(metas) == 1
 	var meta agentstorage.SessionMeta
@@ -165,7 +211,7 @@ func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *Del
 	if err != nil {
 		// A liveness read that failed is not "nothing is live": starting a
 		// resume here would risk the second loop this guard exists to stop.
-		return fmt.Errorf("cannot tell whether codex session is live: %w", err)
+		return DeliveryReceipt{}, fmt.Errorf("cannot tell whether codex session is live: %w", err)
 	}
 	sessionLive := false
 	for _, hit := range hits {
@@ -181,7 +227,7 @@ func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *Del
 	}
 	if found {
 		if strings.TrimSpace(meta.Runner) != "codex-tty" {
-			return fmt.Errorf("codex session %s is bound to agent-run runner %q; only codex-tty can receive a message", sessionID, meta.Runner)
+			return DeliveryReceipt{}, fmt.Errorf("codex session %s is bound to agent-run runner %q; only codex-tty can receive a message", sessionID, meta.Runner)
 		}
 		// A live process that is this binding's own managed PTY is not "somewhere
 		// else": the codex child holds the rollout while its serve keeps the PTY.
@@ -214,30 +260,30 @@ func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *Del
 		}
 		report, probeErr := probe(store, meta)
 		if probeErr != nil {
-			return probeErr
+			return DeliveryReceipt{}, probeErr
 		}
 		if ownAlive || (report.RunnerExited != nil && !*report.RunnerExited) {
 			// A live PTY bound in this store is ours: send into it.
-			return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, prompt, opts, path)
+			return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, d, opts, path)
 		}
 		if liveElsewhere {
-			if used, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, prompt); used {
-				return err
+			if used, receipt, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, d); used {
+				return receipt, err
 			}
-			return fmt.Errorf("%w: %s", ErrDeliverLiveElsewhere, sessionID)
+			return DeliveryReceipt{}, fmt.Errorf("%w: %s", ErrDeliverLiveElsewhere, sessionID)
 		}
 		if err := launchCodexPTY(ctx, store, meta, workspace, model, codexHome, opts); err != nil {
-			return err
+			return DeliveryReceipt{}, err
 		}
 		meta = refreshMeta(store, meta)
-		return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, prompt, opts, path)
+		return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, d, opts, path)
 	}
 
 	if sessionLive {
-		if used, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, prompt); used {
-			return err
+		if used, receipt, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, d); used {
+			return receipt, err
 		}
-		return fmt.Errorf("%w: %s", ErrDeliverLiveElsewhere, sessionID)
+		return DeliveryReceipt{}, fmt.Errorf("%w: %s", ErrDeliverLiveElsewhere, sessionID)
 	}
 
 	// No agent-run binding yet: create one bound to the existing Codex session
@@ -256,25 +302,27 @@ func Deliver(ctx context.Context, codexHome, sessionID, prompt string, opts *Del
 		if sess, getErr := store.GetSession(agentRunID); getErr == nil {
 			meta = sess.Meta
 		} else {
-			return err
+			return DeliveryReceipt{}, err
 		}
 	} else {
 		meta = created
 	}
 	if err := launchCodexPTY(ctx, store, meta, workspace, model, codexHome, opts); err != nil {
-		return err
+		return DeliveryReceipt{}, err
 	}
 	meta = refreshMeta(store, meta)
-	return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, prompt, opts, path)
+	return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, d, opts, path)
 }
 
 // joinCodexAppServer uses the injected join hook or the production app-server
 // client. A false answer keeps the caller's existing conflict path.
-func joinCodexAppServer(opts *DeliverOpts, ctx context.Context, codexHome, sessionID, prompt string) (bool, error) {
+func joinCodexAppServer(opts *DeliverOpts, ctx context.Context, codexHome, sessionID string, d Delivery) (bool, DeliveryReceipt, error) {
 	if opts.AppServerJoin != nil {
-		return opts.AppServerJoin(ctx, codexHome, sessionID, prompt)
+		used, err := opts.AppServerJoin(ctx, codexHome, sessionID, d)
+		return used, DeliveryReceipt{RequestID: d.RequestID}, err
 	}
-	return deliverViaAppServer(ctx, codexHome, sessionID, prompt, opts.Timeout, opts.PollInterval)
+	receipt, used, err := deliverViaAppServer(ctx, codexHome, sessionID, d, opts.Timeout, opts.PollInterval)
+	return used, receipt, err
 }
 
 func refreshMeta(store agentstorage.Store, meta agentstorage.SessionMeta) agentstorage.SessionMeta {
@@ -333,10 +381,17 @@ func deliverDriver() agentdriver.Driver {
 	return agentdriver.Driver{}
 }
 
-func deliverIntoPTY(ctx context.Context, codexHome, sessionID string, store agentstorage.Store, meta agentstorage.SessionMeta, prompt string, opts *DeliverOpts, rolloutPath string) error {
+func deliverIntoPTY(ctx context.Context, codexHome, sessionID string, store agentstorage.Store, meta agentstorage.SessionMeta, d Delivery, opts *DeliverOpts, rolloutPath string) (DeliveryReceipt, error) {
+	// A terminal accepts typed text: the message is written into the composer
+	// and submitted. A picture cannot be typed, so a send that carries one is
+	// refused here rather than arriving without its image.
+	if len(d.Images) > 0 {
+		return DeliveryReceipt{}, ErrDeliverImagesNeedPTYOwner
+	}
+	prompt := d.Text
 	baseline, err := codexUserMessageCount(rolloutPath)
 	if err != nil {
-		return fmt.Errorf("read codex rollout baseline: %w", err)
+		return DeliveryReceipt{}, fmt.Errorf("read codex rollout baseline: %w", err)
 	}
 	send := opts.Send
 	if send == nil {
@@ -349,7 +404,7 @@ func deliverIntoPTY(ctx context.Context, codexHome, sessionID string, store agen
 		}
 	}
 	if err := send(ctx, store, meta, prompt); err != nil {
-		return err
+		return DeliveryReceipt{}, err
 	}
 	confirm := opts.Confirm
 	if confirm == nil {
@@ -365,7 +420,10 @@ func deliverIntoPTY(ctx context.Context, codexHome, sessionID string, store agen
 			return waitCodexUserMessage(ctx, codexHome, sessionID, baseline, timeout, interval)
 		}
 	}
-	return confirm(ctx, codexHome, sessionID, baseline)
+	if err := confirm(ctx, codexHome, sessionID, baseline); err != nil {
+		return DeliveryReceipt{}, err
+	}
+	return DeliveryReceipt{RequestID: d.RequestID}, nil
 }
 
 // sendIntoPTY enqueues one message on the managed codex-tty PTY and waits for

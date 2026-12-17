@@ -104,7 +104,10 @@ func (a *Adapter) appServerTranscript(ctx context.Context, sessionID string, q s
 		limit = transcriptDefaultLimit
 	}
 	direction := q.Direction.Normalize()
-	params := appserver.ThreadItemsParams{Cursor: string(q.Cursor), TurnID: q.Turn, Limit: limit}
+	// Images are deferred: a page replaces each picture with a reference, and
+	// the bytes are read one at a time through Image. Without this a page of a
+	// thread with screenshots is a page of base64.
+	params := appserver.ThreadItemsParams{Cursor: string(q.Cursor), TurnID: q.Turn, Limit: limit, DeferImages: true}
 	if direction == sessiondata.Forward {
 		params.SortDirection = "asc"
 	} else {

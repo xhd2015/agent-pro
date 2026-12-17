@@ -90,8 +90,12 @@ func Dial(ctx context.Context, codexHome string) (*Client, error) {
 	initCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if _, err := client.request(initCtx, "initialize", map[string]any{
-		"clientInfo":   map[string]any{"name": "eluc", "title": "eluc", "version": "1"},
-		"capabilities": nil,
+		"clientInfo": map[string]any{"name": "eluc", "title": "eluc", "version": "1"},
+		// The history reads this client makes opt into the experimental surface:
+		// a page can defer its inline image bytes (deferImages) and one image is
+		// then read on its own (thread/images/read). Without the flag the server
+		// refuses both, and every page would carry every screenshot inline.
+		"capabilities": map[string]any{"experimentalApi": true},
 	}); err != nil {
 		client.Close()
 		return nil, err
@@ -308,15 +312,41 @@ func (c *Client) SetThreadName(ctx context.Context, threadID, name string) error
 	return err
 }
 
+// UserInput is one block of the input a turn is started with: the words, or a
+// picture as a data URL. Codex's input is a list of these, in order.
+type UserInput struct {
+	Type string // "text" | "image"
+	Text string
+	// URL is a data: URL. Codex refuses a remote http(s) image address: a
+	// picture reaches the model as bytes the client already holds.
+	URL string
+}
+
+// TextInput is the one-block input a text-only send carries.
+func TextInput(text string) []UserInput {
+	return []UserInput{{Type: "text", Text: text}}
+}
+
 // TurnStart submits text to a thread. Codex starts a new turn, or steers the
 // active turn when it can accept same-turn input.
 func (c *Client) TurnStart(ctx context.Context, threadID, text string) (string, error) {
-	result, err := c.request(ctx, "turn/start", map[string]any{
+	return c.TurnStartInputs(ctx, threadID, TextInput(text), "")
+}
+
+// TurnStartInputs submits one user message: the blocks in the order the caller
+// drew them, with the identity the caller wants the committed row to carry.
+//
+// clientUserMessageID is the message's identity on both sides: Codex records it
+// on the item (`clientId`), which is what a reader retires its own copy by.
+func (c *Client) TurnStartInputs(ctx context.Context, threadID string, inputs []UserInput, clientUserMessageID string) (string, error) {
+	params := map[string]any{
 		"threadId": threadID,
-		"input": []any{map[string]any{
-			"type": "text", "text": text, "text_elements": []any{},
-		}},
-	})
+		"input":    inputBlocks(inputs),
+	}
+	if strings.TrimSpace(clientUserMessageID) != "" {
+		params["clientUserMessageId"] = strings.TrimSpace(clientUserMessageID)
+	}
+	result, err := c.request(ctx, "turn/start", params)
 	if err != nil {
 		return "", err
 	}
@@ -331,12 +361,33 @@ func (c *Client) TurnStart(ctx context.Context, threadID, text string) (string, 
 	return body.Turn.ID, nil
 }
 
+// inputBlocks renders the blocks as the wire takes them.
+func inputBlocks(inputs []UserInput) []any {
+	blocks := make([]any, 0, len(inputs))
+	for _, input := range inputs {
+		switch input.Type {
+		case "image":
+			blocks = append(blocks, map[string]any{"type": "image", "url": input.URL})
+		default:
+			blocks = append(blocks, map[string]any{
+				"type": "text", "text": input.Text, "text_elements": []any{},
+			})
+		}
+	}
+	return blocks
+}
+
 // ThreadItemsParams selects one page of a thread's persisted items.
 type ThreadItemsParams struct {
 	TurnID        string
 	Cursor        string
 	Limit         int
 	SortDirection string // "asc" (default) | "desc"
+	// DeferImages replaces the inline image bytes of a page with references
+	// (an imageRef naming the turn, item and content index), so a page of a
+	// thread with screenshots is not a page of base64. Each image is then read
+	// on its own through ThreadImagesRead.
+	DeferImages bool
 }
 
 // ItemEntry is one page row: the item (raw, so the caller's own mapper owns the
@@ -374,11 +425,37 @@ func (c *Client) ThreadItemsList(ctx context.Context, threadID string, q ThreadI
 	if q.SortDirection != "" {
 		params["sortDirection"] = q.SortDirection
 	}
+	if q.DeferImages {
+		params["deferImages"] = true
+	}
 	result, err := c.request(ctx, "thread/items/list", params)
 	if err != nil {
 		return ItemsPage{}, err
 	}
 	return decodeItemsPage(result)
+}
+
+// ThreadImagesRead reads one image of one item, in the shape the item store
+// kept it: the data URL a user message carried. index is the entry's position in
+// the item's content list (not the count of images before it).
+func (c *Client) ThreadImagesRead(ctx context.Context, threadID, turnID, itemID string, index int) (string, error) {
+	result, err := c.request(ctx, "thread/images/read", map[string]any{
+		"threadId": threadID, "turnId": turnID, "itemId": itemID, "index": index,
+	})
+	if err != nil {
+		return "", err
+	}
+	var body struct {
+		URL    string `json:"url"`
+		Result string `json:"result"`
+	}
+	if err := json.Unmarshal(result, &body); err != nil {
+		return "", err
+	}
+	if url := strings.TrimSpace(body.URL); url != "" {
+		return url, nil
+	}
+	return strings.TrimSpace(body.Result), nil
 }
 
 // TurnEntry is one turn of a thread: its identity, lifecycle and (when the page

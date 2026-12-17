@@ -96,6 +96,17 @@ type MediaReader interface {
 	RowAt(sessionID string, row sessiondata.RowID) (sessiondata.Message, bool, error)
 }
 
+// PromptSender is the write capability: one user message delivered into a
+// session, with the images that ride it.
+//
+// It is the one door a send takes. Which protocol carries the message, whether
+// an attachment can ride it and what the runner answers when it refuses are the
+// adapter's, so a caller holds a session address and a prompt and never a
+// runner name.
+type PromptSender interface {
+	Send(ctx context.Context, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error)
+}
+
 // TranscriptRevisioner answers the cheap artifact identity a warm window is
 // validated against without decoding a row.
 type TranscriptRevisioner interface {

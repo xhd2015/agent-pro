@@ -75,6 +75,11 @@ type Capabilities struct {
 	StreamTranscript bool
 	// Send reports whether a prompt can be delivered into a running session.
 	Send bool
+	// SendImages reports whether a message can carry attachments. A runner can
+	// accept words and still refuse a picture on one session (its live owner may
+	// be a terminal that can only be typed into); that per-session refusal comes
+	// back from the send itself, and this is only "can carry one at all".
+	SendImages bool
 	// Command reports whether a slash command can be run in a session.
 	Command bool
 	// Swap reports whether a thread can be pointed at another session.
@@ -98,7 +103,7 @@ type Capabilities struct {
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {
 	case sessionactivity.RunnerDSH:
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, Command: true, Swap: true, Model: true, Pause: true, Web: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Command: true, Swap: true, Model: true, Pause: true, Web: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a
@@ -108,7 +113,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// its interface is a terminal, so there is no address for a preview to
 		// frame. Its transcript is a rollout file, so it is read by polling and has
 		// no live feed to subscribe to.
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true}
+		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table

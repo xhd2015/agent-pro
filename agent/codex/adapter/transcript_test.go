@@ -23,6 +23,10 @@ import (
 type fakeHistory struct {
 	legacy bool
 	items  []string // item JSON, oldest first
+	// imageURL is what one image read answers, and imageParams keeps the last
+	// read, so a test states the index it asked the store for.
+	imageURL    string
+	imageParams map[string]any
 }
 
 func startFakeHistory(t *testing.T, home string, h *fakeHistory) {
@@ -67,6 +71,11 @@ func startFakeHistory(t *testing.T, home string, h *fakeHistory) {
 				result = map[string]any{"thread": map[string]any{
 					"id": "thread-1", "historyMode": mode, "cwd": "/w/proj", "modelProvider": "openai", "model": "gpt-5", "name": "线程名",
 				}}
+			case "thread/images/read":
+				var p map[string]any
+				json.Unmarshal(msg.Params, &p)
+				h.imageParams = p
+				result = map[string]any{"url": h.imageURL}
 			case "thread/items/list":
 				var p struct {
 					Cursor        string `json:"cursor"`
@@ -227,3 +236,39 @@ func writeMessagesRollout(t *testing.T, home, sid string, lines ...string) strin
 }
 
 var _ = time.Second
+
+// A page defers its image bytes: the row names the picture, and the one picture
+// is read on its own by the position it holds in the message's content list.
+func TestCodexImageIsReadByTheContentIndex(t *testing.T) {
+	home := shortHome(t)
+	const url = "data:image/png;base64,iVBORw0KGgo="
+	h := &fakeHistory{
+		items: []string{
+			`{"type":"userMessage","id":"u1","clientId":"m1","content":[{"type":"text","text":"一趟"},{"type":"image","imageRef":{"turnId":"turn-1","itemId":"u1","index":1}}]}`,
+		},
+		imageURL: url,
+	}
+	startFakeHistory(t, home, h)
+	a, err := NewFactory().Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := a.(sessionadapter.TranscriptReader).Transcript(context.Background(), "thread-1", sessiondata.Query{IncludeTools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Rows) != 1 || len(page.Rows[0].Images) != 1 {
+		t.Fatalf("rows = %+v", page.Rows)
+	}
+	blob, mime, ok, err := a.(sessionadapter.MediaReader).Image("thread-1", page.Rows[0].ID, 0)
+	if err != nil || !ok {
+		t.Fatalf("image ok=%v err=%v", ok, err)
+	}
+	if mime != "image/png" || len(blob) != 8 || blob[0] != 0x89 || blob[1] != 'P' || blob[2] != 'N' || blob[3] != 'G' {
+		t.Fatalf("image = %q %q", mime, blob)
+	}
+	// The row ordinal is the store's content index: the text block sits at 0.
+	if h.imageParams["index"] != float64(1) || h.imageParams["itemId"] != "u1" || h.imageParams["turnId"] != "turn-1" {
+		t.Fatalf("read params = %+v", h.imageParams)
+	}
+}

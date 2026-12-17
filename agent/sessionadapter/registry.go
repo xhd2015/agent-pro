@@ -379,6 +379,23 @@ func (r *Registry) Turns(ctx context.Context, sourceID, sessionID string, q sess
 	return reader.Turns(ctx, sessionID, q)
 }
 
+// Send delivers one prompt through the runner adapter that owns the source.
+//
+// The prompt's own images are the adapter's to encode: a caller hands over the
+// bytes it holds, and whether the runner takes them as a data URL, a base64
+// block or not at all stays behind the capability.
+func (r *Registry) Send(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.PromptReceipt{}, err
+	}
+	sender, ok := adapter.(PromptSender)
+	if !ok {
+		return sessiondata.PromptReceipt{}, fmt.Errorf("%w: send for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return sender.Send(ctx, sessionID, p)
+}
+
 // Search searches neutral message rows through the runner adapter.
 func (r *Registry) Search(ctx context.Context, sourceID, sessionID string, q sessiondata.SearchQuery) (sessiondata.SearchResult, error) {
 	adapter, err := r.Adapter(sourceID)

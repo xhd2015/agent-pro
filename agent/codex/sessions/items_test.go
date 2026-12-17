@@ -63,3 +63,30 @@ func TestMapThreadItemsDropsHarnessAndKeepsQuestion(t *testing.T) {
 		t.Fatalf("rows = %+v", got)
 	}
 }
+
+// A user message that carries a picture keeps its row and names the picture:
+// the words in text, the picture by its ordinal among this message's images.
+func TestMapThreadItemsCarriesUserImages(t *testing.T) {
+	rows := []ThreadItemRow{
+		{TurnID: "t1", Item: rawItem(t, `{"type":"userMessage","id":"u1","clientId":"m1","content":[{"type":"text","text":"看图"},{"type":"image","imageRef":{"turnId":"t1","itemId":"u1","index":1,"width":10,"height":20}}]}`)},
+		{TurnID: "t1", Item: rawItem(t, `{"type":"userMessage","id":"u2","content":[{"type":"image","url":"data:image/png;base64,iVBORw0KGgo="}]}`)},
+	}
+	got := MapThreadItems(rows, 0)
+	if len(got) != 2 {
+		t.Fatalf("rows = %+v, want the text one and the picture-only one", got)
+	}
+	if got[0].Text != "看图" || len(got[0].Images) != 1 || got[0].Images[0].Index != 0 {
+		t.Fatalf("row = %+v", got[0])
+	}
+	// The bytes stay out of the row; the inline copy names its type, the
+	// deferred one is read on demand.
+	if got[0].Images[0].MimeType != "" {
+		t.Fatalf("deferred image named a type: %+v", got[0].Images[0])
+	}
+	if got[1].Text != "" || len(got[1].Images) != 1 || got[1].Images[0].MimeType != "image/png" {
+		t.Fatalf("picture-only row = %+v", got[1])
+	}
+	if refs := UserImageRefs(rows[0].Item); len(refs) != 1 || refs[0].ContentIndex != 1 {
+		t.Fatalf("refs = %+v", refs)
+	}
+}
