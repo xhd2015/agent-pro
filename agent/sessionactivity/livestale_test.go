@@ -84,19 +84,19 @@ func TestReadDSHStatusAbstainsOnAnOlderLivenessAnswer(t *testing.T) {
 	}
 }
 
-// The follow path shares the rule, so the transcript card and the activity grid
-// agree about a session whose answer predates its open turn.
-func TestFollowDSHStatusAbstainsOnAnOlderLivenessAnswer(t *testing.T) {
+// The phase abstains when the liveness answer predates the log's open turn, so a
+// session whose answer is older than its newest row is not called live.
+func TestDSHStatusAbstainsOnAnOlderLivenessAnswer(t *testing.T) {
 	writeDSHTimedLog(t, "s-stale-follow", timedDshEvent{"turn/start", 1000, `{"turn":1}`})
 	stale := RunStatus(func(string, string) Lookup {
 		return Lookup{Present: true, Answered: true, At: time.UnixMilli(999)}
 	})
-	snap, rows, err := followDSHStatus("s-stale-follow", 0, 10, verdictSources(stale, DurableOutcome{}, false, true))
+	snap, err := readDSHStatus("s-stale-follow", verdictSources(stale, DurableOutcome{}, false, true))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if snap.Kind != Thinking || snap.Live || !snap.LiveStale {
-		t.Fatalf("%+v rows=%d", snap, len(rows))
+		t.Fatalf("%+v", snap)
 	}
 }
 

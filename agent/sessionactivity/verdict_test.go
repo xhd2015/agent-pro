@@ -329,44 +329,31 @@ func TestMissingLogStaysNotFound(t *testing.T) {
 	}
 }
 
-// The transcript card and the activity grid must never disagree: a session
-// killed with its turn open reads as interrupted on both, and the card still
-// renders the rows the log kept.
-func TestFollowAgreesWithReadOnAKilledTurn(t *testing.T) {
-	tail := &dshsessions.Tail{
-		Summary: dshsessions.Summary{ID: "s1"},
-		Rows:    []dshsessions.TranscriptRow{{Seq: 1, Kind: dshsessions.TranscriptUser, Text: "hi"}},
-	}
+// A session killed with its turn open is interrupted on the one activity read,
+// whatever surface asks for it: the phase no longer has a second, transcript-
+// shaped path that could disagree.
+func TestKilledTurnIsInterruptedWithATailInHand(t *testing.T) {
+	tail := &dshsessions.Tail{Summary: dshsessions.Summary{ID: "s1"}}
 	header := dshHeaderInfo{Summary: dshsessions.Summary{ID: "s1", Cwd: "/hdr"}}
 	stubDSHSeams(t, tail, nil, header, nil)
 
 	fold := DurableOutcome{Known: true, Current: true, Running: true}
 	src := verdictSources(answers(Lookup{Answered: true}), fold, false, true)
-	read, err := readDSHStatus("s1", src)
+	snap, err := readDSHStatus("s1", src)
 	if err != nil {
 		t.Fatal(err)
-	}
-	snap, rows, err := followDSHStatus("s1", 0, 10, src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if snap.Kind != read.Kind || snap.Detail != read.Detail {
-		t.Fatalf("follow=%+v read=%+v", snap, read)
 	}
 	if snap.Kind != ErrorKind || snap.Detail != DetailInterrupted {
-		t.Fatalf("%+v, a killed turn must be interrupted on both surfaces", snap)
-	}
-	if len(rows) != 1 || rows[0].Text != "hi" {
-		t.Fatalf("rows=%+v, the card must keep rendering a killed session", rows)
+		t.Fatalf("%+v, a killed turn must be interrupted", snap)
 	}
 }
 
-// A session whose log vanished is the only not_found the follow path may return,
-// and it must still not silently drop the card to idle.
-func TestFollowMissingLogIsNotFound(t *testing.T) {
+// A session whose log vanished is answered not_found, not idle: an unreadable
+// log is not a finished one.
+func TestMissingLogIsNotFound(t *testing.T) {
 	stubDSHSeams(t, nil, errors.New("no log"), dshHeaderInfo{}, errors.New("no log"))
 	src := verdictSources(answers(Lookup{Answered: true}), DurableOutcome{}, false, true)
-	snap, _, err := followDSHStatus("s1", 0, 10, src)
+	snap, err := readDSHStatus("s1", src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +462,6 @@ func TestPickWriter(t *testing.T) {
 		t.Fatalf("a nil source answered held=%v known=%v", held, known)
 	}
 }
-
 
 func TestProbeDurableObservationsComeFromTheProbeOnly(t *testing.T) {
 	if (Probe{}).outcomeSource() != nil {

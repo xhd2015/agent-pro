@@ -7,16 +7,19 @@ import (
 	"path/filepath"
 	"strings"
 
-	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	"github.com/xhd2015/agent-pro/pkgs/agenttty"
 )
 
 // ReadSource reports one session's activity in the directory it was found in.
 //
 // It is the reader a caller with more than one directory per runner uses. Read
-// and Follow stay the answer for "the runner's own home", so an existing caller
-// keeps its meaning; this one names the directory, which is the only way two
-// Codex trees (or two DSH homes) can be told apart.
+// stays the answer for "the runner's own home", so an existing caller keeps its
+// meaning; this one names the directory, which is the only way two Codex trees
+// (or two DSH homes) can be told apart.
+//
+// Activity only: a transcript is a runner capability (TranscriptReader), never a
+// second return value here. One call answering both was what made a neutral
+// reader own a runner's row format.
 func ReadSource(src Source, sessionID string) (Snapshot, error) {
 	return ProbeForSource(src).ReadSource(src, sessionID)
 }
@@ -52,33 +55,6 @@ func (p Probe) ReadSource(src Source, sessionID string) (Snapshot, error) {
 		return readCodex(homeOr(src, DefaultHome(RunnerCodex)), sessionID)
 	default:
 		return Snapshot{}, fmt.Errorf("unknown runner: %s", src.Runner)
-	}
-}
-
-// FollowSource returns activity plus a transcript tail for one source.
-func FollowSource(src Source, sessionID string, afterSeq int64, tail int) (Snapshot, []dshsessions.TranscriptRow, error) {
-	return ProbeForSource(src).FollowSource(src, sessionID, afterSeq, tail)
-}
-
-// FollowSource returns activity plus a transcript tail for one source.
-func (p Probe) FollowSource(src Source, sessionID string, afterSeq int64, tail int) (Snapshot, []dshsessions.TranscriptRow, error) {
-	src = src.Normalize()
-	if src.Runner == "" {
-		return Snapshot{}, nil, fmt.Errorf("runner is required")
-	}
-	if tail < 0 {
-		return Snapshot{}, nil, fmt.Errorf("tail must be non-negative")
-	}
-	switch src.Runner {
-	case RunnerDSH:
-		snap, rows, err := followDSHStatus(sessionID, afterSeq, tail, dshSourcesOfHome(p, src.Home))
-		return stampHome(snap, src.Home), rows, err
-	case RunnerGrok:
-		return followGrok(homeOr(src, DefaultHome(RunnerGrok)), sessionID, afterSeq, tail)
-	case RunnerCodex:
-		return followCodex(homeOr(src, DefaultHome(RunnerCodex)), sessionID, afterSeq, tail)
-	default:
-		return Snapshot{}, nil, fmt.Errorf("unknown runner: %s", src.Runner)
 	}
 }
 

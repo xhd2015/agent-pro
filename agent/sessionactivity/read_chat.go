@@ -2,17 +2,19 @@ package sessionactivity
 
 import (
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
-	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	groksessions "github.com/xhd2015/agent-pro/agent/grok/sessions"
 )
 
-// chatReader is the per-runner half of a reader for a runner whose history is a
-// chat transcript rather than a folded event log.
+// chatReader is the per-runner half of the activity reader for a runner whose
+// history is a chat transcript rather than a folded event log.
 //
 // Grok and Codex answer the same three questions -- is the process alive, what
 // was the last message, what does the session say about itself -- and the code
-// that turns those into a phase and a transcript is identical. Keeping two copies
-// of that code meant two places for ClassifyChat to be called differently.
+// that turns those into a phase is identical. Keeping two copies of that code
+// meant two places for ClassifyChat to be called differently.
+//
+// It reads activity only. A transcript is a runner capability (TranscriptReader),
+// answered by the runner's own adapter, so nothing here projects rows.
 type chatReader struct {
 	Runner string
 	// Live reports whether the runner's process is still working this session.
@@ -21,8 +23,6 @@ type chatReader struct {
 	Last func(home, sessionID string) (kind, tool string, err error)
 	// Info returns the session's workspace, title and last write.
 	Info func(home, sessionID string) (workspace, title string, updatedAt int64)
-	// Rows returns the whole transcript, in order.
-	Rows func(home, sessionID string) ([]chatLine, error)
 	// Route returns the provider, model and directory the session recorded about
 	// itself. It is separate from Info because a runner may state one half in a
 	// different row than the other, and the row needs both to be honest about
@@ -57,17 +57,6 @@ var grokChat = chatReader{
 			updated = info.UpdatedAt.UnixMilli()
 		}
 		return info.CWD, info.Title, updated
-	},
-	Rows: func(home, sessionID string) ([]chatLine, error) {
-		msgs, err := groksessions.Messages(home, sessionID, &groksessions.MessagesOpts{Limit: 0, LimitSet: true})
-		if err != nil || msgs == nil {
-			return nil, err
-		}
-		out := make([]chatLine, 0, len(msgs.Messages))
-		for _, m := range msgs.Messages {
-			out = append(out, chatLine{Kind: m.Kind, Text: m.Text, Tool: m.Tool, Time: m.Timestamp.UnixMilli()})
-		}
-		return out, nil
 	},
 }
 
@@ -105,18 +94,6 @@ var codexChat = chatReader{
 			return "", "", ""
 		}
 		return msgs.Provider, msgs.Model, msgs.CWD
-	},
-	Rows: func(home, sessionID string) ([]chatLine, error) {
-		msgs, err := codexsessions.Messages(home, sessionID, &codexsessions.MessagesOpts{Limit: 0, LimitSet: true})
-		if err != nil || msgs == nil {
-			return nil, err
-		}
-		out := make([]chatLine, 0, len(msgs.Messages))
-		for _, m := range msgs.Messages {
-			out = append(out, chatLine{Kind: m.Kind, Text: m.Text, Tool: m.Tool,
-				Encrypted: m.Encrypted, Turns: m.Turns, Time: m.Timestamp.UnixMilli()})
-		}
-		return out, nil
 	},
 }
 
@@ -163,31 +140,10 @@ func readChat(r chatReader, home, sessionID string) (Snapshot, error) {
 	return snap, nil
 }
 
-// followChat is readChat plus the transcript, for the same runner.
-func followChat(r chatReader, home, sessionID string, afterSeq int64, tail int) (Snapshot, []dshsessions.TranscriptRow, error) {
-	snap, err := readChat(r, home, sessionID)
-	if err != nil {
-		return Snapshot{}, nil, err
-	}
-	rows, err := r.Rows(home, sessionID)
-	if err != nil {
-		return snap, nil, err
-	}
-	return snap, chatTranscript(rows, afterSeq, tail), nil
-}
-
 func readGrok(home, sessionID string) (Snapshot, error) {
 	return readChat(grokChat, home, sessionID)
 }
 
 func readCodex(home, sessionID string) (Snapshot, error) {
 	return readChat(codexChat, home, sessionID)
-}
-
-func followGrok(home, sessionID string, afterSeq int64, tail int) (Snapshot, []dshsessions.TranscriptRow, error) {
-	return followChat(grokChat, home, sessionID, afterSeq, tail)
-}
-
-func followCodex(home, sessionID string, afterSeq int64, tail int) (Snapshot, []dshsessions.TranscriptRow, error) {
-	return followChat(codexChat, home, sessionID, afterSeq, tail)
 }
