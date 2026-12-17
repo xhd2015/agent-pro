@@ -28,7 +28,7 @@ const RunnerKind = "codex"
 type Adapter struct {
 	src      sessiondata.Source
 	activity sessionadapter.ActivityFunc
-	snapshot sessionadapter.SnapshotFunc
+	fold     sessionadapter.FoldFunc
 	mu       sync.Mutex
 	cursors  map[string]*codexsessions.ActivityCursor
 }
@@ -43,8 +43,8 @@ const activityCursorsMax = 4096
 // SetActivity installs the caller's activity reader.
 func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn }
 
-// SetSnapshot installs the caller's folded-state reader.
-func (a *Adapter) SetSnapshot(fn sessionadapter.SnapshotFunc) { a.snapshot = fn }
+// SetFold installs the caller's folded-record reader.
+func (a *Adapter) SetFold(fn sessionadapter.FoldFunc) { a.fold = fn }
 
 // titleRPCTimeout bounds one app-server round trip. The name read and the
 // rename are metadata operations on a local socket; a daemon that cannot answer
@@ -66,8 +66,8 @@ func (a *Adapter) Title(ctx context.Context, sessionID string) (string, error) {
 	if name, ok := a.appServerTitle(ctx, sessionID); ok {
 		return name, nil
 	}
-	if a.snapshot != nil {
-		if snap, ok := a.snapshot(a.src, sessionID); ok {
+	if a.fold != nil {
+		if snap, ok := a.fold(a.src, sessionID); ok {
 			return CodexTitle(snap), nil
 		}
 	}
@@ -126,14 +126,25 @@ func (a *Adapter) Usage(ctx context.Context, sessionID string) (sessionusage.Sna
 	if err := ctx.Err(); err != nil {
 		return sessionusage.Snapshot{}, err
 	}
-	if a.snapshot == nil {
+	if a.fold == nil {
 		return sessionusage.Snapshot{}, nil
 	}
-	snapshot, ok := a.snapshot(a.src, sessionID)
+	snapshot, ok := a.fold(a.src, sessionID)
 	if !ok {
 		return sessionusage.Snapshot{}, nil
 	}
 	return usageSnapshot(snapshot), nil
+}
+
+// Facts answers the folded facts this adapter can project. Codex keeps its turn
+// state in its own thread store, not in a fold, so it answers no row facts; a
+// caller reads them as "no evidence", the same answer an unfurled transcript
+// gives.
+func (a *Adapter) Facts(ctx context.Context, sessionID string) (sessiondata.SessionFacts, error) {
+	if err := ctx.Err(); err != nil {
+		return sessiondata.SessionFacts{}, err
+	}
+	return sessiondata.SessionFacts{SessionID: sessionID}, nil
 }
 
 // Activity answers this session's Codex activity snapshot. The installed
@@ -264,9 +275,9 @@ func codexTitle() consumers.Consumer {
 }
 
 // CodexTitle reads a Codex session's folded name.
-func CodexTitle(snap consumers.Snapshot) string {
+func CodexTitle(snap sessiondata.FoldSnapshot) string {
 	var state codexTitleState
-	if !snap.Value(CodexTitleID, &state) {
+	if !ValueOf(snap, CodexTitleID, &state) {
 		return ""
 	}
 	return state.Title

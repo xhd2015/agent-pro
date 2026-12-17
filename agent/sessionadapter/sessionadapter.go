@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionstats"
 	"github.com/xhd2015/agent-pro/agent/sessionusage"
@@ -139,10 +138,19 @@ type TranscriptSearcher interface {
 // no runner knowledge of its own.
 type ActivityFunc func(src sessiondata.Source, sessionID string) (sessiondata.Snapshot, error)
 
-// SnapshotFunc answers the folded consumer state of one source's session.
-// Adaptors that project folded facts (usage, permission, context) are handed
-// this reader by the registry, so the bus stays owned by the caller.
-type SnapshotFunc func(src sessiondata.Source, sessionID string) (consumers.Snapshot, bool)
+// FoldFunc answers the folded record of one source's session in the neutral
+// FoldSnapshot shape. Adaptors that project folded facts (facts, usage, title)
+// are handed this reader by the registry, so the bus stays owned by the caller
+// and no runner's own snapshot type crosses this interface.
+type FoldFunc func(src sessiondata.Source, sessionID string) (sessiondata.FoldSnapshot, bool)
+
+// FactsReader is the liveness and row-fact capability: what the runner's fold
+// knows about one session right now, in neutral facts a reader paints without
+// touching the runner's storage. A runner whose logs are not folded answers the
+// facts it has, which may be none.
+type FactsReader interface {
+	Facts(ctx context.Context, sessionID string) (sessiondata.SessionFacts, error)
+}
 
 // TitleReader is the naming capability: the name a runner's session carries
 // right now, as the runner's own storage holds it.
@@ -186,9 +194,9 @@ type activitySetter interface {
 	SetActivity(fn ActivityFunc)
 }
 
-// snapshotSetter is the same optional half for the folded-state reader.
-type snapshotSetter interface {
-	SetSnapshot(fn SnapshotFunc)
+// foldSetter is the same optional half for the folded-record reader.
+type foldSetter interface {
+	SetFold(fn FoldFunc)
 }
 
 // Factory builds the adapter for one runner kind.

@@ -11,17 +11,17 @@ import (
 )
 
 // titleSnapshot is a folded snapshot carrying only the shared title consumer.
-func titleSnapshot(t *testing.T, title string) sessionadapter.SnapshotFunc {
+func titleSnapshot(t *testing.T, title string) sessionadapter.FoldFunc {
 	t.Helper()
-	var snap consumers.Snapshot
+	var snap sessiondata.FoldSnapshot
 	if title != "" {
 		raw, err := json.Marshal(map[string]any{"title": title})
 		if err != nil {
 			t.Fatal(err)
 		}
-		snap = consumers.Snapshot{Values: map[string][]byte{consumers.TitleID: raw}}
+		snap = sessiondata.FoldSnapshot{Values: map[string]json.RawMessage{consumers.TitleID: raw}}
 	}
-	return func(sessiondata.Source, string) (consumers.Snapshot, bool) {
+	return func(sessiondata.Source, string) (sessiondata.FoldSnapshot, bool) {
 		return snap, true
 	}
 }
@@ -34,13 +34,13 @@ func TestDSHTitleReadsTheTitleFold(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := adapter.(*Adapter)
-	a.snapshot = titleSnapshot(t, "Fold title")
+	a.fold = titleSnapshot(t, "Fold title")
 	got, err := a.Title(context.Background(), "s-1")
 	if err != nil || got != "Fold title" {
 		t.Fatalf("title=%q err=%v", got, err)
 	}
 	// A snapshot with no title fold answer is "no name", not a read failure.
-	a.snapshot = titleSnapshot(t, "")
+	a.fold = titleSnapshot(t, "")
 	got, err = a.Title(context.Background(), "s-1")
 	if err != nil || got != "" {
 		t.Fatalf("empty title=%q err=%v", got, err)

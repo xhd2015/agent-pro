@@ -51,10 +51,10 @@ type Options struct {
 	// Activity is the reader every adapter answers Activity through. Empty
 	// leaves each adapter its own default.
 	Activity ActivityFunc
-	// Snapshot is the folded-state reader adapters project usage, permission
-	// and context from. Empty leaves an adapter that needs it unable to answer
-	// those capabilities.
-	Snapshot SnapshotFunc
+	// Fold is the folded-record reader adapters project facts, usage and title
+	// from. Empty leaves an adapter that needs it unable to answer those
+	// capabilities.
+	Fold FoldFunc
 	// SetTitle is the runner-side rename transport for adapters that take one.
 	// It is handed to each adapter that installs a title writer; an adapter that
 	// owns its own transport (Codex's app-server) ignores it.
@@ -77,7 +77,7 @@ type Registry struct {
 	factories map[string]Factory
 	adapters  map[string]Adapter
 	activity  ActivityFunc
-	snapshot  SnapshotFunc
+	fold      FoldFunc
 	setTitle  TitleWriterFunc
 
 	consumerSets    map[string][]consumers.Consumer
@@ -94,7 +94,7 @@ func New(opts Options) (*Registry, error) {
 		factories: make(map[string]Factory, len(opts.Factories)),
 		adapters:  map[string]Adapter{},
 		activity:  opts.Activity,
-		snapshot:  opts.Snapshot,
+		fold:      opts.Fold,
 		setTitle:  opts.SetTitle,
 		warmer:    sessiontranscript.NewWarmer(opts.Warm),
 	}
@@ -189,9 +189,9 @@ func (r *Registry) Adapter(sourceID string) (Adapter, error) {
 			setter.SetActivity(r.activity)
 		}
 	}
-	if r.snapshot != nil {
-		if setter, ok := adapter.(snapshotSetter); ok {
-			setter.SetSnapshot(r.snapshot)
+	if r.fold != nil {
+		if setter, ok := adapter.(foldSetter); ok {
+			setter.SetFold(r.fold)
 		}
 	}
 	if r.setTitle != nil {
@@ -201,6 +201,22 @@ func (r *Registry) Adapter(sourceID string) (Adapter, error) {
 	}
 	r.adapters[id] = adapter
 	return adapter, nil
+}
+
+// Facts answers one session's folded facts through the adapter that owns it: the
+// one call a reader makes for the liveness, the tail and the outcome of a
+// session. A runner without the capability answers ErrUnsupportedRunner, which a
+// caller reads as "no evidence" rather than as an empty session.
+func (r *Registry) Facts(ctx context.Context, sourceID, sessionID string) (sessiondata.SessionFacts, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.SessionFacts{}, err
+	}
+	reader, ok := adapter.(FactsReader)
+	if !ok {
+		return sessiondata.SessionFacts{}, fmt.Errorf("%w: facts for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return reader.Facts(ctx, sessionID)
 }
 
 // ConsumerSets returns the runner-owned fold sets, keyed by runner kind. The

@@ -5,6 +5,7 @@ import (
 
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
@@ -57,17 +58,31 @@ func codexUsage() consumers.Consumer {
 }
 
 // codexUsageOf reads the folded Codex usage for one snapshot.
-func codexUsageOf(snap consumers.Snapshot) codexUsageState {
+func codexUsageOf(snap sessiondata.FoldSnapshot) codexUsageState {
 	var state codexUsageState
-	_ = snap.Value(CodexUsageID, &state)
+	_ = ValueOf(snap, CodexUsageID, &state)
 	return state
+}
+
+// ValueOf decodes one consumer's state out of a fold snapshot, the way
+// Snapshot.Value did: an absent id or an undecodable state is false.
+func ValueOf(snap sessiondata.FoldSnapshot, id string, dest any) bool {
+	raw, ok := snap.Values[id]
+	if !ok || len(raw) == 0 {
+		return false
+	}
+	return json.Unmarshal(raw, dest) == nil
 }
 
 // usageSnapshot projects the Codex usage fold and the shared stats fold (which
 // counts the turns) onto the neutral snapshot.
-func usageSnapshot(snap consumers.Snapshot) sessionusage.Snapshot {
+func usageSnapshot(snap sessiondata.FoldSnapshot) sessionusage.Snapshot {
 	state := codexUsageOf(snap)
-	turns := int(snap.Stats().Turns)
+	turns := 0
+	var stats consumers.StatsState
+	if ValueOf(snap, consumers.StatsID, &stats) {
+		turns = int(stats.Turns)
+	}
 	if state.BilledInput == 0 && state.CacheRead == 0 && state.Tokens == 0 &&
 		state.ContextUsed == 0 && state.ContextWindow == 0 && turns == 0 {
 		return sessionusage.Snapshot{}

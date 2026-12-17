@@ -5,9 +5,10 @@ import (
 	"testing"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
-func usageSnapshot(t *testing.T, stats consumers.StatsState, state dshContextState) consumers.Snapshot {
+func usageSnapshot(t *testing.T, stats consumers.StatsState, state dshContextState) sessiondata.FoldSnapshot {
 	t.Helper()
 	statsRaw, err := json.Marshal(stats)
 	if err != nil {
@@ -17,7 +18,7 @@ func usageSnapshot(t *testing.T, stats consumers.StatsState, state dshContextSta
 	if err != nil {
 		t.Fatal(err)
 	}
-	return consumers.Snapshot{Values: map[string][]byte{
+	return sessiondata.FoldSnapshot{Values: map[string]json.RawMessage{
 		consumers.StatsID: statsRaw,
 		ContextID:         contextRaw,
 	}}
@@ -70,7 +71,7 @@ func TestUsageEmptyWhenTheFoldHasNotReachedIt(t *testing.T) {
 	if got := Usage(usageSnapshot(t, consumers.StatsState{}, dshContextState{})); !got.Empty() {
 		t.Fatalf("empty snapshot = %+v", got)
 	}
-	if got := Usage(consumers.Snapshot{}); !got.Empty() {
+	if got := Usage(sessiondata.FoldSnapshot{}); !got.Empty() {
 		t.Fatalf("absent snapshot = %+v", got)
 	}
 }

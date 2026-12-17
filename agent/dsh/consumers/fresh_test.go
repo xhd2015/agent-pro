@@ -3,6 +3,7 @@ package consumers
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/sessions"
 )
@@ -10,6 +11,11 @@ import (
 // Fresh is the difference between "the fold reached the end of what I read" and
 // "what I read is still the log": an append leaves CaughtUp true and Fresh false.
 func TestPeekFreshOnlyWhileTheLogIsUnchanged(t *testing.T) {
+	// The window is what makes a scan pay one stat per session instead of one
+	// per reader; this case is about the answer, not the window, so it asks
+	// with the window closed.
+	peekStatWindow = 0
+	t.Cleanup(func() { peekStatWindow = time.Second })
 	f := newFixture(t)
 	path := f.plain("session-fresh", headerAt("session-fresh", 4)+
 		row("user/message", 1, `{"content":[{"type":"text","text":"hi"}]}`))
@@ -171,5 +177,46 @@ func TestDropConsumerForcesAReplay(t *testing.T) {
 	}
 	if !replayed.Fresh {
 		t.Fatalf("replay is not fresh: %+v", replayed)
+	}
+}
+
+// The window is the cost, and it is a window, not a cache with no end: a peek
+// inside it answers the identity the last stat saw, and a peek after it notices
+// the write. The reader that needs a truthful size (a sync) never reads the memo.
+func TestPeekTrustsTheStatWindow(t *testing.T) {
+	previous := peekStatWindow
+	peekStatWindow = time.Hour
+	t.Cleanup(func() { peekStatWindow = previous })
+
+	f := newFixture(t)
+	path := f.plain("session-window", headerAt("session-window", 4)+
+		row("user/message", 1, `{"content":[{"type":"text","text":"hi"}]}`))
+	bus := f.bus(Options{})
+	synced, err := bus.Sync("session-window")
+	if err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	appendBytes(t, path, []byte(row("assistant/message", 2,
+		`{"message":{"content":[{"type":"text","text":"yo"}]}}`)))
+
+	inside, ok := bus.Peek("session-window")
+	if !ok || !inside.Fresh || !inside.Modified.Equal(synced.Modified) {
+		t.Fatalf("a peek inside the window stat'ed again: %+v", inside)
+	}
+
+	peekStatWindow = 0
+	after, ok := bus.Peek("session-window")
+	if !ok || after.Fresh || !after.Modified.After(synced.Modified) {
+		t.Fatalf("a peek after the window answered the old identity: %+v", after)
+	}
+
+	// And a sync always stats for itself: the memo cannot make it skip an append.
+	if _, err := bus.Sync("session-window"); err != nil {
+		t.Fatalf("resync: %v", err)
+	}
+	peekStatWindow = time.Hour
+	resynced, ok := bus.Peek("session-window")
+	if !ok || !resynced.Fresh {
+		t.Fatalf("the sync did not refresh the memo: %+v", resynced)
 	}
 }

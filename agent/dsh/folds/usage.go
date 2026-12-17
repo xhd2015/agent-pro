@@ -2,6 +2,7 @@ package folds
 
 import (
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
@@ -12,13 +13,13 @@ import (
 //
 // A session the fold has not reached reports an empty snapshot, which is the
 // same "nothing to show" the footer draws as absent rather than as zero.
-func Usage(snapshot consumers.Snapshot) sessionusage.Snapshot {
-	state := snapshot.Stats()
-	if state.Empty() {
+func Usage(snapshot sessiondata.FoldSnapshot) sessionusage.Snapshot {
+	var state consumers.StatsState
+	if !ValueOf(snapshot, consumers.StatsID, &state) || state.Empty() {
 		return sessionusage.Snapshot{}
 	}
 	var context dshContextState
-	snapshot.Value(ContextID, &context)
+	ValueOf(snapshot, ContextID, &context)
 
 	used := context.Used(state.LastPromptTokens)
 	tools, system, messages := context.ToolsTokens, context.SystemTokens, context.MessageTokens(state.LastPromptTokens)

@@ -14,7 +14,6 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/xhd2015/agent-pro/agent/codex/appserver"
-	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
@@ -115,14 +114,14 @@ func shortHome(t *testing.T) string {
 	return home
 }
 
-func titleSnapshot(t *testing.T, title string) sessionadapter.SnapshotFunc {
+func titleSnapshot(t *testing.T, title string) sessionadapter.FoldFunc {
 	t.Helper()
 	raw, err := json.Marshal(codexTitleState{Title: title})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return func(sessiondata.Source, string) (consumers.Snapshot, bool) {
-		return consumers.Snapshot{Values: map[string][]byte{CodexTitleID: raw}}, true
+	return func(sessiondata.Source, string) (sessiondata.FoldSnapshot, bool) {
+		return sessiondata.FoldSnapshot{Values: map[string]json.RawMessage{CodexTitleID: raw}}, true
 	}
 }
 
@@ -136,7 +135,7 @@ func TestCodexTitleReadsTheAppServerNameAndFallsBackToTheFold(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := adapter.(*Adapter)
-	a.snapshot = titleSnapshot(t, "Fold name")
+	a.fold = titleSnapshot(t, "Fold name")
 
 	ctx := context.Background()
 	got, err := a.Title(ctx, "thread-1")
@@ -151,7 +150,7 @@ func TestCodexTitleReadsTheAppServerNameAndFallsBackToTheFold(t *testing.T) {
 		t.Fatal(err)
 	}
 	noAdapter := noDaemon.(*Adapter)
-	noAdapter.snapshot = titleSnapshot(t, "Fold name")
+	noAdapter.fold = titleSnapshot(t, "Fold name")
 	got, err = noAdapter.Title(ctx, "thread-1")
 	if err != nil || got != "Fold name" {
 		t.Fatalf("without app-server: title=%q err=%v, want the fold name", got, err)
@@ -201,7 +200,7 @@ func TestCodexSetTitleWithoutAppServerFailsAndTheFoldStillReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := adapter.(*Adapter)
-	a.snapshot = titleSnapshot(t, "Fold name")
+	a.fold = titleSnapshot(t, "Fold name")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := a.SetTitle(ctx, "thread-1", "Renamed"); err == nil {

@@ -179,6 +179,11 @@ type Bus struct {
 
 	mu      sync.Mutex
 	records map[string]*record
+	// peekStats memoizes the artifact stat a Peek just took, so a scan that
+	// probes one session from several readers does not stat its log once per
+	// reader. A sync always stats truthfully and refreshes this entry, so the
+	// window only delays noticing a write that happened after the last fold.
+	peekStats map[string]peekStat
 
 	// latest is the snapshot each session last finished a Sync with. Peek reads
 	// it instead of the record so it never takes the session lock, which a cold
@@ -346,7 +351,7 @@ func (b *Bus) Peek(id string) (Snapshot, bool) {
 		b.remember(id, rec)
 		snap = rec.snapshot(0, 0, 0)
 	}
-	ref, err := b.log.StatLog(id)
+	ref, err := b.statForPeek(id)
 	if err != nil || ref.Path != snap.ArtifactPath || ref.FormatVersion != snap.FormatVersion {
 		return Snapshot{}, false
 	}
@@ -356,6 +361,49 @@ func (b *Bus) Peek(id string) (Snapshot, bool) {
 	snap.Modified = time.Unix(0, ref.ModTimeUnixNano)
 	snap.Fresh = snap.CaughtUp && ref.Size == snap.Size && ref.ModTimeUnixNano == foldedAt.UnixNano()
 	return snap, true
+}
+
+// peekStatWindow bounds how long one session's artifact stat is trusted by a
+// peek. The board polls every few seconds, so a window below one poll keeps a
+// single scan from paying the same lstat once per reader while a write made
+// since the last fold is still noticed on the next one. It is a variable so a
+// test can pin it to zero instead of waiting.
+var peekStatWindow = time.Second
+
+// peekStat is one session's memoized artifact identity.
+type peekStat struct {
+	at  time.Time
+	ref sessions.LogRef
+}
+
+// statForPeek answers a session's artifact identity from the memo while it is
+// inside the window, and stats the log otherwise. The memo is only ever filled
+// from a stat this bus itself took: a sync or a previous peek. Nothing here
+// reads a byte of the log.
+func (b *Bus) statForPeek(id string) (sessions.LogRef, error) {
+	b.mu.Lock()
+	if entry, ok := b.peekStats[id]; ok && time.Since(entry.at) < peekStatWindow {
+		b.mu.Unlock()
+		return entry.ref, nil
+	}
+	b.mu.Unlock()
+	ref, err := b.log.StatLog(id)
+	b.noteStat(id, ref, err)
+	return ref, err
+}
+
+// noteStat records what a stat just answered, so the next peek in this window
+// answers the same identity without asking the filesystem again.
+func (b *Bus) noteStat(id string, ref sessions.LogRef, err error) {
+	if err != nil {
+		return
+	}
+	b.mu.Lock()
+	if b.peekStats == nil || len(b.peekStats) > 4096 {
+		b.peekStats = map[string]peekStat{}
+	}
+	b.peekStats[id] = peekStat{at: time.Now(), ref: ref}
+	b.mu.Unlock()
 }
 
 // Sync brings one session up to date and returns its consumers' state.
@@ -398,6 +446,7 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 		}
 	}
 	ref, err := b.log.StatLog(id)
+	b.noteStat(id, ref, err)
 	if err != nil {
 		b.counters.errors.Add(1)
 		if rec != nil {
@@ -561,6 +610,7 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 func (b *Bus) finishSnapshot(rec *record, readBytes, folded, skipped int64) Snapshot {
 	snap := rec.snapshot(readBytes, folded, skipped)
 	ref, err := b.log.StatLog(rec.SessionID)
+	b.noteStat(rec.SessionID, ref, err)
 	if err != nil {
 		return snap
 	}
@@ -731,6 +781,7 @@ func (b *Bus) remember(id string, rec *record) {
 func (b *Bus) forget(id string) {
 	b.mu.Lock()
 	delete(b.records, id)
+	delete(b.peekStats, id)
 	b.mu.Unlock()
 	b.latest.Delete(id)
 }

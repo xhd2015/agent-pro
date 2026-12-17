@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func expireInspectIndex() {
@@ -195,5 +196,43 @@ func TestLookupFindsSessionCreatedAfterTheIndex(t *testing.T) {
 	}
 	if n := InspectIndexBuilds.Load(); n != before {
 		t.Fatalf("second read rebuilt the index")
+	}
+}
+
+// An aged index still answers a probe. The probe path (StatLog and the facts a
+// reader paints) asks for a session it already holds a binding for, so the TTL
+// expiring must not turn the next poll into a walk of the whole root: a known
+// entry is where the log was and the stat the caller takes next decides the
+// rest, and a missed id resolves against its own directory.
+func TestAgedIndexStillAnswersProbes(t *testing.T) {
+	ResetInspectCache()
+	root := t.TempDir()
+	store := Store{Root: root}
+	put(t, root, "s-known", "session.v3.jsonl", header("s-known"))
+	if _, err := store.lookupArtifact("s-known"); err != nil {
+		t.Fatal(err)
+	}
+	before := InspectIndexBuilds.Load()
+	inspectMemo.mu.Lock()
+	inspectMemo.byRoot[root].at = time.Now().Add(-2 * inspectIndexTTL)
+	inspectMemo.mu.Unlock()
+	put(t, root, "s-fresh", "session.v3.jsonl", header("s-fresh"))
+
+	got, err := store.lookupArtifact("s-known")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(got.path, "s-known/session.v3.jsonl") {
+		t.Fatalf("aged hit resolved %q", got.path)
+	}
+	fresh, err := store.lookupArtifact("s-fresh")
+	if err != nil {
+		t.Fatalf("aged miss must resolve its own directory: %v", err)
+	}
+	if !strings.HasSuffix(fresh.path, "s-fresh/session.v3.jsonl") {
+		t.Fatalf("aged miss resolved %q", fresh.path)
+	}
+	if n := InspectIndexBuilds.Load(); n != before {
+		t.Fatalf("an aged index walk rebuilt %d times; want 0", n-before)
 	}
 }

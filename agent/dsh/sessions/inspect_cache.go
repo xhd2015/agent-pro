@@ -123,8 +123,13 @@ func (s *Store) lookupArtifact(id string) (artifact, error) {
 	// pinned backend does not hold (recorded against another home, or since
 	// deleted), and rebuilding for each of them made one board load scan the
 	// sessions root scores of times.
-	idx, fresh := s.freshArtifactIndexLocked()
-	if !fresh {
+	// An aged index still answers both ways, so a probe does not re-walk the
+	// root when the TTL expires: a hit is where the log was and the stat the
+	// caller takes next decides whether it still is, and an unknown id is
+	// resolved against its own directory below. The walk belongs to a listing
+	// (EnsureIndex) and to the explicit Refresh, not to one session's probe.
+	idx := s.storedArtifactIndexLocked()
+	if idx == nil {
 		built, err := s.buildArtifactIndex()
 		if err != nil {
 			return artifact{}, err
@@ -211,6 +216,13 @@ func (s *Store) findArtifactOnDisk(idx *inspectIndex, id string) (artifact, bool
 		return *selected, true
 	}
 	return artifact{}, false
+}
+
+// storedArtifactIndexLocked answers this root's memoized index however old it
+// is. Its age is reported separately (freshArtifactIndexLocked) for the callers
+// that need "a miss against this index is proof of absence".
+func (s *Store) storedArtifactIndexLocked() *inspectIndex {
+	return inspectMemo.byRoot[s.Root]
 }
 
 // freshArtifactIndex returns the memoized index for this root while it may be

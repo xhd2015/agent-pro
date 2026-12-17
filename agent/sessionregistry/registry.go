@@ -2,12 +2,14 @@ package sessionregistry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
 	codexsessionsource "github.com/xhd2015/agent-pro/agent/codex/sessionsource"
@@ -15,6 +17,7 @@ import (
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	sessionsource "github.com/xhd2015/agent-pro/agent/dsh/sessionsource"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionstore"
 )
 
@@ -476,47 +479,108 @@ func (r *Registry) Bus(sourceID string) (*consumers.Bus, error) {
 	return entry.bus, nil
 }
 
-// Peek answers from a fold this process already caught up, and never reads the
-// log. It is Registry.Fold for one session, and the answer is the same one
-// every other caller of that directory sees.
-func (r *Registry) Peek(sourceID, sessionID string) (consumers.Snapshot, bool) {
+// Fold answers one session's folded record in the neutral FoldSnapshot shape,
+// and never reads the log. It is the read every adapter projects facts, usage
+// and titles from: the bus records stay inside this package, and a caller that
+// needs a fact asks for the fact, not for a runner's own snapshot.
+func (r *Registry) Fold(sourceID, sessionID string) (sessiondata.FoldSnapshot, bool) {
 	entry, err := r.entryFor(sourceID)
 	if err != nil {
-		return consumers.Snapshot{}, false
+		return sessiondata.FoldSnapshot{}, false
 	}
-	return entry.bus.Peek(sessionID)
+	snap, ok := entry.bus.Peek(sessionID)
+	if !ok {
+		return sessiondata.FoldSnapshot{}, false
+	}
+	return FoldSnapshotOf(snap), true
 }
 
-// SnapshotFor answers the folded record of one source's session for a consumer
-// that reads folded facts. It is a peek: it never starts a fold or a write, so
-// a read cannot outlive the caller that asked. The lease and the cache record
-// stay inside this package: callers get a snapshot, never a path or a revision.
-func (r *Registry) SnapshotFor(sourceID string, sessionID string) (consumers.Snapshot, bool) {
-	entry, err := r.entryFor(sourceID)
-	if err != nil {
-		return consumers.Snapshot{}, false
-	}
-	return entry.bus.Peek(sessionID)
-}
-
-// SnapshotForHome is SnapshotFor addressed by (runner kind, directory): an
-// adapter's Source carries those, and a caller that only has the adapter
-// address still asks through this package's own source table.
-func (r *Registry) SnapshotForHome(runner, home, sessionID string) (consumers.Snapshot, bool) {
+// FoldForHome is Fold addressed by (runner kind, directory): an adapter's Source
+// carries those, and a caller that only has the adapter address still asks
+// through this package's own source table.
+func (r *Registry) FoldForHome(runner, home, sessionID string) (sessiondata.FoldSnapshot, bool) {
 	runner = strings.ToLower(strings.TrimSpace(runner))
 	home = strings.TrimSpace(home)
 	if r == nil || sessionID == "" {
-		return consumers.Snapshot{}, false
+		return sessiondata.FoldSnapshot{}, false
 	}
 	for _, src := range r.Sources() {
 		if src.Runner != runner {
 			continue
 		}
 		if home == "" || sessionactivity.SameDir(src.Home, home) {
-			return r.SnapshotFor(src.ID, sessionID)
+			return r.Fold(src.ID, sessionID)
 		}
 	}
-	return consumers.Snapshot{}, false
+	return sessiondata.FoldSnapshot{}, false
+}
+
+// RefreshSession brings one session's folds up to date now and answers the
+// record it reached. It is the explicit read for a caller that already asked
+// whether a record was fresh and was told it was not. Refresh (no session) is
+// the other read: it rebuilds a whole source's listing.
+func (r *Registry) RefreshSession(sourceID, sessionID string) (sessiondata.FoldSnapshot, error) {
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return sessiondata.FoldSnapshot{}, err
+	}
+	snap, err := entry.bus.Sync(sessionID)
+	if err != nil {
+		return sessiondata.FoldSnapshot{}, err
+	}
+	return FoldSnapshotOf(snap), nil
+}
+
+// RefreshAll brings many sessions of one source up to date in one pass -- one
+// stream per log, every consumer advancing together -- and answers each
+// session's record. Failures are left out: one unreadable session must not fail
+// a listing.
+func (r *Registry) RefreshAll(sourceID string, ids []string) map[string]sessiondata.FoldSnapshot {
+	out := make(map[string]sessiondata.FoldSnapshot, len(ids))
+	if len(ids) == 0 {
+		return out
+	}
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return out
+	}
+	for id, snap := range entry.bus.SyncAll(ids) {
+		out[id] = FoldSnapshotOf(snap)
+	}
+	return out
+}
+
+// FoldSnapshotOf projects one folded record onto the neutral snapshot: the
+// liveness and clock the fold reached, the name it folded, and the raw state of
+// each consumer keyed by its own id. A runner adapter reads its own consumers
+// out of Values; nothing else interprets them.
+func FoldSnapshotOf(snap consumers.Snapshot) sessiondata.FoldSnapshot {
+	out := sessiondata.FoldSnapshot{
+		SessionID:   snap.SessionID,
+		Title:       snap.Title(),
+		CaughtUp:    snap.CaughtUp,
+		Fresh:       snap.Fresh,
+		Size:        snap.Size,
+		LastSeq:     snap.LastSeq,
+		LastEventAt: timeMillis(snap.LastEvent),
+		ModifiedAt:  timeMillis(snap.Modified),
+	}
+	if len(snap.Values) > 0 {
+		out.Values = make(map[string]json.RawMessage, len(snap.Values))
+		for id, raw := range snap.Values {
+			out.Values[id] = json.RawMessage(raw)
+		}
+	}
+	return out
+}
+
+// timeMillis is a time in Unix milliseconds, and zero for an absent one: a
+// fold that has seen no row must not report the epoch.
+func timeMillis(at time.Time) int64 {
+	if at.IsZero() {
+		return 0
+	}
+	return at.UnixMilli()
 }
 
 // Built reports whether the entry of a source already exists, without building
@@ -530,19 +594,6 @@ func (r *Registry) Built(sourceID string) bool {
 	defer r.mu.Unlock()
 	_, ok := r.entries[sourceID]
 	return ok
-}
-
-// Fold syncs the shared folds for one source's sessions and returns the raw
-// snapshots. A caller that owns a fold reads its state from here.
-func (r *Registry) Fold(sourceID string, sessionIDs []string) map[string]consumers.Snapshot {
-	if len(sessionIDs) == 0 {
-		return nil
-	}
-	entry, err := r.entryFor(sourceID)
-	if err != nil {
-		return nil
-	}
-	return entry.bus.SyncAll(sessionIDs)
 }
 
 // EntryErrors reports, per source id, why it could not be opened. Sources that

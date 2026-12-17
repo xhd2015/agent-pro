@@ -27,7 +27,7 @@ const RunnerKind = "dsh"
 type Adapter struct {
 	src         sessiondata.Source
 	activity    sessionadapter.ActivityFunc
-	snapshot    sessionadapter.SnapshotFunc
+	fold        sessionadapter.FoldFunc
 	titleWriter sessionadapter.TitleWriterFunc
 	stores      storeCache
 }
@@ -52,8 +52,8 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivi
 // SetActivity installs the caller's activity reader.
 func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn }
 
-// SetSnapshot installs the caller's folded-state reader.
-func (a *Adapter) SetSnapshot(fn sessionadapter.SnapshotFunc) { a.snapshot = fn }
+// SetFold installs the caller's folded-record reader.
+func (a *Adapter) SetFold(fn sessionadapter.FoldFunc) { a.fold = fn }
 
 // SetTitleWriter installs the caller's rename transport. DSH's rename is a web
 // RPC whose endpoint and credentials the caller owns, so the transport is
@@ -67,14 +67,14 @@ func (a *Adapter) Title(ctx context.Context, sessionID string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if a.snapshot == nil {
+	if a.fold == nil {
 		return "", nil
 	}
-	snap, ok := a.snapshot(a.src, sessionID)
+	snap, ok := a.fold(a.src, sessionID)
 	if !ok {
 		return "", nil
 	}
-	return strings.TrimSpace(snap.Title()), nil
+	return strings.TrimSpace(snap.Title), nil
 }
 
 // SetTitle renames the session at the runner through the injected transport.
@@ -103,14 +103,34 @@ func (a *Adapter) Usage(ctx context.Context, sessionID string) (sessionusage.Sna
 	if err := ctx.Err(); err != nil {
 		return sessionusage.Snapshot{}, err
 	}
-	if a.snapshot == nil {
+	if a.fold == nil {
 		return sessionusage.Snapshot{}, nil
 	}
-	snapshot, ok := a.snapshot(a.src, sessionID)
+	snapshot, ok := a.fold(a.src, sessionID)
 	if !ok {
 		return sessionusage.Snapshot{}, nil
 	}
 	return folds.Usage(snapshot), nil
+}
+
+// Facts answers the session's folded facts -- its liveness, its message tail and
+// its turn outcome -- as the neutral projection a reader paints.
+//
+// A session the bus holds no record for answers an empty fact set rather than an
+// error: "not folded yet" is a state a row draws, not a failure of the read. The
+// caller decides whether to ask for a fold; nothing here reads the log.
+func (a *Adapter) Facts(ctx context.Context, sessionID string) (sessiondata.SessionFacts, error) {
+	if err := ctx.Err(); err != nil {
+		return sessiondata.SessionFacts{}, err
+	}
+	if a.fold == nil {
+		return sessiondata.SessionFacts{}, nil
+	}
+	snapshot, ok := a.fold(a.src, sessionID)
+	if !ok {
+		return sessiondata.SessionFacts{SessionID: sessionID}, nil
+	}
+	return folds.Facts(snapshot), nil
 }
 
 type factory struct{}

@@ -5,10 +5,11 @@ import (
 	"testing"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
-func usageTestSnapshot(t *testing.T, turns int64, state codexUsageState) consumers.Snapshot {
+func usageTestSnapshot(t *testing.T, turns int64, state codexUsageState) sessiondata.FoldSnapshot {
 	t.Helper()
 	stateRaw, err := json.Marshal(state)
 	if err != nil {
@@ -18,7 +19,7 @@ func usageTestSnapshot(t *testing.T, turns int64, state codexUsageState) consume
 	if err != nil {
 		t.Fatal(err)
 	}
-	return consumers.Snapshot{Values: map[string][]byte{
+	return sessiondata.FoldSnapshot{Values: map[string]json.RawMessage{
 		CodexUsageID:      stateRaw,
 		consumers.StatsID: statsRaw,
 	}}
