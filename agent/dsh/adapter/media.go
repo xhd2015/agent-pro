@@ -360,7 +360,11 @@ func openMediaStore(home string) (*dshsessions.Store, error) {
 
 // Image answers one image of a projected message row, from its attachment or
 // its inline event block.
-func (a *Adapter) Image(sessionID string, seq int64, index int) ([]byte, string, bool, error) {
+func (a *Adapter) Image(sessionID string, row sessiondata.RowID, index int) ([]byte, string, bool, error) {
+	seq, ok := seqOfRow(row)
+	if !ok {
+		return nil, "", false, nil
+	}
 	return dshSessionImageAt(a.src.Home, sessionID, seq, index)
 }
 
@@ -370,7 +374,11 @@ func (a *Adapter) Attachment(digest string) (string, []byte, bool) {
 }
 
 // RowAt finds one projected message row by seq within the image scan budget.
-func (a *Adapter) RowAt(sessionID string, seq int64) (sessiondata.Message, bool, error) {
+func (a *Adapter) RowAt(sessionID string, row sessiondata.RowID) (sessiondata.Message, bool, error) {
+	seq, ok := seqOfRow(row)
+	if !ok {
+		return sessiondata.Message{}, false, nil
+	}
 	store, err := a.stores.open(a.src.Home)
 	if err != nil {
 		return sessiondata.Message{}, false, err

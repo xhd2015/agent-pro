@@ -45,11 +45,11 @@ func TestDSHAdapterTranscriptPagesAndReportsTruncated(t *testing.T) {
 	if !ok {
 		t.Fatal("DSH adapter has no Transcript")
 	}
-	page, err := reader.Transcript(context.Background(), id, sessiondata.Query{Tail: 5, IncludeTools: true})
+	page, err := reader.Transcript(context.Background(), id, sessiondata.Query{Direction: sessiondata.Backward, Limit: 5, IncludeTools: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Rows) == 0 || page.AfterSeq == 0 {
+	if len(page.Rows) == 0 || page.Rows[0].ID == "" || page.NextCursor == "" && page.PrevCursor == "" {
 		t.Fatalf("page=%+v", page)
 	}
 	if page.Revision == "" {
@@ -88,7 +88,7 @@ func TestDSHAdapterOpeningPageShape(t *testing.T) {
 	if page.Rows[0].Kind != "user" || page.Rows[0].Seq != 0 {
 		t.Fatalf("opening rows=%+v, want the opening user row first", page.Rows[:1])
 	}
-	if page.Omitted == nil || page.Omitted.FromSeq != 1 || page.Omitted.ToSeq != 9 {
+	if page.Omitted == nil || page.Omitted.FromRow != "1" || page.Omitted.ToRow != "9" {
 		t.Fatalf("omitted=%+v", page.Omitted)
 	}
 }

@@ -57,3 +57,27 @@ func TestTitleNamingMatchesTheClassifier(t *testing.T) {
 		t.Fatalf("a plain message was not used: %q", got)
 	}
 }
+
+func TestUserMessageText(t *testing.T) {
+	cases := []struct {
+		text string
+		want string
+	}{
+		{"# AGENTS.md instructions for /x\n\nrules", ""},
+		{"<environment_context><cwd>/x</cwd></environment_context>", ""},
+		{"Page: http://a\n\nNotice: page changed", ""},
+		{"Playbook: /x\n\nPage: http://a\n\nThe user said:\n问一句\n\nThe user cannot see this terminal.\n\n  marcus reply\n\nAnything you only type here stays invisible.", "问一句"},
+		{"Playbook: /x\n\nPage: http://a\n\nThe user said:\n多行\n第二行", "多行\n第二行"},
+		{"直接在终端打的字", "直接在终端打的字"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := UserMessageText(tc.text); got != tc.want {
+			t.Fatalf("UserMessageText(%.40q) = %.40q, want %.40q", tc.text, got, tc.want)
+		}
+	}
+	// The title reads the same words as the row.
+	if got := TitleFromUserText(cases[3].text); got != "问一句" {
+		t.Fatalf("title = %.60q", got)
+	}
+}

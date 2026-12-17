@@ -212,3 +212,35 @@ func TestCodexSetTitleWithoutAppServerFailsAndTheFoldStillReads(t *testing.T) {
 		t.Fatalf("title=%q err=%v", got, err)
 	}
 }
+
+// A Codex home's session index is the first place a name comes from: it is what
+// Codex's own rename and title generation write, and no daemon is needed to
+// read it.
+func TestCodexTitlePrefersTheSessionIndex(t *testing.T) {
+	home := shortHome(t)
+	if err := os.WriteFile(filepath.Join(home, "session_index.jsonl"),
+		[]byte(`{"id":"a","thread_name":"旧名","updated_at":"2026-01-01T00:00:00Z"}`+"\n"+
+			`{"id":"a","thread_name":"评审 CodeLens PRD 1","updated_at":"2026-01-02T00:00:00Z"}`+"\n"+
+			`{"id":"b","thread_name":"另一个"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	noDaemon, err := NewFactory().Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := noDaemon.(*Adapter)
+	a.snapshot = titleSnapshot(t, "Fold name")
+	got, err := a.Title(context.Background(), "a")
+	if err != nil || got != "评审 CodeLens PRD 1" {
+		t.Fatalf("title=%q err=%v, want the index's newest name", got, err)
+	}
+	names, err := a.Titles(context.Background(), []string{"a", "b", "missing"})
+	if err != nil || names["a"] != "评审 CodeLens PRD 1" || names["b"] != "另一个" || len(names) != 2 {
+		t.Fatalf("titles=%v err=%v", names, err)
+	}
+	// A session the index does not name keeps the fold it would have had.
+	got, err = a.Title(context.Background(), "missing")
+	if err != nil || got != "Fold name" {
+		t.Fatalf("fallback title=%q err=%v", got, err)
+	}
+}

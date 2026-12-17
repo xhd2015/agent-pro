@@ -77,6 +77,28 @@ func (a *Adapter) Title(ctx context.Context, sessionID string) (string, error) {
 	return strings.TrimSpace(snap.Title()), nil
 }
 
+// Titles answers several sessions' names from the caller's folded snapshots:
+// one call for the board, never a second fold the caller did not ask for.
+func (a *Adapter) Titles(ctx context.Context, sessionIDs []string) (map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if a.snapshot == nil {
+		return nil, nil
+	}
+	out := map[string]string{}
+	for _, id := range sessionIDs {
+		snap, ok := a.snapshot(a.src, id)
+		if !ok {
+			continue
+		}
+		if name := strings.TrimSpace(snap.Title()); name != "" {
+			out[strings.TrimSpace(id)] = name
+		}
+	}
+	return out, nil
+}
+
 // SetTitle renames the session at the runner through the injected transport.
 // An empty title is refused here rather than sent: DSH accepts the clear, but a
 // cleared name is the caller's own record, and sending it would erase a name

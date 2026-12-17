@@ -95,7 +95,7 @@ func (a *Adapter) Search(ctx context.Context, sessionID string, q sessiondata.Se
 	return sessiondata.SearchResult{Hits: hits, Scanned: scanned}, nil
 }
 
-func turnForSeq(turns []sessiondata.Turn, seq int64) int64 {
+func turnForSeq(turns []dshTurn, seq int64) int64 {
 	for _, t := range turns {
 		if seq < t.StartSeq {
 			continue

@@ -52,16 +52,20 @@ func (a *Adapter) SetSnapshot(fn sessionadapter.SnapshotFunc) { a.snapshot = fn 
 // fallback title and the silent rename already handle.
 const titleRPCTimeout = 2 * time.Second
 
-// Title answers the session's name: the thread name Codex keeps in its own
-// store when a managed app-server answers, otherwise the rollout's title fold.
+// Title answers the session's name: the name Codex keeps for the thread
+// (the session index), then the app-server's thread store, then the rollout's
+// title fold.
 //
-// The app-server is the authority once a thread has been renamed (the rename
-// writes its store, not the rollout); a Codex home without a daemon still names
-// its sessions from the fold, so the read never depends on a background
-// process being alive.
+// The index is the same store thread/name/set writes and the one a rename by
+// Codex's own title generation updates, so it is the cheapest authority: a
+// small append-only file read, no daemon needed. A home without one still
+// answers from the app-server or the fold.
 func (a *Adapter) Title(ctx context.Context, sessionID string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if name := codexsessions.ThreadNames(a.src.Home)[strings.TrimSpace(sessionID)]; name != "" {
+		return name, nil
 	}
 	if name, ok := a.appServerTitle(ctx, sessionID); ok {
 		return name, nil
@@ -72,6 +76,23 @@ func (a *Adapter) Title(ctx context.Context, sessionID string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// Titles answers the current names of several sessions from the same index one
+// call: a board naming every row must not pay one file read per row.
+func (a *Adapter) Titles(ctx context.Context, sessionIDs []string) (map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	index := codexsessions.ThreadNames(a.src.Home)
+	out := map[string]string{}
+	for _, id := range sessionIDs {
+		id = strings.TrimSpace(id)
+		if name := index[id]; name != "" {
+			out[id] = name
+		}
+	}
+	return out, nil
 }
 
 // appServerTitle asks the managed app-server for the thread's stored name.

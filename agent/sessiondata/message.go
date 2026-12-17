@@ -4,13 +4,32 @@ import "errors"
 
 // Neutral transcript DTOs. Runner adapters map their own storage types onto
 // these; no runner package is imported here.
+// Row lifecycle words a runner records on a row. Empty means the runner says
+// nothing about a settled row.
+const (
+	StatusInProgress  = "in_progress"
+	StatusCompleted   = "completed"
+	StatusFailed      = "failed"
+	StatusInterrupted = "interrupted"
+)
+
 type Message struct {
-	Seq  int64  `json:"seq"`
-	Time int64  `json:"time"`
-	Kind string `json:"kind"` // user | assistant | tool | thinking | error | aborted | command | context | withdrawn
-	Text string `json:"text,omitempty"`
-	Sum  string `json:"sum,omitempty"`
-	Tool string `json:"tool,omitempty"`
+	// ID is the row's identity in its runner (a string: DSH's seq, a Codex
+	// item id). Detail and media reads take this, not Seq.
+	ID RowID `json:"id,omitempty"`
+	// TurnID is the turn the row belongs to, when the runner numbers turns it
+	// can name (Codex's turn uuid; DSH's turn number as a string).
+	TurnID string `json:"turnId,omitempty"`
+	// Status is the row's lifecycle when the runner records one: empty for a
+	// settled row that says nothing, or pending | in_progress | completed |
+	// failed | interrupted.
+	Status string `json:"status,omitempty"`
+	Seq    int64  `json:"seq"`
+	Time   int64  `json:"time"`
+	Kind   string `json:"kind"` // user | assistant | tool | thinking | error | aborted | command | context | compaction | plan | review | withdrawn
+	Text   string `json:"text,omitempty"`
+	Sum    string `json:"sum,omitempty"`
+	Tool   string `json:"tool,omitempty"`
 	// Ref is the identity a row shares with the row that supersedes it, so a
 	// live reader can replace the pending form with the settled one instead of
 	// showing both. Empty for rows that arrive once and never change.
@@ -181,6 +200,21 @@ type ToolPart struct {
 	Args      ToolPartText `json:"args"`
 	Result    ToolPartText `json:"result"`
 	Image     *ToolImage   `json:"image,omitempty"`
+	// Command is a shell command as the runner recorded it: the argv words when
+	// the runner keeps them apart, or the one command line as it was run.
+	Command []string `json:"command,omitempty"`
+	// ExitCode is the settled exit status of a shell command, when the runner
+	// recorded one. A runner without it leaves it nil.
+	ExitCode *int `json:"exitCode,omitempty"`
+	// Changes are the files a patch tool wrote, with the action it took on each.
+	Changes []FileChange `json:"changes,omitempty"`
+}
+
+// FileChange is one file a patch tool touched: its path and the change kind
+// the runner named ("" when it did not).
+type FileChange struct {
+	Path string `json:"path"`
+	Kind string `json:"kind,omitempty"`
 }
 
 type ToolPartText struct {

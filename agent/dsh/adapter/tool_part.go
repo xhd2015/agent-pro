@@ -3,6 +3,8 @@ package adapter
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
@@ -10,9 +12,13 @@ import (
 
 // ToolPart reads one tool call in full and maps the runner's own detail onto
 // the neutral DTOs.
-func (a *Adapter) ToolPart(ctx context.Context, sessionID string, seq int64, limit int64) (sessiondata.ToolPart, error) {
+func (a *Adapter) ToolPart(ctx context.Context, sessionID string, row sessiondata.RowID, limit int64) (sessiondata.ToolPart, error) {
 	if err := ctx.Err(); err != nil {
 		return sessiondata.ToolPart{}, err
+	}
+	seq, ok := seqOfRow(row)
+	if !ok {
+		return sessiondata.ToolPart{}, sessiondata.ErrToolPartNotFound
 	}
 	store, err := a.stores.open(a.src.Home)
 	if err != nil {
@@ -44,4 +50,13 @@ func (a *Adapter) ToolPart(ctx context.Context, sessionID string, seq int64, lim
 		out.Image = &sessiondata.ToolImage{AttachmentID: part.Image.AttachmentID, MimeType: part.Image.MimeType, Bytes: part.Image.Bytes, Width: part.Image.Width, Height: part.Image.Height, Name: part.Image.Name}
 	}
 	return out, nil
+}
+
+// seqOfRow reads a DSH row's identity back into its event sequence.
+func seqOfRow(row sessiondata.RowID) (int64, bool) {
+	seq, err := strconv.ParseInt(strings.TrimSpace(string(row)), 10, 64)
+	if err != nil || seq < 0 {
+		return 0, false
+	}
+	return seq, true
 }

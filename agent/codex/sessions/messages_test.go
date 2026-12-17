@@ -131,3 +131,45 @@ func TestRunMessages_Unknown(t *testing.T) {
 func strconvDigit(i int) string {
 	return string(rune('0' + i))
 }
+
+// A launcher envelope is the user's question wrapped: the row is shown with the
+// question, not dropped and not shown with the wrapper's own lines.
+func TestMessages_ShowsTheQuestionAnEnvelopeWraps(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	sid := "019f283a-ffff-7fff-ffff-ffffffffff72"
+	envelope := `{"timestamp":"2026-08-01T12:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Playbook: /x/SYSTEM.md\n\nPage: http://localhost/p\n\nThe user said:\n这个会话的名字是什么\n\nThe user cannot see this terminal.\nThe user sees a reply only when you run:\n\n  marcus reply\n\nAnything you only type here stays invisible."}]}}`
+	harness := `{"timestamp":"2026-08-01T12:00:02.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions\n<INSTRUCTIONS>\nrules"}]}}`
+	asst := `{"timestamp":"2026-08-01T12:00:03.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"查一下"}]}}`
+	writeMessagesRollout(t, home, sid, envelope, harness, asst)
+
+	res, err := Messages(home, sid, &MessagesOpts{Limit: 10, LimitSet: true, Loc: time.UTC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Messages) != 2 {
+		t.Fatalf("messages=%+v, want the envelope question and the reply", res.Messages)
+	}
+	if res.Messages[0].Kind != MessageKindUser || res.Messages[0].Text != "这个会话的名字是什么" {
+		t.Fatalf("first row = %q %q", res.Messages[0].Kind, res.Messages[0].Text)
+	}
+}
+
+// The terminal's copy of the same user message must not double the row now
+// that a wrapped message is eligible.
+func TestMessages_EnvelopeDoesNotDoubleThroughTheEventChannel(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	sid := "019f283a-ffff-7fff-ffff-ffffffffff73"
+	envelope := `{"timestamp":"2026-08-01T12:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Page: http://a\n\nThe user said:\n问一句"}]}}`
+	eventCopy := `{"timestamp":"2026-08-01T12:00:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"Page: http://a\n\nThe user said:\n问一句"}}`
+	writeMessagesRollout(t, home, sid, envelope, eventCopy)
+
+	res, err := Messages(home, sid, &MessagesOpts{Limit: 10, LimitSet: true, Loc: time.UTC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Messages) != 1 || res.Messages[0].Text != "问一句" {
+		t.Fatalf("messages=%+v, want one row", res.Messages)
+	}
+}

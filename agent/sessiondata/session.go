@@ -27,27 +27,34 @@ type SessionDescriptor struct {
 	FileModifiedAt int64  `json:"fileModifiedAt,omitempty"`
 }
 
-// Turn is one completed or open turn of a session.
+// Turn is one turn of a session: the runner's own identity for it, the order
+// a reader draws it in, and the lifecycle the runner recorded.
 type Turn struct {
-	Number    int64  `json:"turn"`
-	State     string `json:"state"` // closed | open
-	Outcome   string `json:"outcome,omitempty"`
-	StartSeq  int64  `json:"startSeq,omitempty"`
-	EndSeq    int64  `json:"endSeq,omitempty"`
-	StartedAt int64  `json:"startedAt,omitempty"`
-	EndedAt   int64  `json:"endedAt,omitempty"`
+	// ID is the runner's identity for the turn (Codex: a turn uuid; DSH: its
+	// turn number as a string). Ordinal is the reader's line order for it.
+	ID         string `json:"id,omitempty"`
+	Ordinal    int64  `json:"turn"`
+	Status     string `json:"status,omitempty"` // in_progress | completed | failed | interrupted
+	Outcome    string `json:"outcome,omitempty"`
+	Error      string `json:"error,omitempty"`
+	StartedAt  int64  `json:"startedAt,omitempty"`
+	EndedAt    int64  `json:"endedAt,omitempty"`
+	DurationMs int64  `json:"durationMs,omitempty"`
 }
 
-// TurnQuery selects a window of turns, newest first.
+// TurnQuery selects a window of turns from a cursor.
 type TurnQuery struct {
-	Limit      int
-	BeforeTurn int64
+	Cursor    Cursor
+	Direction Direction
+	Limit     int
 }
 
 // TurnPage is one page of turns.
 type TurnPage struct {
-	Turns   []Turn `json:"turns"`
-	HasMore bool   `json:"hasMore,omitempty"`
+	Turns      []Turn `json:"turns"`
+	NextCursor Cursor `json:"nextCursor,omitempty"`
+	PrevCursor Cursor `json:"prevCursor,omitempty"`
+	HasMore    bool   `json:"hasMore,omitempty"`
 }
 
 // SearchQuery selects neutral message rows to search.
