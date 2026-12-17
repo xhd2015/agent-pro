@@ -126,11 +126,23 @@ func (a *Adapter) Facts(ctx context.Context, sessionID string) (sessiondata.Sess
 	if a.fold == nil {
 		return sessiondata.SessionFacts{}, nil
 	}
-	snapshot, ok := a.fold(a.src, sessionID)
-	if !ok {
-		return sessiondata.SessionFacts{SessionID: sessionID}, nil
+	facts := sessiondata.SessionFacts{SessionID: sessionID}
+	if a.fold != nil {
+		if snapshot, ok := a.fold(a.src, sessionID); ok {
+			facts = folds.Facts(snapshot)
+		}
 	}
-	return folds.Facts(snapshot), nil
+	if facts.ArtifactSize == 0 {
+		// A session the fold has not reached still has a log, and its size is a
+		// fact about that log rather than about the fold: the reader that decides
+		// "is this too large to fold inside a scan?" needs it before a fold exists.
+		if store, err := a.stores.open(a.src.Home); err == nil {
+			if size, ok := store.Size(sessionID); ok {
+				facts.ArtifactSize = size
+			}
+		}
+	}
+	return facts, nil
 }
 
 type factory struct{}
