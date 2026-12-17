@@ -90,6 +90,32 @@ type SessionFacts struct {
 	Queue        []QueueMessage
 	UserRows     *UserRowsFacts
 	WorkingDir   *WorkingDirFacts
+	Model        *ModelFacts
+	Failure      *FailureFacts
+}
+
+// ModelRouteFacts is one model route a session selected.
+type ModelRouteFacts struct {
+	Provider        string `json:"provider,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+}
+
+// ModelFacts is the durable model selection: the route a request last used and
+// the selection announced but not yet used. Pending wins when a caller reads
+// "where the session is heading".
+type ModelFacts struct {
+	LastUsed *ModelRouteFacts `json:"lastUsed,omitempty"`
+	Pending  *ModelRouteFacts `json:"pending,omitempty"`
+}
+
+// FailureFacts is the last failure a turn or a retry reported, with the row that
+// reported it and that row's own time.
+type FailureFacts struct {
+	Message string `json:"message,omitempty"`
+	Code    string `json:"code,omitempty"`
+	Seq     int64  `json:"seq,omitempty"`
+	At      int64  `json:"at,omitempty"`
 }
 
 // GoalFacts is the session's current goal as its log records it.

@@ -104,6 +104,25 @@ func Facts(snap sessiondata.FoldSnapshot) sessiondata.SessionFacts {
 	if ValueOf(snap, WorkingDirID, &dir) && dir.Cwd != "" {
 		facts.WorkingDir = &sessiondata.WorkingDirFacts{Cwd: dir.Cwd, Seq: dir.Seq}
 	}
+	var model consumers.ModelState
+	if ValueOf(snap, consumers.ModelID, &model) && (model.LastUsed != nil || model.Pending != nil) {
+		projected := &sessiondata.ModelFacts{}
+		if m := model.LastUsed; m != nil {
+			projected.LastUsed = &sessiondata.ModelRouteFacts{Provider: m.Provider, Model: m.Model, ReasoningEffort: m.ReasoningEffort}
+		}
+		if m := model.Pending; m != nil {
+			projected.Pending = &sessiondata.ModelRouteFacts{Provider: m.Provider, Model: m.Model, ReasoningEffort: m.ReasoningEffort}
+		}
+		facts.Model = projected
+	}
+	if outcome.Error != nil {
+		facts.Failure = &sessiondata.FailureFacts{
+			Message: outcome.Error.Message,
+			Code:    outcome.Error.Code,
+			Seq:     outcome.Error.Seq,
+			At:      outcome.Error.At,
+		}
+	}
 	return facts
 }
 
