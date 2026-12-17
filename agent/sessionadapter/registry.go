@@ -379,6 +379,21 @@ func (r *Registry) Turns(ctx context.Context, sourceID, sessionID string, q sess
 	return reader.Turns(ctx, sessionID, q)
 }
 
+// Link answers a session's address in its runner's own application. A runner
+// that has no application of its own answers ErrUnsupportedRunner, which a
+// caller reads as "there is nothing to open".
+func (r *Registry) Link(ctx context.Context, sourceID, sessionID string, opts sessiondata.LinkOptions) (sessiondata.Link, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.Link{}, err
+	}
+	linker, ok := adapter.(LinkReader)
+	if !ok {
+		return sessiondata.Link{}, fmt.Errorf("%w: link for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return linker.Link(ctx, sessionID, opts)
+}
+
 // Send delivers one prompt through the runner adapter that owns the source.
 //
 // The prompt's own images are the adapter's to encode: a caller hands over the

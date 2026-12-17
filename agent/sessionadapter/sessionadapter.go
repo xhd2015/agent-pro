@@ -107,6 +107,17 @@ type PromptSender interface {
 	Send(ctx context.Context, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error)
 }
 
+// LinkReader answers where one session is opened in the runner's own
+// application: the page a person opens to read the conversation there.
+//
+// A runner with no application of its own implements no LinkReader -- its
+// sessions are read in eluc and nowhere else. The page's shape (its path, the
+// query the application reads a session by, whether the runner's credential
+// rides it) is the runner's, so it lives here rather than in a caller.
+type LinkReader interface {
+	Link(ctx context.Context, sessionID string, opts sessiondata.LinkOptions) (sessiondata.Link, error)
+}
+
 // TranscriptRevisioner answers the cheap artifact identity a warm window is
 // validated against without decoding a row.
 type TranscriptRevisioner interface {

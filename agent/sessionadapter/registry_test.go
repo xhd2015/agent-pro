@@ -243,3 +243,18 @@ func TestRegistryInjectsTheTitleWriter(t *testing.T) {
 		t.Fatal("an unset transport was installed")
 	}
 }
+
+// A runner with no application of its own implements no LinkReader; the call is
+// refused as an unsupported capability rather than inventing an address.
+func TestRegistryLinkRefusesARunnerWithNoApplication(t *testing.T) {
+	registry, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "codex", Runner: "codex"}},
+		Factories: []Factory{&fakeFactory{kind: "codex"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.Link(context.Background(), "codex", "s-1", sessiondata.LinkOptions{}); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("link for a runner with no application: %v", err)
+	}
+}

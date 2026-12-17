@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -43,5 +44,17 @@ func TestSendRefusesAnEmptyAddress(t *testing.T) {
 	}
 	if _, err := adapter.(*Adapter).Send(context.Background(), "  ", sessiondata.Prompt{Text: "hi"}); err == nil {
 		t.Fatal("a send with no session id was accepted")
+	}
+}
+
+// Codex has no application of its own: the adapter answers no link, so the
+// caller opens nothing and copies the session's id instead.
+func TestCodexHasNoLinkReader(t *testing.T) {
+	adapter, err := NewFactory().Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := adapter.(sessionadapter.LinkReader); ok {
+		t.Fatal("codex answered a link capability")
 	}
 }
