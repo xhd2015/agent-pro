@@ -650,6 +650,17 @@ func (r *Registry) ForgetStat(sourceID, sessionID string) {
 	entry.bus.ForgetStat(sessionID)
 }
 
+// RequestFoldBusy reports whether any background fold this process started is
+// still running. A fixture that removes a TempDir waits on it first.
+func RequestFoldBusy() bool {
+	busy := false
+	requestFoldInFlight.Range(func(_, _ any) bool {
+		busy = true
+		return false
+	})
+	return busy
+}
+
 // RequestFoldMaxWall bounds one background fold. One Sync reads about 9MB of a
 // large artifact, so a 204MB log needs roughly two dozen rounds and takes tens
 // of seconds: the cap only stops a pathological file from pinning a worker for
