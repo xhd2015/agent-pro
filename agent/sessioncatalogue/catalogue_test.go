@@ -181,7 +181,7 @@ func TestLookupUsesTheSameCatalogue(t *testing.T) {
 	if _, err := cache.List("home", d); err != nil {
 		t.Fatal(err)
 	}
-	deepAfterList := d.deep
+	deepAfterList, leafAfterList := d.deep, d.leaf
 	entry, ok := cache.Lookup("home", "a.jsonl", d)
 	if !ok {
 		t.Fatal("a listed session was not found by lookup")
@@ -192,8 +192,40 @@ func TestLookupUsesTheSameCatalogue(t *testing.T) {
 	if d.deep != deepAfterList {
 		t.Fatalf("lookup re-discovered directories: %d -> %d", deepAfterList, d.deep)
 	}
+	// The walk a lookup used to pay was the whole tree: LeafDirs over every
+	// leaf directory, then a rebuild of the index the id came from. A known id
+	// must cost neither.
+	if d.leaf != leafAfterList {
+		t.Fatalf("lookup walked the tree: %d -> %d", leafAfterList, d.leaf)
+	}
 	if _, ok := cache.Lookup("home", "missing.jsonl", d); ok {
 		t.Fatal("a missing id was answered")
+	}
+}
+
+// A session the catalogue has not seen yet is still found: the miss walks, so
+// the "answer from byID" path can never turn a new log into "no such session".
+func TestLookupMissStillWalks(t *testing.T) {
+	d, cache := newFixture(t)
+	writeFile(t, filepath.Join(d.roots["home"], "day1"), "a.jsonl", "one")
+	if _, err := cache.List("home", d); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(d.roots["home"], "day2"), "b.jsonl", "two")
+	entry, ok := cache.Lookup("home", "b.jsonl", d)
+	if !ok {
+		t.Fatal("a session created after the last listing was not found by lookup")
+	}
+	if entry.Path != filepath.Join(d.roots["home"], "day2", "b.jsonl") {
+		t.Fatalf("entry = %+v", entry)
+	}
+	// Once found, the next lookup is the fast path again.
+	leaf := d.leaf
+	if _, ok := cache.Lookup("home", "b.jsonl", d); !ok {
+		t.Fatal("the session just found was not found again")
+	}
+	if d.leaf != leaf {
+		t.Fatalf("a known lookup walked the tree: %d -> %d", leaf, d.leaf)
 	}
 }
 

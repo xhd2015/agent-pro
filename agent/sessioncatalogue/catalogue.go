@@ -203,16 +203,34 @@ func (c *Cache[T]) List(home string, d Discoverer[T]) ([]Entry[T], error) {
 
 // Lookup answers one session's entry without walking: it is the same catalogue
 // List uses, so a single-session read cannot disagree with a listing.
+//
+// A loaded home already holds the answer, and the walk buys only re-discovery:
+// re-stat every leaf directory and rebuild the id index the lookup would read
+// one key out of. At one lookup per session per poll that is the whole tree per
+// session, so an id the catalogue has is answered from byID. A miss still walks:
+// a session created since the last listing is found on its first lookup, and a
+// pending file whose header just landed is reconciled the same way.
 func (c *Cache[T]) Lookup(home, id string, d Discoverer[T]) (Entry[T], bool) {
 	if id == "" {
 		return Entry[T]{}, false
+	}
+	c.mu.Lock()
+	state := c.homes[home]
+	if state != nil && state.loaded {
+		entry, ok := state.byID[id]
+		c.mu.Unlock()
+		if ok {
+			return entry, true
+		}
+	} else {
+		c.mu.Unlock()
 	}
 	if _, err := c.List(home, d); err != nil {
 		return Entry[T]{}, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	state := c.homes[home]
+	state = c.homes[home]
 	if state == nil {
 		return Entry[T]{}, false
 	}
