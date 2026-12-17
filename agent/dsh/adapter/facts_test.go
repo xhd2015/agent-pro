@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"testing"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/folds"
@@ -92,3 +93,69 @@ func TestDSHAdapterFactsPeekAndCatchUp(t *testing.T) {
 }
 
 var _ sessionadapter.FactsFolder = (*Adapter)(nil)
+
+// The projection is memoized by the record it came from: a board scan asks the
+// same row for its facts from several readers, and each of them would otherwise
+// decode every consumer state again. A fold that moved produces a different
+// record, so the entry is replaced rather than trusted.
+func TestDSHAdapterFactsDoNotReprojectAnUnchangedRecord(t *testing.T) {
+	adapter, err := NewFactory().Open(sessiondata.Source{ID: "dsh", Runner: RunnerKind, Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := adapter.(*Adapter)
+	calls := 0
+	a.peekFold = func(sessiondata.Source, string) (sessiondata.FoldSnapshot, bool) {
+		calls++
+		return sessiondata.FoldSnapshot{SessionID: "s-memo", CaughtUp: true, Size: 10, LastSeq: 7, ModifiedAt: 99,
+			Values: map[string]json.RawMessage{folds.TailID: json.RawMessage(`{"seq":7,"kind":"tool","at":90}`)}}, true
+	}
+	first, err := a.Facts(context.Background(), "s-memo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := a.Facts(context.Background(), "s-memo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("peek calls = %d, want one per read", calls)
+	}
+	if first.Tail == nil || second.Tail == nil || *first.Tail != *second.Tail {
+		t.Fatalf("first = %+v, second = %+v", first.Tail, second.Tail)
+	}
+	// The second answer came from the memo: its projection never re-decoded.
+	if a.facts.byKey["s-memo"].seq != 7 {
+		t.Fatalf("memo entry = %+v", a.facts.byKey["s-memo"])
+	}
+}
+
+// A record that moved is not the record the memo holds: an appended row makes the
+// next read project again, so a stale answer cannot survive the fold.
+func TestDSHAdapterFactsReprojectWhenTheFoldMoves(t *testing.T) {
+	adapter, err := NewFactory().Open(sessiondata.Source{ID: "dsh", Runner: RunnerKind, Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := adapter.(*Adapter)
+	seq := int64(1)
+	a.peekFold = func(sessiondata.Source, string) (sessiondata.FoldSnapshot, bool) {
+		return sessiondata.FoldSnapshot{SessionID: "s-move", CaughtUp: true, Size: 10, LastSeq: seq, ModifiedAt: 99,
+			Values: map[string]json.RawMessage{folds.TailID: json.RawMessage(`{"seq":` + strconv.FormatInt(seq, 10) + `,"kind":"tool"}`)}}, true
+	}
+	first, err := a.Facts(context.Background(), "s-move")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Tail == nil || first.Tail.Seq != 1 {
+		t.Fatalf("first = %+v", first.Tail)
+	}
+	seq = 2
+	second, err := a.Facts(context.Background(), "s-move")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Tail == nil || second.Tail.Seq != 2 {
+		t.Fatalf("second = %+v, want the new record", second.Tail)
+	}
+}

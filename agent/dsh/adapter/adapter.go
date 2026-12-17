@@ -32,6 +32,7 @@ type Adapter struct {
 	peekFold    sessionadapter.FoldFunc
 	titleWriter sessionadapter.TitleWriterFunc
 	stores      storeCache
+	facts       factsMemo
 
 	opts Options
 
@@ -183,11 +184,20 @@ func (a *Adapter) FactsAfterFold(ctx context.Context, sessionID string) (session
 }
 
 func (a *Adapter) factsFrom(reader sessionadapter.FoldFunc, sessionID string) sessiondata.SessionFacts {
-	facts := sessiondata.SessionFacts{SessionID: sessionID}
+	var snapshot sessiondata.FoldSnapshot
+	have := false
 	if reader != nil {
-		if snapshot, ok := reader(a.src, sessionID); ok {
-			facts = folds.Facts(snapshot)
+		snapshot, have = reader(a.src, sessionID)
+	}
+	if have {
+		if cached, ok := a.cachedFacts(sessionID, snapshot); ok {
+			return cached
 		}
+	}
+	facts := sessiondata.SessionFacts{SessionID: sessionID}
+	if have {
+		facts = folds.Facts(snapshot)
+		a.storeFacts(sessionID, snapshot, facts)
 	}
 	if facts.ArtifactSize == 0 {
 		// A session the fold has not reached still has a log, and its size is a
@@ -200,6 +210,57 @@ func (a *Adapter) factsFrom(reader sessionadapter.FoldFunc, sessionID string) se
 		}
 	}
 	return facts
+}
+
+// factsMemo is one session's projected facts, keyed by the fold record they were
+// projected from.
+//
+// Projecting the facts decodes each consumer's state, and a board scan asks for
+// the same row from several readers (the activity chip, the title pass, the
+// touch-main guard). The record a peek answers is immutable until the fold
+// advances, so its own identity -- last row, size, last write, freshness -- is a
+// sufficient key: a fold that moved produces a different key, and the entry is
+// replaced rather than trusted.
+type factsMemo struct {
+	mu    sync.Mutex
+	byKey map[string]factsEntry
+}
+
+type factsEntry struct {
+	seq      int64
+	size     int64
+	modified int64
+	fresh    bool
+	facts    sessiondata.SessionFacts
+}
+
+func (a *Adapter) cachedFacts(sessionID string, snapshot sessiondata.FoldSnapshot) (sessiondata.SessionFacts, bool) {
+	a.facts.mu.Lock()
+	defer a.facts.mu.Unlock()
+	entry, ok := a.facts.byKey[sessionID]
+	if !ok {
+		return sessiondata.SessionFacts{}, false
+	}
+	if entry.seq != snapshot.LastSeq || entry.size != snapshot.Size ||
+		entry.modified != snapshot.ModifiedAt || entry.fresh != snapshot.Fresh {
+		return sessiondata.SessionFacts{}, false
+	}
+	return entry.facts, true
+}
+
+func (a *Adapter) storeFacts(sessionID string, snapshot sessiondata.FoldSnapshot, facts sessiondata.SessionFacts) {
+	a.facts.mu.Lock()
+	defer a.facts.mu.Unlock()
+	if a.facts.byKey == nil || len(a.facts.byKey) > 4096 {
+		a.facts.byKey = map[string]factsEntry{}
+	}
+	a.facts.byKey[sessionID] = factsEntry{
+		seq:      snapshot.LastSeq,
+		size:     snapshot.Size,
+		modified: snapshot.ModifiedAt,
+		fresh:    snapshot.Fresh,
+		facts:    facts,
+	}
 }
 
 type factory struct{ opts Options }
