@@ -4,12 +4,55 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strconv"
 
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
+// dshTurn is the adapter's own turn record: the DSH events name a turn by a
+// number and give it a seq range, which the neutral Turn does not carry (a
+// runner with turn uuids has neither).
+type dshTurn struct {
+	Number    int64
+	State     string
+	Outcome   string
+	StartSeq  int64
+	EndSeq    int64
+	StartedAt int64
+	EndedAt   int64
+}
+
+func (t dshTurn) neutral() sessiondata.Turn {
+	status := "in_progress"
+	if t.State == "closed" {
+		switch t.Outcome {
+		case "error":
+			status = "failed"
+		case "aborted":
+			status = "interrupted"
+		default:
+			status = "completed"
+		}
+	}
+	var duration int64
+	if t.StartedAt > 0 && t.EndedAt >= t.StartedAt {
+		duration = t.EndedAt - t.StartedAt
+	}
+	return sessiondata.Turn{
+		ID:         strconv.FormatInt(t.Number, 10),
+		Ordinal:    t.Number,
+		Status:     status,
+		Outcome:    t.Outcome,
+		StartedAt:  t.StartedAt,
+		EndedAt:    t.EndedAt,
+		DurationMs: duration,
+	}
+}
+
 // Turns lists the session's turns from the DSH turn/start and turn/end events.
+// A Backward page answers the newest turns first; a Forward page answers them
+// oldest first after the cursor.
 func (a *Adapter) Turns(ctx context.Context, sessionID string, q sessiondata.TurnQuery) (sessiondata.TurnPage, error) {
 	if err := ctx.Err(); err != nil {
 		return sessiondata.TurnPage{}, err
@@ -23,29 +66,49 @@ func (a *Adapter) Turns(ctx context.Context, sessionID string, q sessiondata.Tur
 		return sessiondata.TurnPage{}, err
 	}
 	all := dshTurns(insp.Events)
+	cursor := cursorSeq(q.Cursor)
 	desc := make([]sessiondata.Turn, 0, len(all))
-	for i := len(all) - 1; i >= 0; i-- {
-		t := all[i]
-		if q.BeforeTurn > 0 && t.Number >= q.BeforeTurn {
-			continue
+	if q.Direction.Normalize() == sessiondata.Forward {
+		for _, t := range all {
+			if cursor > 0 && t.Number <= cursor {
+				continue
+			}
+			desc = append(desc, t.neutral())
 		}
-		desc = append(desc, t)
+	} else {
+		for i := len(all) - 1; i >= 0; i-- {
+			t := all[i]
+			if cursor > 0 && t.Number >= cursor {
+				continue
+			}
+			desc = append(desc, t.neutral())
+		}
 	}
 	hasMore := false
 	if q.Limit > 0 && len(desc) > q.Limit {
 		desc = desc[:q.Limit]
 		hasMore = true
 	}
-	return sessiondata.TurnPage{Turns: desc, HasMore: hasMore}, nil
+	page := sessiondata.TurnPage{Turns: desc, HasMore: hasMore}
+	if len(desc) > 0 {
+		if q.Direction.Normalize() == sessiondata.Forward {
+			page.NextCursor = seqCursor(desc[len(desc)-1].Ordinal)
+			page.PrevCursor = seqCursor(desc[0].Ordinal)
+		} else {
+			page.NextCursor = seqCursor(desc[0].Ordinal)
+			page.PrevCursor = seqCursor(desc[len(desc)-1].Ordinal)
+		}
+	}
+	return page, nil
 }
 
-func dshTurns(events []dshsessions.Event) []sessiondata.Turn {
-	by := map[int64]*sessiondata.Turn{}
+func dshTurns(events []dshsessions.Event) []dshTurn {
+	by := map[int64]*dshTurn{}
 	order := []int64{}
-	get := func(n int64) *sessiondata.Turn {
+	get := func(n int64) *dshTurn {
 		t, ok := by[n]
 		if !ok {
-			t = &sessiondata.Turn{Number: n, State: "open"}
+			t = &dshTurn{Number: n, State: "open"}
 			by[n] = t
 			order = append(order, n)
 		}
@@ -84,7 +147,7 @@ func dshTurns(events []dshsessions.Event) []sessiondata.Turn {
 			}
 		}
 	}
-	out := make([]sessiondata.Turn, 0, len(order))
+	out := make([]dshTurn, 0, len(order))
 	for _, n := range order {
 		out = append(out, *by[n])
 	}

@@ -83,17 +83,17 @@ type TranscriptReader interface {
 }
 
 // ToolPartReader is the transcript-detail capability: one tool call read in
-// full by its call row's seq.
+// full by its row's identity.
 type ToolPartReader interface {
-	ToolPart(ctx context.Context, sessionID string, seq, limit int64) (sessiondata.ToolPart, error)
+	ToolPart(ctx context.Context, sessionID string, row sessiondata.RowID, limit int64) (sessiondata.ToolPart, error)
 }
 
 // MediaReader is the transcript media capability: one image of a row, plus
 // the content-addressed attachment object a transcript named.
 type MediaReader interface {
-	Image(sessionID string, seq int64, index int) ([]byte, string, bool, error)
+	Image(sessionID string, row sessiondata.RowID, index int) ([]byte, string, bool, error)
 	Attachment(digest string) (string, []byte, bool)
-	RowAt(sessionID string, seq int64) (sessiondata.Message, bool, error)
+	RowAt(sessionID string, row sessiondata.RowID) (sessiondata.Message, bool, error)
 }
 
 // TranscriptRevisioner answers the cheap artifact identity a warm window is
@@ -182,6 +182,13 @@ type FactsReader interface {
 // runner has no name for the session, which is not a failure.
 type TitleReader interface {
 	Title(ctx context.Context, sessionID string) (string, error)
+}
+
+// TitleLister answers the current name of several sessions in one call. The
+// board names every row it draws, and a runner whose names live in one index
+// (Codex) must not pay one read per row.
+type TitleLister interface {
+	Titles(ctx context.Context, sessionIDs []string) (map[string]string, error)
 }
 
 // TitleWriter is the naming action: set the name a runner's session carries.

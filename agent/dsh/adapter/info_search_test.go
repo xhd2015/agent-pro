@@ -42,7 +42,7 @@ func TestDSHAdapterDescribeAndTurnsAndSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Turns) != 2 || page.Turns[0].Number != 2 || page.Turns[0].Outcome != "aborted" || page.Turns[1].Outcome != "completed" {
+	if len(page.Turns) != 2 || page.Turns[0].Ordinal != 2 || page.Turns[0].Outcome != "aborted" || page.Turns[1].Outcome != "completed" {
 		t.Fatalf("turns=%+v", page.Turns)
 	}
 

@@ -96,13 +96,20 @@ func IsInjectedPreamble(text string) bool {
 	return ClassifyPreamble(text) != PreambleNone
 }
 
-// TitleFromUserText is the name a user message gives a session, or "" when the
-// message carries no words of its own.
+// launcherFooterMarker starts the block a launcher appends after the question:
+// it describes the terminal to the agent and is not something the user wrote.
+const launcherFooterMarker = "The user cannot see this terminal."
+
+// UserMessageText is what a transcript row shows for one user-role message: the
+// user's own words, or "" when the message carries none.
 //
-// A launcher's envelope wraps the question, so the name is read from inside it:
-// "Notice: the user switched page ... The user said: <question>" names the
-// session after the question, not after the page.
-func TitleFromUserText(text string) string {
+// A harness block (AGENTS.md, environment context) is not a message and has
+// nothing to show. A launcher's envelope is shown unwrapped: the question after
+// "The user said:", with the terminal footer trimmed off -- the wrapper's own
+// lines are the launcher's, not the question's. The title fold reads its name
+// from the same function, so a message and its title cannot disagree about what
+// the user said.
+func UserMessageText(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return ""
@@ -113,12 +120,36 @@ func TitleFromUserText(text string) string {
 	case PreambleHarness:
 		return ""
 	}
-	if after, ok := cutMarker(text, "The user said:"); ok {
-		if question := strings.TrimSpace(after); question != "" && !IsInjectedPreamble(question) {
-			return question
-		}
+	after, ok := cutMarker(text, "The user said:")
+	if !ok {
+		return ""
 	}
-	return ""
+	body := strings.TrimSpace(after)
+	if i := strings.Index(body, "\n"+launcherFooterMarker); i >= 0 {
+		body = strings.TrimSpace(body[:i])
+	} else if strings.HasPrefix(body, launcherFooterMarker) {
+		return ""
+	}
+	if body == "" || IsInjectedPreamble(body) {
+		return ""
+	}
+	return body
+}
+
+// TitleFromUserText is the name a user message gives a session, or "" when the
+// message carries no words of its own.
+//
+// A launcher's envelope wraps the question, so the name is read from inside it:
+// "Notice: the user switched page ... The user said: <question>" names the
+// session after the question, not after the page.
+func TitleFromUserText(text string) string {
+	text = UserMessageText(text)
+	if len(text) > titlePreambleMaxLen {
+		// A dump is not a name even when it is the user's own words: a 5 KB
+		// opening message is a document, not a title.
+		return ""
+	}
+	return text
 }
 
 // cutMarker returns the text after the first occurrence of marker.

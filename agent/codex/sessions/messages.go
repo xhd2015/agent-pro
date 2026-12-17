@@ -498,11 +498,15 @@ func detectRolloutChatChannels(path string) (rolloutChatChannels, error) {
 		if role == "developer" || role == "system" {
 			continue
 		}
-		if chatResponseItemText(p) == "" {
+		text := chatResponseItemText(p)
+		if text == "" {
 			continue
 		}
 		if role == "user" {
-			if isTitlePreamble(chatResponseItemText(p)) {
+			// A harness block is not a message and a bare envelope has no
+			// question: neither is a user copy of the conversation. An envelope
+			// that wraps a question is.
+			if UserMessageText(text) == "" {
 				continue
 			}
 			channels.responseUser = true
@@ -737,8 +741,8 @@ func chatMessageFromRolloutLine(line string, channels rolloutChatChannels) (Chat
 				// already reads the response_item itself.
 				return ChatMessage{}, false
 			}
-			text := strings.TrimSpace(p.Message)
-			if text == "" || isTitlePreamble(text) {
+			text := UserMessageText(p.Message)
+			if text == "" {
 				return ChatMessage{}, false
 			}
 			body, trunc := capMessageBody(text, MessagesCapUser)
@@ -774,7 +778,8 @@ func chatMessageFromRolloutLine(line string, channels rolloutChatChannels) (Chat
 				return ChatMessage{}, false
 			}
 			if role == "user" {
-				if isTitlePreamble(text) {
+				text = UserMessageText(text)
+				if text == "" {
 					return ChatMessage{}, false
 				}
 				body, trunc := capMessageBody(text, MessagesCapUser)

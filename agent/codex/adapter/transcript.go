@@ -1,0 +1,320 @@
+package adapter
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/xhd2015/agent-pro/agent/codex/appserver"
+	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
+)
+
+// transcriptRPCTimeout bounds one app-server round trip of a transcript read.
+// A daemon that cannot answer inside it is treated as absent: the caller falls
+// back to the rollout it can always read.
+const transcriptRPCTimeout = 5 * time.Second
+
+// transcriptDefaultLimit is the page a caller gets when it names no limit.
+const transcriptDefaultLimit = 50
+
+// Transcript answers one bounded transcript window for a Codex session.
+//
+// The app-server's persisted history is read first: it is the same item store
+// Codex's own TUI pages through (thread/items/list), it already resolves the
+// rollout's duplicated copies into one row per item, and its item ids are the
+// identity a detail read takes. A session that Codex still keeps as a legacy
+// rollout (`historyMode: legacy`), or a home with no daemon, is read from the
+// rollout through the same neutral DTOs.
+func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondata.Query) (sessiondata.Page, error) {
+	if err := ctx.Err(); err != nil {
+		return sessiondata.Page{}, err
+	}
+	if page, ok := a.appServerTranscript(ctx, sessionID, q); ok {
+		return page, nil
+	}
+	return a.rolloutTranscript(ctx, sessionID, q)
+}
+
+// TranscriptRevision answers the identity a warm window is checked against:
+// the revision of the thread's persisted items when the app-server has one.
+func (a *Adapter) TranscriptRevision(sessionID string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), transcriptRPCTimeout)
+	defer cancel()
+	if rev, ok := a.appServerRevision(ctx, sessionID); ok {
+		return rev, nil
+	}
+	return "", fmt.Errorf("transcript revision unavailable for %s", sessionID)
+}
+
+func (a *Adapter) appServerRevision(ctx context.Context, sessionID string) (string, bool) {
+	if strings.TrimSpace(a.src.Home) == "" {
+		return "", false
+	}
+	client, err := appserver.Dial(ctx, a.src.Home)
+	if err != nil {
+		return "", false
+	}
+	defer client.Close()
+	thread, err := client.ReadThread(ctx, sessionID)
+	if err != nil || codexHistoryIsLegacy(thread.HistoryMode) {
+		return "", false
+	}
+	// A one-item page carries the same revision every page of this thread does.
+	page, err := client.ThreadTurnsList(ctx, sessionID, appserver.ThreadItemsParams{Limit: 1, SortDirection: "desc"}, "notLoaded")
+	if err != nil || page.ItemsRevision == "" {
+		return "", false
+	}
+	return page.ItemsRevision, true
+}
+
+func codexHistoryIsLegacy(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "legacy":
+		// An unset history mode is the legacy contract: the paginated methods
+		// exist only for a thread the store has materialised.
+		return true
+	}
+	return false
+}
+
+// appServerTranscript answers the window from the app-server's item history.
+// ok is false whenever the runner cannot answer this window that way -- no
+// socket, a legacy thread, a method-level refusal -- so the caller reads the
+// rollout instead of failing.
+func (a *Adapter) appServerTranscript(ctx context.Context, sessionID string, q sessiondata.Query) (sessiondata.Page, bool) {
+	if strings.TrimSpace(a.src.Home) == "" {
+		return sessiondata.Page{}, false
+	}
+	callCtx, cancel := context.WithTimeout(ctx, transcriptRPCTimeout)
+	defer cancel()
+	client, err := appserver.Dial(callCtx, a.src.Home)
+	if err != nil {
+		return sessiondata.Page{}, false
+	}
+	defer client.Close()
+	thread, err := client.ReadThread(callCtx, sessionID)
+	if err != nil || codexHistoryIsLegacy(thread.HistoryMode) {
+		return sessiondata.Page{}, false
+	}
+
+	limit := q.Limit
+	if limit <= 0 {
+		limit = transcriptDefaultLimit
+	}
+	direction := q.Direction.Normalize()
+	params := appserver.ThreadItemsParams{Cursor: string(q.Cursor), TurnID: q.Turn, Limit: limit}
+	if direction == sessiondata.Forward {
+		params.SortDirection = "asc"
+	} else {
+		params.SortDirection = "desc"
+	}
+	items, err := client.ThreadItemsList(callCtx, sessionID, params)
+	if err != nil {
+		return sessiondata.Page{}, false
+	}
+
+	entries := make([]codexsessions.ThreadItemRow, 0, len(items.Data))
+	for _, entry := range items.Data {
+		row := codexsessions.ThreadItemRow{TurnID: entry.TurnID, Item: entry.Item}
+		if entry.StartedAtMs != nil {
+			row.StartedAtMs = *entry.StartedAtMs
+		}
+		if entry.CompletedAtMs != nil {
+			row.CompletedAtMs = *entry.CompletedAtMs
+		}
+		entries = append(entries, row)
+	}
+	// A desc page is newest first; the pane reads a conversation oldest first.
+	if direction == sessiondata.Backward {
+		reverseEntries(entries)
+	}
+	rows := codexsessions.MapThreadItems(entries, 0)
+	// The item store has no sequence number: a row's own start time is what
+	// orders it in the thread, and it is stable across pages and reads. Seq is
+	// the display order, not an identity -- the item id is that.
+	for i := range rows {
+		if rows[i].Time > 0 {
+			rows[i].Seq = rows[i].Time
+		}
+	}
+
+	page := sessiondata.Page{
+		Provider:        thread.ModelProvider,
+		Model:           thread.Model,
+		ReasoningEffort: thread.ReasoningEffort,
+		Title:           codexThreadTitle(a.src.Home, sessionID, thread.Name),
+		Cwd:             thread.Cwd,
+		UpdatedAt:       thread.UpdatedAt * 1000,
+		Rows:            rows,
+		HasMore:         items.NextCursor != "",
+	}
+	if !q.IncludeTools {
+		page.Rows = dropToolRows(page.Rows)
+	}
+	// Cursors: the server issues one for "the next page in the direction just
+	// read" and one for "the page before it, the other way". The neutral page
+	// names them by direction (NextCursor is always after the last row).
+	if direction == sessiondata.Forward {
+		page.NextCursor = sessiondata.Cursor(items.NextCursor)
+		page.PrevCursor = sessiondata.Cursor(items.BackwardsCursor)
+	} else {
+		page.NextCursor = sessiondata.Cursor(items.BackwardsCursor)
+		page.PrevCursor = sessiondata.Cursor(items.NextCursor)
+	}
+	// An empty description of a page whose rows are all filtered out is still a
+	// page: the cursor it would continue from is what the caller keeps.
+	_ = q
+	return page, true
+}
+
+// rolloutTranscript is the fallback: the same neutral page read from the
+// session's rollout file.
+func (a *Adapter) rolloutTranscript(ctx context.Context, sessionID string, q sessiondata.Query) (sessiondata.Page, error) {
+	res, err := codexsessions.Messages(a.src.Home, sessionID, &codexsessions.MessagesOpts{Limit: 0, LimitSet: true})
+	if err != nil {
+		return sessiondata.Page{}, err
+	}
+	all := make([]sessiondata.Message, 0, len(res.Messages))
+	for i, msg := range res.Messages {
+		row := sessiondata.Message{
+			ID:        sessiondata.RowID(fmt.Sprintf("%d", i+1)),
+			Seq:       int64(i + 1),
+			Time:      msg.Timestamp.UnixMilli(),
+			Kind:      neutralKind(msg.Kind),
+			Text:      msg.Text,
+			Tool:      msg.Tool,
+			Encrypted: msg.Encrypted,
+			Turns:     msg.Turns,
+			Pending:   msg.Pending,
+		}
+		if row.Kind == "" {
+			continue
+		}
+		all = append(all, row)
+	}
+	page := sessiondata.Page{
+		Provider: res.Provider,
+		Model:    res.Model,
+		Title:    codexThreadTitle(a.src.Home, sessionID, ""),
+		Cwd:      res.CWD,
+	}
+	// The rollout reader is a whole-thread read: it has no cursor to continue
+	// from, so a page is the tail a caller asked for.
+	if !q.IncludeTools {
+		all = dropToolRows(all)
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = transcriptDefaultLimit
+	}
+	if direction := q.Direction.Normalize(); direction == sessiondata.Forward {
+		if cursor, ok := cursorSeq(q.Cursor); ok {
+			all = afterSeq(all, cursor)
+		}
+		page.HasMore = len(all) > limit
+		if len(all) > limit {
+			all = all[:limit]
+		}
+	} else {
+		if cursor, ok := cursorSeq(q.Cursor); ok {
+			all = beforeSeq(all, cursor)
+		}
+		page.HasMore = len(all) > limit
+		if len(all) > limit {
+			all = all[len(all)-limit:]
+		}
+	}
+	page.Rows = all
+	if len(all) > 0 {
+		page.PrevCursor = cursorOfSeq(all[0].Seq)
+		page.NextCursor = cursorOfSeq(all[len(all)-1].Seq)
+	}
+	return page, nil
+}
+
+// neutralKind maps the Codex rollout reader's kinds onto the neutral words.
+func neutralKind(kind string) string {
+	switch kind {
+	case codexsessions.MessageKindUser:
+		return "user"
+	case codexsessions.MessageKindResponse:
+		return "assistant"
+	case codexsessions.MessageKindTool:
+		return "tool"
+	case codexsessions.MessageKindThinking:
+		return "thinking"
+	case codexsessions.MessageKindCompaction:
+		return "compaction"
+	case codexsessions.MessageKindRollback:
+		return "rollback"
+	}
+	return kind
+}
+
+func dropToolRows(rows []sessiondata.Message) []sessiondata.Message {
+	out := rows[:0]
+	for _, row := range rows {
+		if row.Kind == "tool" {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+func reverseEntries(rows []codexsessions.ThreadItemRow) {
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+}
+
+// codexThreadTitle is the name Codex keeps for the thread: the session index
+// first (a rename and a generated title both write it), then the name in the
+// thread response.
+func codexThreadTitle(home, sessionID, threadName string) string {
+	if name := strings.TrimSpace(codexsessions.ThreadNames(home)[sessionID]); name != "" {
+		return name
+	}
+	return strings.TrimSpace(threadName)
+}
+
+func cursorOfSeq(seq int64) sessiondata.Cursor {
+	if seq <= 0 {
+		return ""
+	}
+	return sessiondata.Cursor(fmt.Sprintf("%d", seq))
+}
+
+func cursorSeq(c sessiondata.Cursor) (int64, bool) {
+	raw := strings.TrimSpace(string(c))
+	if raw == "" {
+		return 0, false
+	}
+	var seq int64
+	if _, err := fmt.Sscanf(raw, "%d", &seq); err != nil || seq <= 0 {
+		return 0, false
+	}
+	return seq, true
+}
+
+func afterSeq(rows []sessiondata.Message, seq int64) []sessiondata.Message {
+	out := rows[:0]
+	for _, row := range rows {
+		if row.Seq > seq {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+func beforeSeq(rows []sessiondata.Message, seq int64) []sessiondata.Message {
+	out := rows[:0]
+	for _, row := range rows {
+		if row.Seq < seq {
+			out = append(out, row)
+		}
+	}
+	return out
+}

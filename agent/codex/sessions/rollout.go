@@ -378,9 +378,9 @@ func titleFromRolloutLine(line string) string {
 		if p.Type != "user_message" {
 			return ""
 		}
-		return meaningfulTitle(p.Message)
+		return UserMessageText(p.Message)
 	case "response_item":
-		return meaningfulTitle(userTextFromResponseItem(row.Payload))
+		return UserMessageText(userTextFromResponseItem(row.Payload))
 	default:
 		return ""
 	}
@@ -440,29 +440,6 @@ func textFromMessageContent(raw json.RawMessage) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
-}
-
-func meaningfulTitle(text string) string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return ""
-	}
-	if isTitlePreamble(text) {
-		return ""
-	}
-	return text
-}
-
-func isTitlePreamble(text string) bool {
-	if IsInjectedPreamble(text) {
-		return true
-	}
-	// A dump is not a name even when it is not recognisable as one of the known
-	// preambles: a 5 KB opening message is a document, not a title.
-	if len(text) > titlePreambleMaxLen {
-		return true
-	}
-	return false
 }
 
 func extractTitle(lines []string) string {

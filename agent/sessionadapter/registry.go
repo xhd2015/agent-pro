@@ -277,7 +277,7 @@ func (r *Registry) PrimeTranscript(ctx context.Context, sourceID, sessionID stri
 	if !ok {
 		return sessiondata.Page{}, fmt.Errorf("%w: transcript for %s", ErrUnsupportedRunner, sourceID)
 	}
-	page, err := reader.Transcript(ctx, sessionID, sessiondata.Query{Opening: true, IncludeTools: true, Tail: 400})
+	page, err := reader.Transcript(ctx, sessionID, sessiondata.Query{Opening: true, IncludeTools: true, Direction: sessiondata.Backward, Limit: 400})
 	if err != nil {
 		return sessiondata.Page{}, err
 	}
@@ -319,7 +319,7 @@ func (r *Registry) SetWarmerBuilders() {
 		if !ok {
 			return sessiondata.Page{}, "", fmt.Errorf("%w: transcript for %s", ErrUnsupportedRunner, sourceID)
 		}
-		page, err := reader.Transcript(ctx, sessionID, sessiondata.Query{Opening: true, IncludeTools: true, Tail: 400})
+		page, err := reader.Transcript(ctx, sessionID, sessiondata.Query{Opening: true, IncludeTools: true, Direction: sessiondata.Backward, Limit: 400})
 		if err != nil {
 			return sessiondata.Page{}, "", err
 		}

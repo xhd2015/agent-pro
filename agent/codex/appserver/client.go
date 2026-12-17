@@ -330,3 +330,248 @@ func (c *Client) TurnStart(ctx context.Context, threadID, text string) (string, 
 	}
 	return body.Turn.ID, nil
 }
+
+// ThreadItemsParams selects one page of a thread's persisted items.
+type ThreadItemsParams struct {
+	TurnID        string
+	Cursor        string
+	Limit         int
+	SortDirection string // "asc" (default) | "desc"
+}
+
+// ItemEntry is one page row: the item (raw, so the caller's own mapper owns the
+// item vocabulary) and the turn it belongs to with its two timestamps.
+type ItemEntry struct {
+	TurnID        string
+	Item          json.RawMessage
+	StartedAtMs   *int64
+	CompletedAtMs *int64
+}
+
+// ItemsPage is one page of items with the cursors the server issued.
+type ItemsPage struct {
+	Data            []ItemEntry
+	NextCursor      string
+	BackwardsCursor string
+}
+
+// ThreadItemsList reads one page of the thread's items from the store that
+// holds them (the paginated history the app-server materialises from the
+// rollout). It is the runner's own history read: a thread whose historyMode is
+// legacy answers a method-level error, which the caller reads as "use the
+// rollout".
+func (c *Client) ThreadItemsList(ctx context.Context, threadID string, q ThreadItemsParams) (ItemsPage, error) {
+	params := map[string]any{"threadId": threadID}
+	if limit := q.Limit; limit > 0 {
+		params["limit"] = limit
+	}
+	if q.Cursor != "" {
+		params["cursor"] = q.Cursor
+	}
+	if q.TurnID != "" {
+		params["turnId"] = q.TurnID
+	}
+	if q.SortDirection != "" {
+		params["sortDirection"] = q.SortDirection
+	}
+	result, err := c.request(ctx, "thread/items/list", params)
+	if err != nil {
+		return ItemsPage{}, err
+	}
+	return decodeItemsPage(result)
+}
+
+// TurnEntry is one turn of a thread: its identity, lifecycle and (when the page
+// asked for them) its items.
+type TurnEntry struct {
+	ID          string
+	Status      string
+	Error       string
+	StartedAt   int64 // Unix seconds, the server's unit for a turn
+	CompletedAt int64
+	DurationMs  int64
+	Items       []ItemEntry
+}
+
+// TurnsPage is one page of turns with the cursors the server issued.
+type TurnsPage struct {
+	Data            []TurnEntry
+	NextCursor      string
+	BackwardsCursor string
+	ItemsRevision   string
+}
+
+// ThreadTurnsList reads one page of the thread's turns. itemsView "summary"
+// carries each turn's display items; "notLoaded" leaves them out.
+func (c *Client) ThreadTurnsList(ctx context.Context, threadID string, q ThreadItemsParams, itemsView string) (TurnsPage, error) {
+	params := map[string]any{"threadId": threadID}
+	if limit := q.Limit; limit > 0 {
+		params["limit"] = limit
+	}
+	if q.Cursor != "" {
+		params["cursor"] = q.Cursor
+	}
+	if q.SortDirection != "" {
+		params["sortDirection"] = q.SortDirection
+	}
+	if itemsView != "" {
+		params["itemsView"] = itemsView
+	}
+	result, err := c.request(ctx, "thread/turns/list", params)
+	if err != nil {
+		return TurnsPage{}, err
+	}
+	var body struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+			Error  *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			StartedAt   *int64            `json:"startedAt"`
+			CompletedAt *int64            `json:"completedAt"`
+			DurationMs  *int64            `json:"durationMs"`
+			Items       []json.RawMessage `json:"items"`
+		} `json:"data"`
+		NextCursor      *string `json:"nextCursor"`
+		BackwardsCursor *string `json:"backwardsCursor"`
+		ItemsRevision   *string `json:"itemsRevision"`
+	}
+	if err := json.Unmarshal(result, &body); err != nil {
+		return TurnsPage{}, err
+	}
+	out := TurnsPage{
+		NextCursor:      derefString(body.NextCursor),
+		BackwardsCursor: derefString(body.BackwardsCursor),
+		ItemsRevision:   derefString(body.ItemsRevision),
+	}
+	for _, t := range body.Data {
+		entry := TurnEntry{ID: t.ID, Status: t.Status}
+		if t.Error != nil {
+			entry.Error = t.Error.Message
+		}
+		if t.StartedAt != nil {
+			entry.StartedAt = *t.StartedAt
+		}
+		if t.CompletedAt != nil {
+			entry.CompletedAt = *t.CompletedAt
+		}
+		if t.DurationMs != nil {
+			entry.DurationMs = *t.DurationMs
+		}
+		for _, raw := range t.Items {
+			entry.Items = append(entry.Items, itemEntryOf(t.ID, raw))
+		}
+		out.Data = append(out.Data, entry)
+	}
+	return out, nil
+}
+
+// itemEntryOf wraps one turn item (a ThreadItem payload, which carries its own
+// two timestamps for the item types that record them) as an entry.
+func itemEntryOf(turnID string, raw json.RawMessage) ItemEntry {
+	entry := ItemEntry{TurnID: turnID, Item: raw}
+	var stamps struct {
+		StartedAtMs   *int64 `json:"startedAtMs"`
+		CompletedAtMs *int64 `json:"completedAtMs"`
+	}
+	if json.Unmarshal(raw, &stamps) == nil {
+		entry.StartedAtMs = stamps.StartedAtMs
+		entry.CompletedAtMs = stamps.CompletedAtMs
+	}
+	return entry
+}
+
+func decodeItemsPage(result json.RawMessage) (ItemsPage, error) {
+	var body struct {
+		Data []struct {
+			TurnID        string          `json:"turnId"`
+			Item          json.RawMessage `json:"item"`
+			StartedAtMs   *int64          `json:"startedAtMs"`
+			CompletedAtMs *int64          `json:"completedAtMs"`
+		} `json:"data"`
+		NextCursor      *string `json:"nextCursor"`
+		BackwardsCursor *string `json:"backwardsCursor"`
+	}
+	if err := json.Unmarshal(result, &body); err != nil {
+		return ItemsPage{}, err
+	}
+	page := ItemsPage{
+		NextCursor:      derefString(body.NextCursor),
+		BackwardsCursor: derefString(body.BackwardsCursor),
+	}
+	for _, it := range body.Data {
+		page.Data = append(page.Data, ItemEntry{
+			TurnID: it.TurnID, Item: it.Item, StartedAtMs: it.StartedAtMs, CompletedAtMs: it.CompletedAtMs,
+		})
+	}
+	return page, nil
+}
+
+func derefString(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
+}
+
+// ThreadInfo is the metadata of one stored thread: the fields a reader of a
+// thread needs besides its items.
+type ThreadInfo struct {
+	ID              string
+	Name            string
+	HistoryMode     string
+	Cwd             string
+	ModelProvider   string
+	Model           string
+	ReasoningEffort string
+	Status          string
+	UpdatedAt       int64 // Unix seconds, the server's unit for a thread
+}
+
+// ReadThread reads a thread's metadata without loading it or its turns. The
+// history mode is what tells a caller whether the item-paging methods apply.
+func (c *Client) ReadThread(ctx context.Context, threadID string) (ThreadInfo, error) {
+	result, err := c.request(ctx, "thread/read", map[string]any{
+		"threadId": threadID, "includeTurns": false,
+	})
+	if err != nil {
+		return ThreadInfo{}, err
+	}
+	var body struct {
+		Thread struct {
+			ID              string  `json:"id"`
+			Name            *string `json:"name"`
+			HistoryMode     string  `json:"historyMode"`
+			Cwd             string  `json:"cwd"`
+			ModelProvider   string  `json:"modelProvider"`
+			Model           *string `json:"model"`
+			ReasoningEffort *string `json:"reasoningEffort"`
+			Status          struct {
+				Type string `json:"type"`
+			} `json:"status"`
+			UpdatedAt int64 `json:"updatedAt"`
+		} `json:"thread"`
+	}
+	if err := json.Unmarshal(result, &body); err != nil {
+		return ThreadInfo{}, err
+	}
+	info := ThreadInfo{
+		ID:            body.Thread.ID,
+		HistoryMode:   body.Thread.HistoryMode,
+		Cwd:           body.Thread.Cwd,
+		ModelProvider: body.Thread.ModelProvider,
+		Status:        body.Thread.Status.Type,
+		UpdatedAt:     body.Thread.UpdatedAt,
+	}
+	if body.Thread.Name != nil {
+		info.Name = *body.Thread.Name
+	}
+	if body.Thread.Model != nil {
+		info.Model = *body.Thread.Model
+	}
+	if body.Thread.ReasoningEffort != nil {
+		info.ReasoningEffort = *body.Thread.ReasoningEffort
+	}
+	return info, nil
+}

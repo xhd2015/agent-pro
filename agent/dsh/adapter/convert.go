@@ -29,6 +29,7 @@ func convertRows(in []dshsessions.Message) []sessiondata.Message {
 
 func convertMessage(m dshsessions.Message) sessiondata.Message {
 	out := sessiondata.Message{
+		ID:          rowID(m.Seq),
 		Seq:         m.Seq,
 		Time:        m.Time,
 		Kind:        m.Kind,
@@ -88,6 +89,14 @@ func convertMessage(m dshsessions.Message) sessiondata.Message {
 	}
 	if m.Job != nil {
 		out.Job = &sessiondata.Job{ID: m.Job.ID, Label: m.Job.Label, Kind: m.Job.Kind, StartedAt: m.Job.StartedAt, SettledAt: m.Job.SettledAt}
+	}
+	switch {
+	case m.Pending:
+		out.Status = sessiondata.StatusInProgress
+	case m.Error:
+		out.Status = sessiondata.StatusFailed
+	case m.Interrupted:
+		out.Status = sessiondata.StatusInterrupted
 	}
 	return out
 }

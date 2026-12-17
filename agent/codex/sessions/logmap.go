@@ -258,6 +258,11 @@ func translateResponseItem(payload json.RawMessage, at int64) (string, int64, js
 			return EventOther, at, nil, true
 		}
 		text := responseItemText(p.Content, p.Text)
+		if role == "user" {
+			// The row and the title fold read the same words: a harness block is
+			// not a message, a launcher envelope is its question.
+			text = UserMessageText(text)
+		}
 		if text == "" || isPreambleText(text) {
 			return EventOther, at, nil, true
 		}
