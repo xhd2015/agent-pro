@@ -15,6 +15,7 @@ import (
 	"github.com/xhd2015/agent-pro/agent/dsh/folds"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
+	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
 // RunnerKind is the runner kind this adapter serves.
@@ -24,6 +25,7 @@ const RunnerKind = "dsh"
 type Adapter struct {
 	src      sessionadapter.Source
 	activity sessionadapter.ActivityFunc
+	snapshot sessionadapter.SnapshotFunc
 	stores   storeCache
 }
 
@@ -46,6 +48,26 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivi
 
 // SetActivity installs the caller's activity reader.
 func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn }
+
+// SetSnapshot installs the caller's folded-state reader.
+func (a *Adapter) SetSnapshot(fn sessionadapter.SnapshotFunc) { a.snapshot = fn }
+
+// Usage answers the neutral usage snapshot from the DSH stats and context folds.
+// The folds are the ones this source owns in the caller's registry; this method
+// only projects them, so the caller never reads a consumer state by hand itself.
+func (a *Adapter) Usage(ctx context.Context, sessionID string) (sessionusage.Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return sessionusage.Snapshot{}, err
+	}
+	if a.snapshot == nil {
+		return sessionusage.Snapshot{}, nil
+	}
+	snapshot, ok := a.snapshot(a.src, sessionID)
+	if !ok {
+		return sessionusage.Snapshot{}, nil
+	}
+	return folds.Usage(snapshot), nil
+}
 
 type factory struct{}
 

@@ -50,6 +50,10 @@ type Options struct {
 	// Activity is the reader every adapter answers Activity through. Empty
 	// leaves each adapter its own default.
 	Activity ActivityFunc
+	// Snapshot is the folded-state reader adapters project usage, permission
+	// and context from. Empty leaves an adapter that needs it unable to answer
+	// those capabilities.
+	Snapshot SnapshotFunc
 	// Warm configures the transcript opening-window cache. Its build and
 	// revision callbacks are routed to the owning adapter by this registry.
 	Warm sessiontranscript.WarmerOptions
@@ -68,6 +72,7 @@ type Registry struct {
 	factories map[string]Factory
 	adapters  map[string]Adapter
 	activity  ActivityFunc
+	snapshot  SnapshotFunc
 
 	consumerSets    map[string][]consumers.Consumer
 	legacyConsumers map[string][]string
@@ -83,6 +88,7 @@ func New(opts Options) (*Registry, error) {
 		factories: make(map[string]Factory, len(opts.Factories)),
 		adapters:  map[string]Adapter{},
 		activity:  opts.Activity,
+		snapshot:  opts.Snapshot,
 		warmer:    sessiontranscript.NewWarmer(opts.Warm),
 	}
 	for _, factory := range opts.Factories {
@@ -174,6 +180,11 @@ func (r *Registry) Adapter(sourceID string) (Adapter, error) {
 	if r.activity != nil {
 		if setter, ok := adapter.(activitySetter); ok {
 			setter.SetActivity(r.activity)
+		}
+	}
+	if r.snapshot != nil {
+		if setter, ok := adapter.(snapshotSetter); ok {
+			setter.SetSnapshot(r.snapshot)
 		}
 	}
 	r.adapters[id] = adapter

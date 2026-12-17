@@ -19,8 +19,11 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+	"github.com/xhd2015/agent-pro/agent/sessionstats"
 	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
+	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
 var (
@@ -110,6 +113,22 @@ type TranscriptRevisioner interface {
 	TranscriptRevision(sessionID string) (string, error)
 }
 
+// StatsReader is the statistics capability a runner adapter implements: the
+// per-step timings and token samples the Statistics page slices by window. A
+// runner without one (or whose log cannot attribute time) simply omits it.
+type StatsReader interface {
+	Stats(ctx context.Context, sessionID string) (sessionstats.Record, error)
+	StatsRevision(sessionID string) (string, bool)
+}
+
+// UsageReader is the usage capability a runner adapter implements: the folded
+// usage of one session in the neutral sessionusage DTO. A runner without usage
+// data does not implement it, and callers ask through the capability check
+// rather than inventing a zero answer.
+type UsageReader interface {
+	Usage(ctx context.Context, sessionID string) (sessionusage.Snapshot, error)
+}
+
 // ActivityFunc is the runner-side answer an adapter is opened with.
 //
 // The adapter layer binds a Source to the implementation that can answer for
@@ -118,11 +137,21 @@ type TranscriptRevisioner interface {
 // no runner knowledge of its own.
 type ActivityFunc func(src Source, sessionID string) (sessionactivity.Snapshot, error)
 
+// SnapshotFunc answers the folded consumer state of one source's session.
+// Adaptors that project folded facts (usage, permission, context) are handed
+// this reader by the registry, so the bus stays owned by the caller.
+type SnapshotFunc func(src Source, sessionID string) (consumers.Snapshot, bool)
+
 // activitySetter is the optional half a concrete adapter implements so a
 // registry can hand it the caller's activity reader. A runner adapter that has
 // no setter keeps its own default reader.
 type activitySetter interface {
 	SetActivity(fn ActivityFunc)
+}
+
+// snapshotSetter is the same optional half for the folded-state reader.
+type snapshotSetter interface {
+	SetSnapshot(fn SnapshotFunc)
 }
 
 // Factory builds the adapter for one runner kind.

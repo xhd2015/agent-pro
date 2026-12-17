@@ -16,6 +16,7 @@ import (
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
+	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
 // RunnerKind is the runner kind this adapter serves.
@@ -25,6 +26,7 @@ const RunnerKind = "codex"
 type Adapter struct {
 	src      sessionadapter.Source
 	activity sessionadapter.ActivityFunc
+	snapshot sessionadapter.SnapshotFunc
 	mu       sync.Mutex
 	cursors  map[string]*codexsessions.ActivityCursor
 }
@@ -38,6 +40,25 @@ const activityCursorsMax = 4096
 
 // SetActivity installs the caller's activity reader.
 func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn }
+
+// SetSnapshot installs the caller's folded-state reader.
+func (a *Adapter) SetSnapshot(fn sessionadapter.SnapshotFunc) { a.snapshot = fn }
+
+// Usage answers the neutral usage snapshot from the Codex usage fold and the
+// shared stats fold, both held by the caller's registry.
+func (a *Adapter) Usage(ctx context.Context, sessionID string) (sessionusage.Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return sessionusage.Snapshot{}, err
+	}
+	if a.snapshot == nil {
+		return sessionusage.Snapshot{}, nil
+	}
+	snapshot, ok := a.snapshot(a.src, sessionID)
+	if !ok {
+		return sessionusage.Snapshot{}, nil
+	}
+	return usageSnapshot(snapshot), nil
+}
 
 // Activity answers this session's Codex activity snapshot. The installed
 // reader (the fold-first registry read) answers when present; otherwise the
@@ -104,9 +125,12 @@ func NewFactory() sessionadapter.Factory { return factory{} }
 
 func (factory) Kind() string { return RunnerKind }
 
-// Consumers is the Codex-only title fold. Namespacing it under codex/ keeps it
-// from colliding with a shared fold of the same name when sets are merged.
-func (factory) Consumers() []consumers.Consumer { return []consumers.Consumer{codexTitle()} }
+// Consumers is the Codex-owned fold set: the title and the token usage.
+// Namespacing them under codex/ keeps them from colliding with a shared fold of
+// the same name when sets are merged.
+func (factory) Consumers() []consumers.Consumer {
+	return []consumers.Consumer{codexTitle(), codexUsage()}
+}
 
 // LegacyConsumers drops the old unprefixed title record once.
 func (factory) LegacyConsumers() []string { return []string{"codex-title"} }

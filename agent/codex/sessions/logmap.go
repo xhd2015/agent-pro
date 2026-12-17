@@ -9,10 +9,12 @@ import (
 //
 // The names are DSH's on purpose: a consumer fold watches these strings, so one
 // fold set runs over every runner. Everything Codex records that no fold reads
-// (world state, token counts, command echoes, the second copy of a chat row)
-// maps to EventOther, which nothing watches: it still occupies a sequence number
-// -- dropping a row would break the dense sequence the consumer Bus requires --
-// but its payload is never decoded into a consumer.
+// (world state, command echoes, the second copy of a chat row) maps to
+// EventOther, which nothing watches: it still occupies a sequence number --
+// dropping a row would break the dense sequence the consumer Bus requires --
+// but its payload is never decoded into a consumer. Token counts and the
+// per-turn context are read by Codex-owned folds, so their rows carry the
+// EventTokenUsage / EventTurnContext payloads instead.
 const (
 	EventOther         = "codex/other"
 	EventSessionHeader = "session/header"
@@ -38,6 +40,11 @@ const (
 	EventTurnRollback = "turn/rollback"
 	// EventTurnContext is the per-turn environment: model, reasoning effort, cwd.
 	EventTurnContext = "request/context"
+	// EventTokenUsage is one Codex token_count row projected onto the shape a
+	// usage fold reads: the cumulative session usage, the latest response's
+	// sample, and the model's context window. Codex writes these totals, so the
+	// fold must take the newest row rather than sum them.
+	EventTokenUsage = "codex/token-usage"
 )
 
 // rolloutRow is one parsed line of a rollout: the envelope every record shares.
@@ -184,12 +191,56 @@ func translateEventMsg(payload json.RawMessage, at int64) (string, int64, json.R
 		// carried except the count, because the point is the boundary itself: two
 		// turns that look adjacent in the transcript are not the same conversation.
 		return EventTurnRollback, at, objectJSON(map[string]any{"turns": p.Turns}), true
+	case "token_count":
+		return translateTokenCount(payload, at)
 	default:
 		// user_message / agent_message are the terminal's copy of a chat row;
-		// token_count, exec_command_end, patch_apply_end, item_completed and the
-		// rest are states no fold in this layer reads yet.
+		// exec_command_end, patch_apply_end, item_completed and the rest are
+		// states no fold in this layer reads yet.
 		return EventOther, at, nil, true
 	}
+}
+
+// translateTokenCount reads one token_count event into the neutral usage shape.
+//
+// Codex nests the counts under `info` and writes totals that are already
+// cumulative for the session, so the fold keeps the newest row instead of
+// summing samples. A row without `info` is not a usage sample and stays other.
+func translateTokenCount(payload json.RawMessage, at int64) (string, int64, json.RawMessage, bool) {
+	var raw struct {
+		Info *struct {
+			TotalTokenUsage    usageBreakdown `json:"total_token_usage"`
+			LastTokenUsage     usageBreakdown `json:"last_token_usage"`
+			ModelContextWindow int64          `json:"model_context_window"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(payload, &raw); err != nil || raw.Info == nil {
+		return EventOther, at, nil, true
+	}
+	breakdown := func(v usageBreakdown) map[string]any {
+		return map[string]any{
+			"inputTokens":           v.InputTokens,
+			"cachedInputTokens":     v.CachedInputTokens,
+			"cacheWriteInputTokens": v.CacheWriteInputTokens,
+			"outputTokens":          v.OutputTokens,
+			"reasoningOutputTokens": v.ReasoningOutputTokens,
+			"totalTokens":           v.TotalTokens,
+		}
+	}
+	return EventTokenUsage, at, objectJSON(map[string]any{
+		"total":         breakdown(raw.Info.TotalTokenUsage),
+		"last":          breakdown(raw.Info.LastTokenUsage),
+		"contextWindow": raw.Info.ModelContextWindow,
+	}), true
+}
+
+type usageBreakdown struct {
+	InputTokens           int64 `json:"input_tokens"`
+	CachedInputTokens     int64 `json:"cached_input_tokens"`
+	CacheWriteInputTokens int64 `json:"cache_write_input_tokens"`
+	OutputTokens          int64 `json:"output_tokens"`
+	ReasoningOutputTokens int64 `json:"reasoning_output_tokens"`
+	TotalTokens           int64 `json:"total_tokens"`
 }
 
 func translateResponseItem(payload json.RawMessage, at int64) (string, int64, json.RawMessage, bool) {

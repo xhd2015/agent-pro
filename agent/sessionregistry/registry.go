@@ -487,6 +487,38 @@ func (r *Registry) Peek(sourceID, sessionID string) (consumers.Snapshot, bool) {
 	return entry.bus.Peek(sessionID)
 }
 
+// SnapshotFor answers the folded record of one source's session for a consumer
+// that reads folded facts. It is a peek: it never starts a fold or a write, so
+// a read cannot outlive the caller that asked. The lease and the cache record
+// stay inside this package: callers get a snapshot, never a path or a revision.
+func (r *Registry) SnapshotFor(sourceID string, sessionID string) (consumers.Snapshot, bool) {
+	entry, err := r.entryFor(sourceID)
+	if err != nil {
+		return consumers.Snapshot{}, false
+	}
+	return entry.bus.Peek(sessionID)
+}
+
+// SnapshotForHome is SnapshotFor addressed by (runner kind, directory): an
+// adapter's Source carries those, and a caller that only has the adapter
+// address still asks through this package's own source table.
+func (r *Registry) SnapshotForHome(runner, home, sessionID string) (consumers.Snapshot, bool) {
+	runner = strings.ToLower(strings.TrimSpace(runner))
+	home = strings.TrimSpace(home)
+	if r == nil || sessionID == "" {
+		return consumers.Snapshot{}, false
+	}
+	for _, src := range r.Sources() {
+		if src.Runner != runner {
+			continue
+		}
+		if home == "" || sessionactivity.SameDir(src.Home, home) {
+			return r.SnapshotFor(src.ID, sessionID)
+		}
+	}
+	return consumers.Snapshot{}, false
+}
+
 // Built reports whether the entry of a source already exists, without building
 // it: a caller asking a cheap question must not pay for the store and the fold
 // cache on a request that only wanted a count.

@@ -550,6 +550,11 @@ func countDisplayableResponseItem(payload json.RawMessage) int {
 	}
 }
 
+// sumTokenCounts returns the newest cumulative token totals from a rollout.
+//
+// Codex writes each token_count row's total_token_usage as a running total for
+// the session, under `info`, so summing the rows would multiply the session by
+// its turns. The newest row is the answer.
 func sumTokenCounts(lines []string) (inputTokens, outputTokens int) {
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
@@ -561,17 +566,19 @@ func sumTokenCounts(lines []string) (inputTokens, outputTokens int) {
 			continue
 		}
 		var p struct {
-			Type         string `json:"type"`
-			InputTokens  int    `json:"input_tokens"`
-			OutputTokens int    `json:"output_tokens"`
+			Type string `json:"type"`
+			Info *struct {
+				Total struct {
+					InputTokens  int `json:"input_tokens"`
+					OutputTokens int `json:"output_tokens"`
+				} `json:"total_token_usage"`
+			} `json:"info"`
 		}
-		if err := json.Unmarshal(row.Payload, &p); err != nil {
+		if err := json.Unmarshal(row.Payload, &p); err != nil || p.Type != "token_count" || p.Info == nil {
 			continue
 		}
-		if p.Type == "token_count" {
-			inputTokens += p.InputTokens
-			outputTokens += p.OutputTokens
-		}
+		inputTokens = p.Info.Total.InputTokens
+		outputTokens = p.Info.Total.OutputTokens
 	}
 	return inputTokens, outputTokens
 }
