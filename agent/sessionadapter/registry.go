@@ -55,6 +55,10 @@ type Options struct {
 	// and context from. Empty leaves an adapter that needs it unable to answer
 	// those capabilities.
 	Snapshot SnapshotFunc
+	// SetTitle is the runner-side rename transport for adapters that take one.
+	// It is handed to each adapter that installs a title writer; an adapter that
+	// owns its own transport (Codex's app-server) ignores it.
+	SetTitle TitleWriterFunc
 	// Warm configures the transcript opening-window cache. Its build and
 	// revision callbacks are routed to the owning adapter by this registry.
 	Warm sessiontranscript.WarmerOptions
@@ -74,6 +78,7 @@ type Registry struct {
 	adapters  map[string]Adapter
 	activity  ActivityFunc
 	snapshot  SnapshotFunc
+	setTitle  TitleWriterFunc
 
 	consumerSets    map[string][]consumers.Consumer
 	legacyConsumers map[string][]string
@@ -90,6 +95,7 @@ func New(opts Options) (*Registry, error) {
 		adapters:  map[string]Adapter{},
 		activity:  opts.Activity,
 		snapshot:  opts.Snapshot,
+		setTitle:  opts.SetTitle,
 		warmer:    sessiontranscript.NewWarmer(opts.Warm),
 	}
 	for _, factory := range opts.Factories {
@@ -186,6 +192,11 @@ func (r *Registry) Adapter(sourceID string) (Adapter, error) {
 	if r.snapshot != nil {
 		if setter, ok := adapter.(snapshotSetter); ok {
 			setter.SetSnapshot(r.snapshot)
+		}
+	}
+	if r.setTitle != nil {
+		if setter, ok := adapter.(titleWriterSetter); ok {
+			setter.SetTitleWriter(r.setTitle)
 		}
 	}
 	r.adapters[id] = adapter

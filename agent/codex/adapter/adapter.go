@@ -8,15 +8,16 @@ package adapter
 import (
 	"context"
 	"fmt"
-	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/xhd2015/agent-pro/agent/codex/appserver"
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
@@ -44,6 +45,80 @@ func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn 
 
 // SetSnapshot installs the caller's folded-state reader.
 func (a *Adapter) SetSnapshot(fn sessionadapter.SnapshotFunc) { a.snapshot = fn }
+
+// titleRPCTimeout bounds one app-server round trip. The name read and the
+// rename are metadata operations on a local socket; a daemon that cannot answer
+// in this window is treated as one that is not there, which is the state the
+// fallback title and the silent rename already handle.
+const titleRPCTimeout = 2 * time.Second
+
+// Title answers the session's name: the thread name Codex keeps in its own
+// store when a managed app-server answers, otherwise the rollout's title fold.
+//
+// The app-server is the authority once a thread has been renamed (the rename
+// writes its store, not the rollout); a Codex home without a daemon still names
+// its sessions from the fold, so the read never depends on a background
+// process being alive.
+func (a *Adapter) Title(ctx context.Context, sessionID string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if name, ok := a.appServerTitle(ctx, sessionID); ok {
+		return name, nil
+	}
+	if a.snapshot != nil {
+		if snap, ok := a.snapshot(a.src, sessionID); ok {
+			return CodexTitle(snap), nil
+		}
+	}
+	return "", nil
+}
+
+// appServerTitle asks the managed app-server for the thread's stored name.
+// ok is false whenever the runner cannot answer -- no daemon, a socket that
+// refuses, a thread with no stored name -- so the caller falls through to the
+// fold instead of reporting a transport error as a missing session.
+func (a *Adapter) appServerTitle(ctx context.Context, sessionID string) (string, bool) {
+	if strings.TrimSpace(a.src.Home) == "" {
+		return "", false
+	}
+	callCtx, cancel := context.WithTimeout(ctx, titleRPCTimeout)
+	defer cancel()
+	client, err := appserver.Dial(callCtx, a.src.Home)
+	if err != nil {
+		return "", false
+	}
+	defer client.Close()
+	name, err := client.ThreadName(callCtx, sessionID)
+	if err != nil {
+		return "", false
+	}
+	return name, name != ""
+}
+
+// SetTitle renames the thread at the runner. Codex keeps the name in its own
+// thread store (thread/name/set) and tells every connected client; the rollout
+// is not appended to, which is why the read is an app-server call and not a
+// fold. With no managed daemon there is no one to tell, so the error is
+// returned and the caller keeps the name it already wrote.
+func (a *Adapter) SetTitle(ctx context.Context, sessionID, title string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	title = strings.TrimSpace(title)
+	if sessionID == "" || title == "" {
+		return fmt.Errorf("codex session and title are required")
+	}
+	if strings.TrimSpace(a.src.Home) == "" {
+		return fmt.Errorf("codex home is required")
+	}
+	callCtx, cancel := context.WithTimeout(ctx, titleRPCTimeout)
+	defer cancel()
+	client, err := appserver.Dial(callCtx, a.src.Home)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return client.SetThreadName(callCtx, sessionID, title)
+}
 
 // Usage answers the neutral usage snapshot from the Codex usage fold and the
 // shared stats fold, both held by the caller's registry.

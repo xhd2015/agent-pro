@@ -172,3 +172,74 @@ func TestRegistryRejectsUnnamespacedRunnerConsumer(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+// titleAdapter is the optional title-writer half, so the registry test can see
+// whether Options.SetTitle reached it.
+var got []string
+
+type titleAdapter struct {
+	fakeAdapter
+	writer TitleWriterFunc
+}
+
+func (a *titleAdapter) SetTitleWriter(fn TitleWriterFunc) { a.writer = fn }
+
+type titleFactory struct{ fakeFactory }
+
+func (f *titleFactory) Open(src sessiondata.Source) (Adapter, error) {
+	f.opens++
+	return &titleAdapter{fakeAdapter: fakeAdapter{src: src}}, nil
+}
+
+// The rename transport is injected, not opened: a registry told one hands it to
+// every adapter that installs a title writer, and always with that adapter's own
+// source.
+func TestRegistryInjectsTheTitleWriter(t *testing.T) {
+	factory := &titleFactory{fakeFactory: fakeFactory{kind: "dsh"}}
+	registry, err := New(Options{
+		Sources: []sessiondata.Source{
+			{ID: "dsh", Runner: "dsh"},
+			{ID: "dsh-go", Runner: "dsh", Home: "/w/dsh-go"},
+		},
+		Factories: []Factory{factory},
+		SetTitle: func(_ context.Context, src sessiondata.Source, sessionID, title string) error {
+			got = append(got, src.ID+"|"+sessionID+"|"+title)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter, err := registry.Adapter("dsh-go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, ok := adapter.(*titleAdapter)
+	if !ok {
+		t.Fatal("adapter is not the title adapter")
+	}
+	if a.writer == nil {
+		t.Fatal("the registry did not install the title writer")
+	}
+	if err := a.writer(context.Background(), a.src, "s-1", "Name"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "dsh-go|s-1|Name" {
+		t.Fatalf("writer got %v", got)
+	}
+	// A registry with no transport leaves the adapter without one.
+	plain, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Factories: []Factory{&titleFactory{fakeFactory: fakeFactory{kind: "dsh"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := plain.Adapter("dsh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.(*titleAdapter).writer != nil {
+		t.Fatal("an unset transport was installed")
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -266,6 +267,45 @@ func (c *Client) ResumeThread(ctx context.Context, threadID string) (ThreadStatu
 		status.CanAcceptDirectInput = *body.Thread.CanAcceptDirectInput
 	}
 	return status, nil
+}
+
+// ThreadName answers the name the thread carries in Codex's own thread store.
+// A thread that was never named answers the empty string: the response omits
+// the field rather than sending a null.
+//
+// The read is metadata-only (thread/read with includeTurns false): the name is
+// not derived from the rollout, so a rename is visible to the next read whether
+// or not this connection ever hosted the thread.
+func (c *Client) ThreadName(ctx context.Context, threadID string) (string, error) {
+	result, err := c.request(ctx, "thread/read", map[string]any{
+		"threadId": threadID, "includeTurns": false,
+	})
+	if err != nil {
+		return "", err
+	}
+	var body struct {
+		Thread struct {
+			Name *string `json:"name"`
+		} `json:"thread"`
+	}
+	if err := json.Unmarshal(result, &body); err != nil {
+		return "", err
+	}
+	if body.Thread.Name == nil {
+		return "", nil
+	}
+	return strings.TrimSpace(*body.Thread.Name), nil
+}
+
+// SetThreadName writes the thread's name to the runner's own store and tells
+// every connected client (thread/name/updated). Codex trims the name and
+// refuses an empty one, so a cleared title is the caller's own record, not a
+// call here.
+func (c *Client) SetThreadName(ctx context.Context, threadID, name string) error {
+	_, err := c.request(ctx, "thread/name/set", map[string]any{
+		"threadId": threadID, "name": name,
+	})
+	return err
 }
 
 // TurnStart submits text to a thread. Codex starts a new turn, or steers the

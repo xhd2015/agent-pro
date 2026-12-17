@@ -144,6 +144,41 @@ type ActivityFunc func(src sessiondata.Source, sessionID string) (sessiondata.Sn
 // this reader by the registry, so the bus stays owned by the caller.
 type SnapshotFunc func(src sessiondata.Source, sessionID string) (consumers.Snapshot, bool)
 
+// TitleReader is the naming capability: the name a runner's session carries
+// right now, as the runner's own storage holds it.
+//
+// The two halves of a runner's vocabulary answer it differently: DSH writes a
+// name into the session log and reads it back through the title fold, while
+// Codex keeps the name in its own thread store and answers it over the
+// app-server. Both answer this one call, so a caller names a session the same
+// way whatever runner is behind it. An empty title with a nil error means the
+// runner has no name for the session, which is not a failure.
+type TitleReader interface {
+	Title(ctx context.Context, sessionID string) (string, error)
+}
+
+// TitleWriter is the naming action: set the name a runner's session carries.
+// A runner that cannot be reached returns an error and the caller keeps its own
+// name; the write is not allowed to undo a rename the user just made. Clearing is
+// the caller's own record -- both runners refuse an empty name, and Codex has no
+// call that unsets one.
+type TitleWriter interface {
+	SetTitle(ctx context.Context, sessionID, title string) error
+}
+
+// TitleWriterFunc is the runner-side rename an adapter is opened with. A runner
+// whose rename is a transport the caller owns (DSH's web RPC) is handed the
+// caller's implementation through this function; a runner that owns its own
+// protocol (Codex's app-server) installs none and answers the capability
+// itself.
+type TitleWriterFunc func(ctx context.Context, src sessiondata.Source, sessionID, title string) error
+
+// titleWriterSetter is the optional half a concrete adapter implements so a
+// registry can hand it the caller's rename transport.
+type titleWriterSetter interface {
+	SetTitleWriter(fn TitleWriterFunc)
+}
+
 // activitySetter is the optional half a concrete adapter implements so a
 // registry can hand it the caller's activity reader. A runner adapter that has
 // no setter keeps its own default reader.

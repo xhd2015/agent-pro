@@ -10,12 +10,13 @@ package adapter
 import (
 	"context"
 	"fmt"
-	"github.com/xhd2015/agent-pro/agent/sessiondata"
+	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/dsh/folds"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
@@ -24,10 +25,11 @@ const RunnerKind = "dsh"
 
 // Adapter is one DSH source bound to the adapter contract.
 type Adapter struct {
-	src      sessiondata.Source
-	activity sessionadapter.ActivityFunc
-	snapshot sessionadapter.SnapshotFunc
-	stores   storeCache
+	src         sessiondata.Source
+	activity    sessionadapter.ActivityFunc
+	snapshot    sessionadapter.SnapshotFunc
+	titleWriter sessionadapter.TitleWriterFunc
+	stores      storeCache
 }
 
 // Source returns the agent runner source this adapter was opened for.
@@ -52,6 +54,47 @@ func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn 
 
 // SetSnapshot installs the caller's folded-state reader.
 func (a *Adapter) SetSnapshot(fn sessionadapter.SnapshotFunc) { a.snapshot = fn }
+
+// SetTitleWriter installs the caller's rename transport. DSH's rename is a web
+// RPC whose endpoint and credentials the caller owns, so the transport is
+// injected rather than opened here -- the same split Activity and Snapshot use.
+func (a *Adapter) SetTitleWriter(fn sessionadapter.TitleWriterFunc) { a.titleWriter = fn }
+
+// Title answers the session's name from the title fold: a DSH rename is a
+// session/title row in the log, so the consume fold is what reads it back and
+// no RPC is needed.
+func (a *Adapter) Title(ctx context.Context, sessionID string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if a.snapshot == nil {
+		return "", nil
+	}
+	snap, ok := a.snapshot(a.src, sessionID)
+	if !ok {
+		return "", nil
+	}
+	return strings.TrimSpace(snap.Title()), nil
+}
+
+// SetTitle renames the session at the runner through the injected transport.
+// An empty title is refused here rather than sent: DSH accepts the clear, but a
+// cleared name is the caller's own record, and sending it would erase a name
+// the caller meant to keep.
+func (a *Adapter) SetTitle(ctx context.Context, sessionID, title string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if a.titleWriter == nil {
+		return fmt.Errorf("dsh adapter has no title writer")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	title = strings.TrimSpace(title)
+	if sessionID == "" || title == "" {
+		return fmt.Errorf("session and title are required")
+	}
+	return a.titleWriter(ctx, a.src, sessionID, title)
+}
 
 // Usage answers the neutral usage snapshot from the DSH stats and context folds.
 // The folds are the ones this source owns in the caller's registry; this method
