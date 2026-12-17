@@ -66,7 +66,11 @@ type PresenceFacts struct {
 // CaughtUp is "the fold consumed what it read", Fresh is "what it read is still
 // the file" -- and only Fresh may carry a statement about now.
 type SessionFacts struct {
-	SessionID    string
+	SessionID string
+	// HaveRecord reports that the fold bus holds a record for this session at
+	// all. A caught-up fold with no rows and no fold record are different
+	// states: the first answered "nothing here", the second has not read yet.
+	HaveRecord   bool
 	CaughtUp     bool
 	Fresh        bool
 	ArtifactSize int64

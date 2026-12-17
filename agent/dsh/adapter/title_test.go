@@ -2,10 +2,8 @@ package adapter
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
-	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
@@ -13,16 +11,8 @@ import (
 // titleSnapshot is a folded snapshot carrying only the shared title consumer.
 func titleSnapshot(t *testing.T, title string) sessionadapter.FoldFunc {
 	t.Helper()
-	var snap sessiondata.FoldSnapshot
-	if title != "" {
-		raw, err := json.Marshal(map[string]any{"title": title})
-		if err != nil {
-			t.Fatal(err)
-		}
-		snap = sessiondata.FoldSnapshot{Values: map[string]json.RawMessage{consumers.TitleID: raw}}
-	}
 	return func(sessiondata.Source, string) (sessiondata.FoldSnapshot, bool) {
-		return snap, true
+		return sessiondata.FoldSnapshot{Title: title}, true
 	}
 }
 
