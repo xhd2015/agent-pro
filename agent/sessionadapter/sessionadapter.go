@@ -40,7 +40,7 @@ var (
 
 // NormalizeSource cleans a source without changing its meaning.
 func NormalizeSource(s sessiondata.Source) sessiondata.Source {
-	return sessiondata.Source{
+	normalized := sessiondata.Source{
 		ID:     strings.TrimSpace(s.ID),
 		Runner: strings.ToLower(strings.TrimSpace(s.Runner)),
 		Home:   strings.TrimSpace(s.Home),
@@ -49,6 +49,8 @@ func NormalizeSource(s sessiondata.Source) sessiondata.Source {
 			Token:  strings.TrimSpace(s.Endpoint.Token),
 		},
 	}
+	normalized.LLMProxy = sessiondata.LLMProxyEndpoint{BaseURL: strings.TrimSpace(s.LLMProxy.BaseURL)}
+	return normalized
 }
 
 // ValidateSource reports whether the source can be registered.
@@ -277,6 +279,20 @@ func QuestionCapabilitiesOf(adapter Adapter) QuestionCapabilities {
 // list.
 type ModelCatalogReader interface {
 	Models(ctx context.Context) (sessiondata.ModelCatalog, error)
+}
+
+// LLMProxyLauncher is the optional capability of a runner whose process can be
+// launched on a model the host's integrated llm-proxy serves.
+//
+// The runner answers the two facts only it knows about its own wire: the
+// protocols it can speak, and the llm-proxy provider kinds whose models it must
+// not be offered (its own upstream, which its native catalog already lists).
+// The host decides which proxy models remain and how the pick is recorded; the
+// adapter composes the launch. A runner that cannot be launched this way
+// implements nothing, and the caller asks with a capability check rather than a
+// runner name.
+type LLMProxyLauncher interface {
+	LLMProxySupport() sessiondata.LLMProxySupport
 }
 
 // ModelCatalogRefresher is the re-probe half of the catalog: a runner whose

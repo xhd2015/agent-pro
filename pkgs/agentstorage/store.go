@@ -1,6 +1,7 @@
 package agentstorage
 
 import (
+	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	types "github.com/xhd2015/agent-pro/agent/event/types"
 )
 
@@ -31,6 +32,10 @@ type Store interface {
 	// UpdateSessionEnvConfig writes session-scoped TTY child env fields.
 	// prependPaths/env replace the stored lists; configHome replaces when non-empty.
 	UpdateSessionEnvConfig(sessionID string, prependPaths, env []string, configHome string) error
+	// UpdateSessionCodexConnection writes the process-scoped ad hoc connection a
+	// Codex session's next launch runs under; nil clears it so the next launch
+	// runs the native provider again.
+	UpdateSessionCodexConnection(sessionID string, conn *adhoc.Connection) error
 	AppendEvent(sessionID string, ev types.AgentEvent) error
 	ReadEvents(sessionID string, afterOffset int64) ([]types.AgentEvent, int64, error)
 	AppendMessage(sessionID, text string) (Message, error)

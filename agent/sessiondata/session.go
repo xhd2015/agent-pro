@@ -16,6 +16,10 @@ type Source struct {
 	// server anything belongs to the runner's adapter, which is the only code
 	// that knows what an endpoint means for its runner.
 	Endpoint Endpoint
+	// LLMProxy is the host's integrated llm-proxy address when the host has one
+	// and this runner's capability can drive it. Its zero value is no address,
+	// so a runner that supports no proxy models sees nothing to use.
+	LLMProxy LLMProxyEndpoint
 }
 
 // Endpoint is one runner instance's reachable address, as configured by the

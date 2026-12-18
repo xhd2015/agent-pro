@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/pkgs/agentrunapi"
 	"github.com/xhd2015/agent-pro/pkgs/agentstorage"
 	"github.com/xhd2015/agent-pro/pkgs/agentui"
@@ -498,5 +500,51 @@ func TestAppServerReadyStartsOnlyWhenAllowed(t *testing.T) {
 	// A service that already answers costs no start.
 	if !AppServerReady(context.Background(), "/w/codex", true) || starts != 1 {
 		t.Fatalf("a ready service was started again (starts=%d)", starts)
+	}
+}
+
+// A session bound to a proxy route is driven by its own terminal even when the
+// shared app-server is up: that service runs the home's native provider, so
+// joining it would deliver under the wrong route.
+func TestDeliver_ProxyRouteStaysOnItsTerminalWhenTheServiceRuns(t *testing.T) {
+	codexHome, agentRunHome, _ := deliverFixture(t)
+	t.Setenv("AGENT_RUN_HOME", agentRunHome)
+	conn := &adhoc.Connection{
+		Version:  adhoc.Version,
+		Provider: sessiondata.LLMProxyProvider,
+		BaseURL:  "http://127.0.0.1:8890/v1",
+		Model:    "gpt-5.6-luna",
+	}
+	if err := BindCodexConnection(codexHome, deliverTestSessionID, conn); err != nil {
+		t.Fatal(err)
+	}
+	oldPing := appServerPing
+	appServerPing = func(context.Context, string) bool { return true }
+	defer func() { appServerPing = oldPing }()
+	var launches int
+	var sentPrompt string
+	err := Deliver(context.Background(), codexHome, deliverTestSessionID, "hello proxy", &DeliverOpts{
+		AgentRunHome: agentRunHome,
+		LiveHits:     func(string) ([]LiveHit, error) { return nil, nil },
+		Launch: func(_ context.Context, opts agentui.RunOptions) error {
+			launches++
+			store, _ := agentstorage.NewFileStore(agentRunHome)
+			return store.UpdateSessionTerminalSessionID(opts.SessionID, "term-1")
+		},
+		Send: func(_ context.Context, _ agentstorage.Store, _ agentstorage.SessionMeta, prompt string) error {
+			sentPrompt = prompt
+			return nil
+		},
+		Confirm: func(_ context.Context, _, _ string, _ int) error { return nil },
+		AppServerJoin: func(context.Context, string, string, Delivery) (bool, error) {
+			t.Fatal("a proxy route joined the shared app-server")
+			return false, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launches != 1 || sentPrompt != "hello proxy" {
+		t.Fatalf("launches=%d prompt=%q", launches, sentPrompt)
 	}
 }

@@ -103,6 +103,12 @@ type Capabilities struct {
 	// decide whether to fetch a list would draw a picker for a runner that
 	// cannot apply the pick.
 	ModelCatalog bool
+	// LLMProxyModels reports whether this runner can be launched on a model the
+	// host's integrated llm-proxy serves. The protocol list and the proxy
+	// provider kinds to exclude are the adapter's answer (LLMProxyLauncher),
+	// because they describe the runner's wire, not a UI decision; this bit is
+	// what tells a caller whether asking is worth it at all.
+	LLMProxyModels bool
 	// Pause reports whether a suspended turn can be resumed.
 	Pause bool
 	// Queue reports whether this runner has a queue of pending input of its
@@ -173,7 +179,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// its interface is a terminal, so there is no address for a preview to
 		// frame. Its transcript is a rollout file, so it is read by polling and has
 		// no live feed to subscribe to.
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Model: true, ModelCatalog: true}
+		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Model: true, ModelCatalog: true, LLMProxyModels: true}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table

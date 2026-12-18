@@ -251,6 +251,14 @@ func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery
 		if strings.TrimSpace(meta.Runner) != "codex-tty" {
 			return DeliveryReceipt{}, fmt.Errorf("codex session %s is bound to agent-run runner %q; only codex-tty can receive a message", sessionID, meta.Runner)
 		}
+		// A session bound to a process-scoped provider/model (an ad hoc
+		// connection) is driven by its own Codex terminal: the shared app-server
+		// runs the home's native provider, so joining it would deliver under the
+		// wrong route. A picture needs that service, hence the refusal.
+		proxyRoute := meta.CodexConnection != nil
+		if proxyRoute && len(d.Images) > 0 {
+			return DeliveryReceipt{}, ErrDeliverImagesNeedPTYOwner
+		}
 		// A live process that is this binding's own managed PTY is not "somewhere
 		// else": the codex child holds the rollout while its serve keeps the PTY.
 		// Only a holder outside our registry is a second writer.
@@ -288,7 +296,7 @@ func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery
 			// Our own terminal owns the session. The service takes it over when
 			// it is there and the terminal is idle; a turn in flight is never
 			// stopped under itself.
-			if service {
+			if service && !proxyRoute {
 				if turnInProgress(path) {
 					if len(d.Images) > 0 {
 						return DeliveryReceipt{}, ErrDeliverSessionBusy
@@ -311,12 +319,14 @@ func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery
 			return deliverIntoPTY(ctx, codexHome, sessionID, store, meta, d, opts, path)
 		}
 		if liveElsewhere {
-			if used, receipt, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, d); used {
-				return receipt, err
+			if service && !proxyRoute {
+				if used, receipt, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, d); used {
+					return receipt, err
+				}
 			}
 			return DeliveryReceipt{}, fmt.Errorf("%w: %s", ErrDeliverLiveElsewhere, sessionID)
 		}
-		if service {
+		if service && !proxyRoute {
 			if used, receipt, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, d); used {
 				return receipt, err
 			}

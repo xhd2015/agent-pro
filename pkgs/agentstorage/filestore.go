@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	types "github.com/xhd2015/agent-pro/agent/event/types"
 )
 
@@ -290,6 +291,31 @@ func (s *fileStore) UpdateSessionEnvConfig(sessionID string, prependPaths, env [
 	}
 	if v := strings.TrimSpace(configHome); v != "" {
 		sess.Meta.AgentRunnerConfigHome = v
+	}
+	sess.Meta.UpdatedAt = nowRFC3339()
+	data, err := json.Marshal(sess.Meta)
+	if err != nil {
+		return err
+	}
+	return s.writeMetaJSON(sessionID, data)
+}
+
+// UpdateSessionCodexConnection writes (or clears, with nil) the ad hoc Codex
+// connection a session's next launch runs under. A non-nil connection is
+// validated before it is stored and its model is the session's model.
+func (s *fileStore) UpdateSessionCodexConnection(sessionID string, conn *adhoc.Connection) error {
+	sess, err := s.GetSession(sessionID)
+	if err != nil {
+		return err
+	}
+	if conn == nil {
+		sess.Meta.CodexConnection = nil
+	} else {
+		if err := conn.Validate(); err != nil {
+			return err
+		}
+		sess.Meta.CodexConnection = conn.Clone()
+		sess.Meta.Model = conn.Model
 	}
 	sess.Meta.UpdatedAt = nowRFC3339()
 	data, err := json.Marshal(sess.Meta)

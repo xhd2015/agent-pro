@@ -301,6 +301,14 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	if codex.Command || codex.Swap {
 		t.Fatalf("codex advertises a write this build cannot do: %+v", codex)
 	}
+	// Codex can be launched on an llm-proxy model (its adapter states the
+	// protocols it speaks); dsh's list is its own deployment, so the bit is off.
+	if !codex.LLMProxyModels {
+		t.Fatalf("codex lost its llm-proxy capability: %+v", codex)
+	}
+	if dsh.LLMProxyModels || CapsForRunner(sessionactivity.RunnerGrok).LLMProxyModels {
+		t.Fatalf("a runner without a proxy launch route advertises one: dsh=%+v grok=%+v", dsh, CapsForRunner(sessionactivity.RunnerGrok))
+	}
 	// Codex has no queue of its own: its pending message is a transcript
 	// bubble, and a queue read is not an action it owes.
 	if codex.Queue {

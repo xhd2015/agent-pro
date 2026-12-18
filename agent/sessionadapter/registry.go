@@ -456,6 +456,22 @@ func (r *Registry) RefreshModels(ctx context.Context, sourceID string) (sessiond
 	return refresher.RefreshModels(ctx)
 }
 
+// LLMProxySupport reports how one configured source's runner can be launched on
+// an integrated llm-proxy model: the protocols it speaks and the proxy provider
+// kinds it must not be offered. ok=false when the runner does not implement
+// LLMProxyLauncher, which is a runner that cannot take a proxy route at all.
+func (r *Registry) LLMProxySupport(sourceID string) (sessiondata.LLMProxySupport, bool) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.LLMProxySupport{}, false
+	}
+	launcher, ok := adapter.(LLMProxyLauncher)
+	if !ok {
+		return sessiondata.LLMProxySupport{}, false
+	}
+	return launcher.LLMProxySupport(), true
+}
+
 // SetModel applies one route to a session through the adapter that owns it.
 func (r *Registry) SetModel(ctx context.Context, sourceID, sessionID string, route sessiondata.ModelSelection, opts sessiondata.ModelOptions) error {
 	adapter, err := r.Adapter(sourceID)

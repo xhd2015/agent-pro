@@ -334,3 +334,63 @@ func TestRegistryRoutesModelCallsToTheAdaptersCapabilities(t *testing.T) {
 		t.Fatalf("route = %+v", got)
 	}
 }
+
+type llmProxyAdapter struct {
+	*fakeAdapter
+	support sessiondata.LLMProxySupport
+}
+
+func (a *llmProxyAdapter) LLMProxySupport() sessiondata.LLMProxySupport { return a.support }
+
+type llmProxyFactory struct {
+	fakeFactory
+	support sessiondata.LLMProxySupport
+}
+
+func (f *llmProxyFactory) Open(src sessiondata.Source) (Adapter, error) {
+	f.opens++
+	return &llmProxyAdapter{fakeAdapter: &fakeAdapter{src: src}, support: f.support}, nil
+}
+
+// A runner's proxy support is its adapter's answer: protocols and excluded
+// provider kinds belong to the runner's wire, and a runner with no interface
+// has no proxy support at all.
+func TestRegistryLLMProxySupportIsTheAdaptersAnswer(t *testing.T) {
+	support := sessiondata.LLMProxySupport{
+		Protocols:            []string{sessiondata.ProtocolOpenAIResponses},
+		ExcludeProviderKinds: []string{"codex"},
+	}
+	registry, err := New(Options{
+		Sources: []sessiondata.Source{
+			{ID: "codex", Runner: "codex", Home: "/w/codex", LLMProxy: sessiondata.LLMProxyEndpoint{BaseURL: " http://127.0.0.1:8890/v1 "}},
+			{ID: "dsh", Runner: "dsh"},
+		},
+		Factories: []Factory{
+			&llmProxyFactory{fakeFactory: fakeFactory{kind: "codex"}, support: support},
+			&fakeFactory{kind: "dsh"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := registry.LLMProxySupport("codex")
+	if !ok {
+		t.Fatal("codex reports no LLMProxySupport")
+	}
+	if len(got.Protocols) != 1 || got.Protocols[0] != sessiondata.ProtocolOpenAIResponses {
+		t.Fatalf("protocols = %+v", got.Protocols)
+	}
+	if len(got.ExcludeProviderKinds) != 1 || got.ExcludeProviderKinds[0] != "codex" {
+		t.Fatalf("excluded = %+v", got.ExcludeProviderKinds)
+	}
+	if _, ok := registry.LLMProxySupport("dsh"); ok {
+		t.Fatal("dsh answers proxy support without implementing the interface")
+	}
+	if _, ok := registry.LLMProxySupport("missing"); ok {
+		t.Fatal("an unknown source answers proxy support")
+	}
+	srcs := registry.Sources()
+	if srcs[0].LLMProxy.BaseURL != "http://127.0.0.1:8890/v1" {
+		t.Fatalf("proxy endpoint was not normalized onto the source: %+v", srcs[0])
+	}
+}

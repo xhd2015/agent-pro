@@ -52,6 +52,17 @@ func (a *Adapter) SetModel(ctx context.Context, sessionID string, route sessiond
 	if provider == "" || model == "" {
 		return fmt.Errorf("a model route needs both a provider and a model")
 	}
+	if provider == sessiondata.LLMProxyProvider {
+		return a.setLLMProxyModel(sessionID, route)
+	}
+	// A native pick ends any process-scoped proxy binding: the session's next
+	// launch must run the provider this pick names, not the one left behind.
+	if err := codexsessions.ClearCodexConnection(a.src.Home, sessionID); err != nil {
+		if errors.Is(err, codexsessions.ErrConnectionRouteLive) {
+			return fmt.Errorf("%w: %s", sessiondata.ErrModelUnavailable, err.Error())
+		}
+		return err
+	}
 	err := codexsessions.SetModel(ctx, a.src.Home, sessionID, model, route.ReasoningEffort, opts.AllowServiceStart)
 	switch {
 	case err == nil:
