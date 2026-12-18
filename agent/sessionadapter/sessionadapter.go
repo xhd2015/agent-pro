@@ -213,6 +213,58 @@ func PromptCapabilitiesOf(adapter Adapter) PromptCapabilities {
 	return caps
 }
 
+// QuestionReader is the ask-listing capability: what a session was asked, and
+// where each ask stands now.
+//
+// It is a read of live state, not of the transcript. The transcript already
+// carries an ask as part of the row that recorded it (`Message.Ask`), and that
+// row is the right thing to draw. This answers the different question a card
+// asks a moment later -- can this still be answered, and if not, what was
+// decided -- which is a fact only the runner's own record holds.
+//
+// A runner whose ask is answerable only while a live stream carries it answers
+// with the evidence it has: a state it could not establish is
+// QuestionUnconfirmed, never "gone".
+type QuestionReader interface {
+	Questions(ctx context.Context, sessionID string) ([]sessiondata.Question, error)
+}
+
+// QuestionAnswerer delivers one answer batch to the ask it names.
+//
+// The three outcomes of sessiondata.QuestionOutcome are why this is one call and
+// not a bool: a request the runner accepted is not an answer that landed, and an
+// adapter that collapsed them would leave its caller choosing between a lie and
+// a duplicate submit.
+//
+// A refusal is a neutral error (sessiondata.ErrQuestionNotOpen and its siblings),
+// which is how a caller renders a stale card without reading a runner's words.
+// An adapter that cannot answer at all implements neither this interface nor
+// QuestionReader, and the caller is refused by type assertion instead of
+// discovering it in a message.
+type QuestionAnswerer interface {
+	AnswerQuestion(ctx context.Context, sessionID, callID string, answers []sessiondata.AskAnswer) (sessiondata.QuestionOutcome, error)
+}
+
+// QuestionCapabilities is the static question capability set of one adapter,
+// derived from the interfaces it implements.
+type QuestionCapabilities struct {
+	// Read reports QuestionReader: the asks of a session can be listed.
+	Read bool
+	// Answer reports QuestionAnswerer: a batch can be delivered.
+	Answer bool
+}
+
+// QuestionCapabilitiesOf answers which question capabilities an adapter
+// implements. The two are separate bits on purpose: a runner can show the ask it
+// recorded in its log and still have no route to answer it, which is a card
+// without a Send, not a broken runner.
+func QuestionCapabilitiesOf(adapter Adapter) QuestionCapabilities {
+	var caps QuestionCapabilities
+	_, caps.Read = adapter.(QuestionReader)
+	_, caps.Answer = adapter.(QuestionAnswerer)
+	return caps
+}
+
 // ModelCatalogReader is the model-listing capability: the models this agent
 // runner can drive, in its own providers and effort levels.
 //

@@ -306,6 +306,16 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	if codex.Queue {
 		t.Fatalf("codex advertises a queue it does not have: %+v", codex)
 	}
+	// Questions are the DSH adapter's: it reads the ask its log recorded and posts
+	// the batch on the session's own daemon. Codex has no question route, and the
+	// table must not claim one -- a card drawn from a false bit is a Send that
+	// fails after the reader chose.
+	if !dsh.Questions {
+		t.Fatalf("dsh lost its question capability: %+v", dsh)
+	}
+	if codex.Questions {
+		t.Fatalf("codex advertises a question route this build cannot serve: %+v", codex)
+	}
 	if unknown := CapsForRunner("execlaude"); unknown.List {
 		t.Fatalf("unknown runner advertises %+v", unknown)
 	}
@@ -317,6 +327,21 @@ func TestCapabilitiesOverlayPromptInterfaces(t *testing.T) {
 	})
 	if !caps.List || !caps.Send || !caps.SendSteer || caps.SteerPending {
 		t.Fatalf("overlaid caps = %+v", caps)
+	}
+}
+
+// The question bit is the adapter's interfaces, not its runner's name: one bit
+// because the page's card needs both halves, and false when either is missing.
+func TestCapabilitiesOverlayQuestionInterfaces(t *testing.T) {
+	both := Capabilities{List: true}.WithQuestionCapabilities(sessionadapter.QuestionCapabilities{Read: true, Answer: true})
+	if !both.List || !both.Questions {
+		t.Fatalf("overlaid caps = %+v", both)
+	}
+	// A runner that lists an ask but cannot deliver an answer draws no answerable
+	// card, so it does not advertise the capability.
+	readOnly := Capabilities{List: true}.WithQuestionCapabilities(sessionadapter.QuestionCapabilities{Read: true})
+	if readOnly.Questions {
+		t.Fatalf("a read-only question adapter claimed the capability: %+v", readOnly)
 	}
 }
 

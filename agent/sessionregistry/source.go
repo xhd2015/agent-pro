@@ -126,6 +126,15 @@ type Capabilities struct {
 	// transcript while its embeddable view is temporarily absent, instead of
 	// answering both questions with one empty string.
 	Web bool
+	// Questions reports whether a question a runner asked can be read and
+	// answered through the adapter.
+	//
+	// It is one bit and not two because the page's card needs both: a runner that
+	// lists an ask but cannot deliver an answer draws a card with no Send, which
+	// is a worse surface than no card at all. A caller that needs the distinction
+	// asks QuestionCapabilities on the registry, which reports Read and Answer
+	// apart.
+	Questions bool
 }
 
 // WithPromptCapabilities overlays the prompt capabilities one adapter's
@@ -139,11 +148,20 @@ func (c Capabilities) WithPromptCapabilities(p sessionadapter.PromptCapabilities
 	return c
 }
 
+// WithQuestionCapabilities overlays the question capabilities one adapter's
+// interface set answers, on the same terms as the prompt overlay above: the
+// static table is the fallback for a runner with no adapter in hand, and an
+// adapter's own interfaces win when there is one.
+func (c Capabilities) WithQuestionCapabilities(q sessionadapter.QuestionCapabilities) Capabilities {
+	c.Questions = q.Read && q.Answer
+	return c
+}
+
 // capabilitiesFor is the whole per-runner difference the UI is allowed to see.
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {
 	case sessionactivity.RunnerDSH:
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Web: true, PermissionPreset: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Web: true, PermissionPreset: true, Questions: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a

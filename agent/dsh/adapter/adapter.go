@@ -16,6 +16,7 @@ import (
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/dsh/folds"
 	dshweb "github.com/xhd2015/agent-pro/agent/dsh/web"
+	questionsdk "github.com/xhd2015/agent-pro/agent/questions"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
@@ -43,6 +44,10 @@ type Adapter struct {
 	statusOnce sync.Once
 	status     *runnerStatus
 	statusErr  error
+
+	questionOnce sync.Once
+	questionSDK  *questionsdk.Client
+	questionErr  error
 }
 
 // Source returns the agent runner source this adapter was opened for.
