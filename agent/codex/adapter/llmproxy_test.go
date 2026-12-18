@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
@@ -73,5 +74,36 @@ func TestCodexProxyPickNeedsTheInjectedProxyAddress(t *testing.T) {
 	}, sessiondata.ModelOptions{})
 	if !errors.Is(err, sessiondata.ErrModelUnavailable) {
 		t.Fatalf("err = %v, want ErrModelUnavailable", err)
+	}
+}
+
+// The reader sees the route the session is bound to, not the thread's old
+// provider/model that the proxy pick never rewrites.
+func TestCodexPageReportsTheBoundProxyRoute(t *testing.T) {
+	t.Setenv("AGENT_RUN_HOME", t.TempDir())
+	home := t.TempDir()
+	adapter, err := NewFactory().Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &adhoc.Connection{
+		Version:     adhoc.Version,
+		Provider:    sessiondata.LLMProxyProvider,
+		BaseURL:     "http://127.0.0.1:8890/v1",
+		Model:       "gpt-5.6-luna",
+		ProviderKey: "custom",
+		Reasoning:   adhoc.ReasoningPolicy{Effort: "high"},
+	}
+	if err := codexsessions.BindCodexConnection(home, "session-1", conn); err != nil {
+		t.Fatal(err)
+	}
+	a := adapter.(*Adapter)
+	page := a.applyBoundRoute("session-1", sessiondata.Page{Provider: "custom", Model: "gpt-6.2-sol", ReasoningEffort: "medium"})
+	if page.Provider != sessiondata.LLMProxyProvider || page.Model != "gpt-5.6-luna" || page.ReasoningEffort != "high" {
+		t.Fatalf("bound page = %+v", page)
+	}
+	plain := a.applyBoundRoute("session-2", sessiondata.Page{Provider: "custom", Model: "gpt-6.2-sol", ReasoningEffort: "medium"})
+	if plain.Provider != "custom" || plain.Model != "gpt-6.2-sol" || plain.ReasoningEffort != "medium" {
+		t.Fatalf("unbound page changed: %+v", plain)
 	}
 }

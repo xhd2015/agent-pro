@@ -55,25 +55,25 @@ type ModelProvider struct {
 }
 
 type MCPServer struct {
-	Command                 string            `toml:"command"`
-	Args                    []string          `toml:"args"`
-	URL                     string            `toml:"url"`
-	CWD                     string            `toml:"cwd"`
-	Env                     map[string]string `toml:"env"`
-	EnvVars                 []string          `toml:"env_vars"`
-	EnvHTTPHeaders          map[string]string `toml:"env_http_headers"`
-	HTTPHeaders             map[string]string `toml:"http_headers"`
-	BearerTokenEnvVar       string            `toml:"bearer_token_env_var"`
-	Enabled                 *bool             `toml:"enabled"`
-	EnabledTools            []string          `toml:"enabled_tools"`
-	DisabledTools           []string          `toml:"disabled_tools"`
-	DefaultToolsApprovalMode string           `toml:"default_tools_approval_mode"`
-	Required                bool              `toml:"required"`
-	StartupTimeoutSec       int               `toml:"startup_timeout_sec"`
-	ToolTimeoutSec          int               `toml:"tool_timeout_sec"`
-	OAuthResource           string            `toml:"oauth_resource"`
-	Scopes                  []string          `toml:"scopes"`
-	ExperimentalEnvironment string           `toml:"experimental_environment"`
+	Command                  string            `toml:"command"`
+	Args                     []string          `toml:"args"`
+	URL                      string            `toml:"url"`
+	CWD                      string            `toml:"cwd"`
+	Env                      map[string]string `toml:"env"`
+	EnvVars                  []string          `toml:"env_vars"`
+	EnvHTTPHeaders           map[string]string `toml:"env_http_headers"`
+	HTTPHeaders              map[string]string `toml:"http_headers"`
+	BearerTokenEnvVar        string            `toml:"bearer_token_env_var"`
+	Enabled                  *bool             `toml:"enabled"`
+	EnabledTools             []string          `toml:"enabled_tools"`
+	DisabledTools            []string          `toml:"disabled_tools"`
+	DefaultToolsApprovalMode string            `toml:"default_tools_approval_mode"`
+	Required                 bool              `toml:"required"`
+	StartupTimeoutSec        int               `toml:"startup_timeout_sec"`
+	ToolTimeoutSec           int               `toml:"tool_timeout_sec"`
+	OAuthResource            string            `toml:"oauth_resource"`
+	Scopes                   []string          `toml:"scopes"`
+	ExperimentalEnvironment  string            `toml:"experimental_environment"`
 }
 
 // TrustLevel is the per-project trust gate in config.toml [projects."<path>"].
@@ -100,18 +100,18 @@ type Marketplace struct {
 }
 
 type Features struct {
-	Apps                   *bool `toml:"apps"`
-	CodexGitCommit         *bool `toml:"codex_git_commit"`
-	Hooks                  *bool `toml:"hooks"`
-	FastMode               *bool `toml:"fast_mode"`
-	Memories               *bool `toml:"memories"`
-	MultiAgent             *bool `toml:"multi_agent"`
-	Personality            *bool `toml:"personality"`
-	ShellSnapshot          *bool `toml:"shell_snapshot"`
-	ShellTool              *bool `toml:"shell_tool"`
-	UnifiedExec            *bool `toml:"unified_exec"`
-	Undo                   *bool `toml:"undo"`
-	PreventIdleSleep       *bool `toml:"prevent_idle_sleep"`
+	Apps                      *bool `toml:"apps"`
+	CodexGitCommit            *bool `toml:"codex_git_commit"`
+	Hooks                     *bool `toml:"hooks"`
+	FastMode                  *bool `toml:"fast_mode"`
+	Memories                  *bool `toml:"memories"`
+	MultiAgent                *bool `toml:"multi_agent"`
+	Personality               *bool `toml:"personality"`
+	ShellSnapshot             *bool `toml:"shell_snapshot"`
+	ShellTool                 *bool `toml:"shell_tool"`
+	UnifiedExec               *bool `toml:"unified_exec"`
+	Undo                      *bool `toml:"undo"`
+	PreventIdleSleep          *bool `toml:"prevent_idle_sleep"`
 	SkillMCPDependencyInstall *bool `toml:"skill_mcp_dependency_install"`
 }
 
@@ -132,8 +132,8 @@ type HookHandler struct {
 }
 
 type Agent struct {
-	ConfigFile        string   `toml:"config_file"`
-	Description       string   `toml:"description"`
+	ConfigFile         string   `toml:"config_file"`
+	Description        string   `toml:"description"`
 	NicknameCandidates []string `toml:"nickname_candidates"`
 }
 

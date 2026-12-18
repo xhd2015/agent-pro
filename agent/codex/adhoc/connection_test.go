@@ -85,6 +85,45 @@ func TestCompileEmitsProviderAsOneTableValue(t *testing.T) {
 	}
 }
 
+// A thread that recorded a provider id is resumed under that same id: Codex
+// refuses a provider change on resume, so the bound connection overrides the
+// provider's table under the thread's key instead of inventing one.
+func TestCompileUsesTheBoundProviderKey(t *testing.T) {
+	c := target()
+	c.ProviderKey = "custom"
+	argv, err := c.Apply([]string{"codex", "exec", "resume", "sid"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, " ")
+	if !strings.Contains(joined, `model_provider="custom"`) {
+		t.Fatalf("model_provider is not the thread's key: %s", joined)
+	}
+	if !strings.Contains(joined, `model_providers={"custom"={`) {
+		t.Fatalf("provider table is not keyed by the thread's key: %s", joined)
+	}
+	if strings.Contains(joined, c.ProviderID()) {
+		t.Fatalf("synthetic provider id leaked into argv: %s", joined)
+	}
+	again, err := c.Apply(argv, false)
+	if err != nil || !strings.Contains(strings.Join(again, " "), `model_provider="custom"`) {
+		t.Fatalf("revalidation failed: %v %v", again, err)
+	}
+	if _, err := c.Apply([]string{"codex", "-c", `model_provider="openai"`}, false); err == nil {
+		t.Fatal("accepted a conflicting model_provider")
+	}
+	bad := c
+	bad.ProviderKey = " custom"
+	if _, err := bad.Apply([]string{"codex"}, false); err == nil {
+		t.Fatal("accepted a provider key with whitespace")
+	}
+	bad = c
+	bad.ProviderKey = "a\nb"
+	if _, err := bad.Apply([]string{"codex"}, false); err == nil {
+		t.Fatal("accepted a provider key with a newline")
+	}
+}
+
 func TestCompileRejectsWrongTargetsAndConflictingOverrides(t *testing.T) {
 	for name, modify := range map[string]func(*adhoc.Connection){
 		"version":                  func(c *adhoc.Connection) { c.Version = 99 },

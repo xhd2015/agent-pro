@@ -26,10 +26,10 @@ const (
 	envShowStatusDebug     = "CODEX_SHOW_STATUS_DEBUG"
 	envTTYWatchHome        = "TTY_WATCH_HOME"
 
-	defaultSessionID       = "codex-status-usage"
-	defaultTimeoutSeconds  = 60
-	pollInterval           = 1 * time.Second
-	retryPollInterval      = 300 * time.Millisecond
+	defaultSessionID      = "codex-status-usage"
+	defaultTimeoutSeconds = 60
+	pollInterval          = 1 * time.Second
+	retryPollInterval     = 300 * time.Millisecond
 )
 
 // UsageInfo holds parsed Codex /status output.

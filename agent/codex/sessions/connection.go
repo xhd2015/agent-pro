@@ -30,6 +30,16 @@ func BindCodexConnection(codexHome, sessionID string, conn *adhoc.Connection) er
 	if conn == nil {
 		return errors.New("a codex connection binding needs a connection")
 	}
+	// Codex refuses a provider change on resume, so a thread that has a
+	// recorded provider id is resumed under that same id while its provider
+	// table points at the bound connection's base URL.
+	bound := conn.Clone()
+	if strings.TrimSpace(bound.ProviderKey) == "" {
+		if key, keyErr := SessionProvider(codexHome, sessionID); keyErr == nil && strings.TrimSpace(key) != "" {
+			bound.ProviderKey = strings.TrimSpace(key)
+		}
+	}
+	conn = bound
 	if err := conn.Validate(); err != nil {
 		return err
 	}
@@ -188,4 +198,15 @@ func existingAgentRunStore() (agentstorage.Store, bool, error) {
 		return nil, false, err
 	}
 	return store, true, nil
+}
+
+// SessionProvider answers the provider id the session's rollout recorded
+// (session_meta.model_provider). It is the id Codex requires a resume to keep;
+// an empty answer means the rollout has not recorded one.
+func SessionProvider(codexHome, sessionID string) (string, error) {
+	path, err := Find(codexHome, sessionID)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(rolloutEnvironment(path).provider), nil
 }

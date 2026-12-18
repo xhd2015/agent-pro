@@ -26,6 +26,12 @@ type Connection struct {
 	Model     string          `json:"model"`
 	Reasoning ReasoningPolicy `json:"reasoning"`
 	Auth      Credential      `json:"auth"`
+	// ProviderKey, when set, is the model_provider id the flags write instead of
+	// the connection's own deterministic id. Codex refuses a provider change on
+	// resume ("Cannot change this thread's model provider ... on resume"), so a
+	// resumed thread must be launched under the provider id it recorded while
+	// the provider table still points it at this connection's base URL.
+	ProviderKey string `json:"provider_key,omitempty"`
 }
 type ReasoningPolicy struct {
 	Requested string   `json:"requested,omitempty"`
@@ -74,6 +80,9 @@ func (c Connection) Validate() error {
 	}
 	if c.Provider == "" || strings.ContainsAny(c.Provider, "\r\n\x00") {
 		return errors.New("Codex connection needs a provider identity")
+	}
+	if c.ProviderKey != "" && (strings.TrimSpace(c.ProviderKey) != c.ProviderKey || strings.ContainsAny(c.ProviderKey, "\r\n\x00")) {
+		return errors.New("Codex connection provider key must be an exact identifier without control characters")
 	}
 	r := c.Reasoning
 	if r.Effort != "" && !SupportsEffort(r.Effort) {
@@ -156,6 +165,9 @@ func (c Connection) Apply(argv []string, interactive bool) ([]string, error) {
 		args = append(args, "--model", c.Model)
 	}
 	id := c.ProviderID()
+	if key := strings.TrimSpace(c.ProviderKey); key != "" {
+		id = key
+	}
 	provider := `{name=` + quoted(c.Provider) + `,base_url=` + quoted(c.BaseURL) + `,wire_api="responses",requires_openai_auth=false,supports_websockets=false`
 	if !c.Auth.Empty() {
 		provider += `,env_key=` + quoted(TokenEnv)

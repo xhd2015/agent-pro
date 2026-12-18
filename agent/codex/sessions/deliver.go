@@ -256,6 +256,19 @@ func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery
 		// runs the home's native provider, so joining it would deliver under the
 		// wrong route. A picture needs that service, hence the refusal.
 		proxyRoute := meta.CodexConnection != nil
+		// A binding recorded before the provider key was carried would launch
+		// under the connection's own provider id and be refused on resume:
+		// repair it from the thread's recorded provider before launching.
+		if proxyRoute && strings.TrimSpace(meta.CodexConnection.ProviderKey) == "" {
+			if key, keyErr := SessionProvider(codexHome, sessionID); keyErr == nil && strings.TrimSpace(key) != "" {
+				connection := meta.CodexConnection.Clone()
+				connection.ProviderKey = strings.TrimSpace(key)
+				if err := store.UpdateSessionCodexConnection(meta.SessionID, connection); err != nil {
+					return DeliveryReceipt{}, err
+				}
+				meta.CodexConnection = connection
+			}
+		}
 		if proxyRoute && len(d.Images) > 0 {
 			return DeliveryReceipt{}, ErrDeliverImagesNeedPTYOwner
 		}

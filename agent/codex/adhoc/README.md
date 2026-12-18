@@ -1,6 +1,6 @@
 # Process-scoped Codex Responses connections
 
-`Connection` is a versioned, non-secret session binding: provider identity, base URL, **raw** upstream model, reasoning policy, and a credential reference. It is independent of Marcus, model-directory discovery, and llm-proxy.
+`Connection` is a versioned, non-secret session binding: provider identity, base URL, **raw** upstream model, reasoning policy, and a credential reference. `ProviderKey`, when set, is the `model_provider` id the flags write instead of the connection's own deterministic id: Codex refuses a provider change on resume, so a resumed thread must keep the provider id it recorded while the provider table still redirects that id at the connection's base URL. It is independent of Marcus, model-directory discovery, and llm-proxy.
 
 ```go
 connection := &adhoc.Connection{

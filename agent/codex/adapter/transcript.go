@@ -44,7 +44,22 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 	if state.path != followPathUnknown {
 		state.remember(page.Window)
 	}
-	return page, nil
+	return a.applyBoundRoute(sessionID, page), nil
+}
+
+// applyBoundRoute makes the page report the route the session is bound to: a
+// model pick that recorded a process-scoped connection (one the next launch
+// compiles into flags) is what the reader should see, not the thread's old
+// provider/model, which the pick never rewrites.
+func (a *Adapter) applyBoundRoute(sessionID string, page sessiondata.Page) sessiondata.Page {
+	conn, err := codexsessions.BoundCodexConnection(a.src.Home, sessionID)
+	if err != nil || conn == nil {
+		return page
+	}
+	page.Provider = strings.TrimSpace(conn.Provider)
+	page.Model = strings.TrimSpace(conn.Model)
+	page.ReasoningEffort = strings.TrimSpace(conn.Reasoning.Effort)
+	return page
 }
 
 // transcript dispatches one read and records which reader answered it.
