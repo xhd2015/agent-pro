@@ -73,7 +73,7 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 	}
 	page.Rows = rows
 	if len(rows) > 0 {
-		page.Paging = sessiondata.Paging{
+		page.Window = sessiondata.Window{
 			Older:    prevCursorOf(rows),
 			Newer:    nextCursorOf(rows),
 			HasOlder: hasOlder,

@@ -144,18 +144,18 @@ func pagingNamesItsOwnDirections(t *testing.T, opts Options) error {
 		has   bool
 		which sessiondata.Cursor
 	}{
-		{"older", page.Paging.HasOlder, page.Paging.Older},
-		{"newer", page.Paging.HasNewer, page.Paging.Newer},
+		{"older", page.Window.HasOlder, page.Window.Older},
+		{"newer", page.Window.HasNewer, page.Window.Newer},
 	} {
 		if c.has && c.which == "" {
-			return fmt.Errorf("reported a %s page with no cursor to read it from: %+v", c.name, page.Paging)
+			return fmt.Errorf("reported a %s page with no cursor to read it from: %+v", c.name, page.Window)
 		}
 	}
-	if page.Paging.Older == "" {
+	if page.Window.Older == "" {
 		return fmt.Errorf("the tail page named no older cursor, so a reader cannot page back at all")
 	}
-	if page.Paging.HasNewer {
-		return fmt.Errorf("the opening read is the newest page, but it reported a newer one: %+v", page.Paging)
+	if page.Window.HasNewer {
+		return fmt.Errorf("the opening read is the newest page, but it reported a newer one: %+v", page.Window)
 	}
 	return nil
 }
@@ -182,16 +182,16 @@ func backwardReachesTheHeadAndStops(t *testing.T, opts Options) error {
 			}
 			seen[row.ID] = true
 		}
-		if !page.Paging.HasOlder {
+		if !page.Window.HasOlder {
 			// The head. The page still names its first row, which is fine; what
 			// must not happen is an older page a reader can tap into and get
 			// nothing back.
 			break
 		}
-		if page.Paging.Older == "" {
+		if page.Window.Older == "" {
 			return fmt.Errorf("reported an older page with no cursor: the reader is stuck")
 		}
-		cursor = page.Paging.Older
+		cursor = page.Window.Older
 	}
 	if len(seen) != opts.Rows {
 		return fmt.Errorf("paging to the head yielded %d rows, want %d: a row was lost", len(seen), opts.Rows)
@@ -209,7 +209,7 @@ func forwardReachesTheTailAndStops(t *testing.T, opts Options) error {
 	if err != nil {
 		return err
 	}
-	if opening.Paging.HasNewer {
+	if opening.Window.HasNewer {
 		return fmt.Errorf("the opening read is the newest page but reported a newer one")
 	}
 	seen := map[sessiondata.RowID]bool{}
@@ -228,13 +228,13 @@ func forwardReachesTheTailAndStops(t *testing.T, opts Options) error {
 			}
 			seen[row.ID] = true
 		}
-		if !page.Paging.HasNewer {
+		if !page.Window.HasNewer {
 			break
 		}
-		if page.Paging.Newer == "" {
+		if page.Window.Newer == "" {
 			return fmt.Errorf("reported a newer page with no cursor: the reader is stuck")
 		}
-		cursor = page.Paging.Newer
+		cursor = page.Window.Newer
 	}
 	if len(seen) != opts.Rows {
 		return fmt.Errorf("paging forward yielded %d rows, want %d: a row was lost", len(seen), opts.Rows)
@@ -257,10 +257,10 @@ func theDirectionsMeet(t *testing.T, opts Options) error {
 	if err != nil {
 		return err
 	}
-	if tail.Paging.Newer == "" {
+	if tail.Window.Newer == "" {
 		return fmt.Errorf("the tail page named no newer cursor")
 	}
-	forward, err := read(t, r, sessionID, sessiondata.Query{Cursor: tail.Paging.Newer, Direction: sessiondata.Forward, Limit: opts.limit()})
+	forward, err := read(t, r, sessionID, sessiondata.Query{Cursor: tail.Window.Newer, Direction: sessiondata.Forward, Limit: opts.limit()})
 	if err != nil {
 		return err
 	}
@@ -270,7 +270,7 @@ func theDirectionsMeet(t *testing.T, opts Options) error {
 			return fmt.Errorf("a forward read from the page's own newer cursor returned its last row (%q) again", last.ID)
 		}
 	}
-	if len(forward.Rows) == 0 && forward.Paging.HasNewer {
+	if len(forward.Rows) == 0 && forward.Window.HasNewer {
 		return fmt.Errorf("an empty forward page reported a newer page")
 	}
 	return nil
@@ -294,16 +294,16 @@ func aPagePastTheHeadIsEmpty(t *testing.T, opts Options) error {
 	if len(head.Rows) == 0 {
 		return fmt.Errorf("reading the whole session answered no rows")
 	}
-	past, err := read(t, r, sessionID, sessiondata.Query{Cursor: head.Paging.Older, Direction: sessiondata.Backward, Limit: opts.limit()})
+	past, err := read(t, r, sessionID, sessiondata.Query{Cursor: head.Window.Older, Direction: sessiondata.Backward, Limit: opts.limit()})
 	if err != nil {
 		return err
 	}
-	if len(past.Rows) == 0 && !past.Paging.Empty() {
-		return fmt.Errorf("an empty page still reported a page left to read: %+v", past.Paging)
+	if len(past.Rows) == 0 && !past.Window.Empty() {
+		return fmt.Errorf("an empty page still reported a page left to read: %+v", past.Window)
 	}
 	// Truncated describes this server's read, never the conversation, so it must
 	// not be what makes a page look continuable.
-	if len(past.Rows) == 0 && past.Truncated && past.Paging.HasOlder {
+	if len(past.Rows) == 0 && past.Truncated && past.Window.HasOlder {
 		return fmt.Errorf("a truncated empty read reported an older page it cannot address")
 	}
 	return nil
@@ -328,10 +328,10 @@ func followerAnswersOnlyWhatIsNew(t *testing.T, opts Options) error {
 	if err != nil {
 		return err
 	}
-	if whole.Paging.HasNewer {
+	if whole.Window.HasNewer {
 		return fmt.Errorf("reading the whole session still reported a newer page")
 	}
-	from := whole.Paging.Newer
+	from := whole.Window.Newer
 	current, err := follower.Delta(context.Background(), sessionID, from, opts.limit(), true)
 	if err != nil {
 		return fmt.Errorf("delta on a current session: %w", err)

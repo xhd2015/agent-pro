@@ -78,34 +78,34 @@ func (f *fakeAdapter) Transcript(ctx context.Context, sessionID string, q sessio
 	// A page with no rows names no boundary row, so it has no cursor and no
 	// direction to continue in: there is nothing here to continue from.
 	if len(page.Rows) > 0 {
-		page.Paging.Older = cursorOf(page.Rows[0])
-		page.Paging.Newer = cursorOf(page.Rows[len(page.Rows)-1])
-		page.Paging.HasOlder = start > 0
-		page.Paging.HasNewer = end < len(rows)
+		page.Window.Older = cursorOf(page.Rows[0])
+		page.Window.Newer = cursorOf(page.Rows[len(page.Rows)-1])
+		page.Window.HasOlder = start > 0
+		page.Window.HasNewer = end < len(rows)
 	}
 
 	switch f.defect {
 	case "emptyPageClaimsMore":
 		// The original bug: an empty read still reports an older page.
 		if len(page.Rows) == 0 {
-			page.Paging.HasOlder = true
+			page.Window.HasOlder = true
 		}
 	case "cursorsFlipped":
-		page.Paging.Older, page.Paging.Newer = page.Paging.Newer, page.Paging.Older
+		page.Window.Older, page.Window.Newer = page.Window.Newer, page.Window.Older
 	case "headNeverStops":
-		page.Paging.HasOlder = true
+		page.Window.HasOlder = true
 	case "truncatedAndStillOffering":
 		// A read that was cut short must not offer a page it cannot address.
 		page.Truncated = true
-		page.Paging.HasOlder = true
+		page.Window.HasOlder = true
 	case "forwardRepeatsBoundary":
 		// The boundary row is answered again by the next page.
 		if dir == sessiondata.Forward && q.Cursor != "" && len(page.Rows) > 0 && start > 0 {
 			page.Rows = append([]sessiondata.Message{rows[start-1]}, page.Rows...)
 		}
 	case "cursorlessOlderPage":
-		if page.Paging.HasOlder {
-			page.Paging.Older = ""
+		if page.Window.HasOlder {
+			page.Window.Older = ""
 		}
 	}
 	return page, nil
@@ -138,8 +138,8 @@ func (f *fakeAdapter) Delta(ctx context.Context, sessionID string, from sessiond
 		out.Rows = append([]sessiondata.Message(nil), f.rows...)
 	}
 	if len(out.Rows) > 0 {
-		out.Paging.Older = cursorOf(out.Rows[0])
-		out.Paging.Newer = cursorOf(out.Rows[len(out.Rows)-1])
+		out.Window.Older = cursorOf(out.Rows[0])
+		out.Window.Newer = cursorOf(out.Rows[len(out.Rows)-1])
 	}
 	return out, nil
 }

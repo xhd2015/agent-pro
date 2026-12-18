@@ -92,7 +92,7 @@ func (a *Adapter) Delta(ctx context.Context, sessionID string, from sessiondata.
 		return sessiondata.Delta{}, err
 	}
 	delta := sessiondata.Delta{From: from, Rows: convertRows(tail.Rows)}
-	delta.Paging = sessiondata.Paging{
+	delta.Window = sessiondata.Window{
 		Older:    sessiondata.Cursor(tail.Older),
 		Newer:    sessiondata.Cursor(tail.Newer),
 		HasOlder: tail.HasOlder,

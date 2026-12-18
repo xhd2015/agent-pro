@@ -49,7 +49,7 @@ func TestDSHAdapterTranscriptPagesAndReportsTruncated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Rows) == 0 || page.Rows[0].ID == "" || page.Paging.Newer == "" && page.Paging.Older == "" {
+	if len(page.Rows) == 0 || page.Rows[0].ID == "" || page.Window.Newer == "" && page.Window.Older == "" {
 		t.Fatalf("page=%+v", page)
 	}
 	if page.Revision == "" {

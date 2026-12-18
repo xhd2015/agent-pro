@@ -42,7 +42,7 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 		return sessiondata.Page{}, err
 	}
 	if state.path != followPathUnknown {
-		state.remember(page.Paging)
+		state.remember(page.Window)
 	}
 	return page, nil
 }
@@ -193,15 +193,15 @@ func (a *Adapter) appServerTranscript(ctx context.Context, sessionID string, q s
 	// page names them by the direction they lead in.
 	if len(page.Rows) > 0 {
 		if direction == sessiondata.Forward {
-			page.Paging.Newer = sessiondata.Cursor(items.NextCursor)
-			page.Paging.Older = sessiondata.Cursor(items.BackwardsCursor)
-			page.Paging.HasNewer = items.NextCursor != ""
-			page.Paging.HasOlder = items.BackwardsCursor != ""
+			page.Window.Newer = sessiondata.Cursor(items.NextCursor)
+			page.Window.Older = sessiondata.Cursor(items.BackwardsCursor)
+			page.Window.HasNewer = items.NextCursor != ""
+			page.Window.HasOlder = items.BackwardsCursor != ""
 		} else {
-			page.Paging.Newer = sessiondata.Cursor(items.BackwardsCursor)
-			page.Paging.Older = sessiondata.Cursor(items.NextCursor)
-			page.Paging.HasOlder = items.NextCursor != ""
-			page.Paging.HasNewer = items.BackwardsCursor != ""
+			page.Window.Newer = sessiondata.Cursor(items.BackwardsCursor)
+			page.Window.Older = sessiondata.Cursor(items.NextCursor)
+			page.Window.HasOlder = items.NextCursor != ""
+			page.Window.HasNewer = items.BackwardsCursor != ""
 		}
 	}
 	// An empty description of a page whose rows are all filtered out is still a
@@ -286,7 +286,7 @@ func (a *Adapter) rolloutTranscript(ctx context.Context, sessionID string, q ses
 	}
 	page.Rows = all
 	if len(all) > 0 {
-		page.Paging = sessiondata.Paging{
+		page.Window = sessiondata.Window{
 			Older:    cursorOfSeq(all[0].Seq),
 			Newer:    cursorOfSeq(all[len(all)-1].Seq),
 			HasOlder: hasOlder,

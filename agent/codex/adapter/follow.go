@@ -61,7 +61,7 @@ type followState struct {
 
 // remember keeps the cursors a page answered with, so a later read can tell its
 // own address from another reader's.
-func (s *followState) remember(p sessiondata.Paging) {
+func (s *followState) remember(p sessiondata.Window) {
 	if p.Newer != "" {
 		s.newer = p.Newer
 	}
@@ -222,7 +222,7 @@ func (a *Adapter) Delta(ctx context.Context, sessionID string, from sessiondata.
 		return sessiondata.Delta{}, err
 	}
 	if state.path != followPathUnknown {
-		state.remember(page.Paging)
+		state.remember(page.Window)
 	}
-	return sessiondata.Delta{From: from, Rows: page.Rows, Paging: page.Paging}, nil
+	return sessiondata.Delta{From: from, Rows: page.Rows, Window: page.Window}, nil
 }

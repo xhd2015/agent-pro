@@ -55,7 +55,12 @@ type Gap struct {
 	Count   int   `json:"count"`
 }
 
-// Paging is where a page continues from, and whether such a page exists at all.
+// Window is where a page continues from, and whether such a page exists at all.
+//
+// It is one field of Page and a type of its own, so the answer about *rows*
+// moves as one value: adding a field about something else to Page -- a pending
+// prompt, a title, a route -- never has to touch the window, and a change to how
+// a page continues never has to touch the rest of the page.
 //
 // It replaces the three fields a page used to carry separately (HasMore,
 // NextCursor, PrevCursor) because the "more" flag had no direction: it was set
@@ -63,6 +68,11 @@ type Gap struct {
 // and the next answered "newer rows exist" through the same field, and a reader
 // that only asks for older rows could not tell the two apart. Naming the
 // direction is what makes the answer something a caller can act on.
+//
+// Page.Truncated is deliberately not part of this: it says this server's read of
+// the artifact was cut short, which is a fact about the read and not about the
+// conversation. A consumer that turns it into "there are more rows" reports a
+// page it cannot address, and HasOlder is the field for that question.
 //
 // The cursors name the page's own boundary rows, so both are set whenever the
 // page has rows: Older continues with the rows before the first one, Newer with
@@ -79,7 +89,7 @@ type Gap struct {
 // back is a promise that reading it answers something, and an empty page that
 // keeps offering one is how a reader ends up tapping a button that does
 // nothing.
-type Paging struct {
+type Window struct {
 	// Older reads the rows before this page; empty when the page is the whole
 	// conversation up to its last row.
 	Older Cursor
@@ -96,16 +106,16 @@ type Paging struct {
 }
 
 // Empty reports whether neither direction has a page left.
-func (p Paging) Empty() bool { return !p.HasOlder && !p.HasNewer }
+func (w Window) Empty() bool { return !w.HasOlder && !w.HasNewer }
 
 // Delta is one incremental transcript answer: the rows a reader that already
 // holds From has not seen yet, and where that read now stands.
 type Delta struct {
 	Rows []Message
-	// Paging continues from the last row of this delta, so an incremental read
+	// Window continues from the last row of this delta, so an incremental read
 	// and a paged one share one address: the Newer a page answers is the From a
 	// delta is asked with.
-	Paging Paging
+	Window Window
 	// From echoes the cursor the read was asked with, so a caller can tell a
 	// re-delivery from an advance without comparing rows.
 	From Cursor
@@ -121,17 +131,12 @@ type Page struct {
 	UpdatedAt       int64
 	Rows            []Message
 	Todos           []Todo
-	Paging          Paging
-	// Truncated says this server's read of the artifact was cut short, which is
-	// a fact about the read and not about the conversation: the page may be
-	// missing rows it would otherwise hold. It is deliberately internal -- a
-	// consumer that turns it into "there are more rows" reports a page it cannot
-	// address, and that is what Paging.HasOlder is for.
-	Truncated bool
-	Warm      bool
-	Source    string
-	Omitted   *Gap
-	Revision  string
+	Window          Window
+	Truncated       bool
+	Warm            bool
+	Source          string
+	Omitted         *Gap
+	Revision        string
 	// Pending are the messages a caller sent to this session that the runner has
 	// not committed as rows yet, oldest first. They are not part of Rows: a page
 	// of rows is the runner's own log window, cacheable and addressed by its
@@ -142,11 +147,11 @@ type Page struct {
 
 // HasMore reports whether either direction still has a page.
 //
-// It is the answer the pre-Paging field of the same name used to give, made
+// It is the answer the pre-Window field of the same name used to give, made
 // unambiguous by asking both directions instead of one. Code written against
 // the field keeps working; code that needs to know which way there is more
-// asks Paging.HasOlder or Paging.HasNewer and gets an answer it can act on.
-func (p Page) HasMore() bool { return !p.Paging.Empty() }
+// asks Window.HasOlder or Window.HasNewer and gets an answer it can act on.
+func (p Page) HasMore() bool { return !p.Window.Empty() }
 
 // Observed is one listing row product state handed to the warmer.
 type Observed struct {

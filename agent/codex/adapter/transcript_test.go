@@ -184,10 +184,10 @@ func TestCodexTranscriptReadsItemsFromTheAppServer(t *testing.T) {
 	if page.HasMore() {
 		t.Fatal("a two-item thread claimed a page left to read")
 	}
-	if page.Paging.HasOlder && len(page.Rows) > 0 {
+	if page.Window.HasOlder && len(page.Rows) > 0 {
 		// The older cursor names rows before the page: a two-item thread has
 		// none, and the fake answers an empty backwards cursor.
-		t.Fatalf("claimed an older page with cursor %q", page.Paging.Older)
+		t.Fatalf("claimed an older page with cursor %q", page.Window.Older)
 	}
 }
 

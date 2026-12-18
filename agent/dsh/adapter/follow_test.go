@@ -107,7 +107,7 @@ func TestDeltaAnswersOnlyRowsAfterTheCursor(t *testing.T) {
 		t.Fatalf("delta echoed from=%q", delta.From)
 	}
 	// Asking again with the newest row answers nothing: the caller is current.
-	current, err := follower.Delta(context.Background(), id, sessiondata.Cursor(delta.Paging.Newer), 50, true)
+	current, err := follower.Delta(context.Background(), id, sessiondata.Cursor(delta.Window.Newer), 50, true)
 	if err != nil {
 		t.Fatal(err)
 	}

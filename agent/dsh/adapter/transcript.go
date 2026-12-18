@@ -159,11 +159,11 @@ func nextCursor(rows []sessiondata.Message) sessiondata.Cursor {
 // boundary rows name the cursors, and the two flags say whether each direction
 // has a page. An empty page carries neither cursor -- there is no boundary row
 // to continue from -- which is what stops a reader from paging into nothing.
-func pagingOf(rows []sessiondata.Message, hasOlder, hasNewer bool) sessiondata.Paging {
+func pagingOf(rows []sessiondata.Message, hasOlder, hasNewer bool) sessiondata.Window {
 	if len(rows) == 0 {
-		return sessiondata.Paging{}
+		return sessiondata.Window{}
 	}
-	return sessiondata.Paging{
+	return sessiondata.Window{
 		Older:    prevCursor(rows),
 		Newer:    nextCursor(rows),
 		HasOlder: hasOlder,
@@ -201,7 +201,7 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 		page.Rows, page.Omitted, hasOlder = shapeOpening(rows, view.Truncated)
 		page.Truncated = view.Truncated
 		page.Revision = revisionOf(store, sessionID)
-		page.Paging = pagingOf(page.Rows, hasOlder, false)
+		page.Window = pagingOf(page.Rows, hasOlder, false)
 		return page, nil
 	}
 	var eligible func(dshsessions.Message) bool
@@ -256,7 +256,7 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 		page.Rows = rows
 		page.Truncated = view.Truncated
 		page.Revision = revisionOf(store, sessionID)
-		page.Paging = pagingOf(rows, cursorSeq(q.Cursor) > 0, hasNewer)
+		page.Window = pagingOf(rows, cursorSeq(q.Cursor) > 0, hasNewer)
 		return page, nil
 	}
 	view, err := store.ViewTailBefore(sessionID, cursor, limit, eligible)
@@ -276,7 +276,7 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 	// With a cursor it is an interior page, and the rows that come after it are
 	// the ones the reader came from.
 	hasNewer := cursor > 0 && len(rows) > 0
-	page.Paging = pagingOf(rows, hasOlder, hasNewer)
+	page.Window = pagingOf(rows, hasOlder, hasNewer)
 	return page, nil
 }
 

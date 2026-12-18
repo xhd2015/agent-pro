@@ -85,7 +85,7 @@ type Adapter interface {
 
 // TranscriptReader is the transcript capability a runner adapter implements.
 //
-// A page answers where it continues from (sessiondata.Paging) in both
+// A page answers where it continues from (sessiondata.Window) in both
 // directions, and the two directions are the whole paging contract: a reader
 // pages older rows by handing back Paging.Older and newer rows by handing back
 // Paging.Newer, and it stops when the direction it wants has no page left. An
