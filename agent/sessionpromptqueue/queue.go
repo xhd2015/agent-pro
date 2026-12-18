@@ -68,6 +68,16 @@ const (
 	failedRetain = 24 * time.Hour
 )
 
+// deliveryTimeout bounds one delivery's hand-over to the runner.
+//
+// A runner call that never returns would otherwise hold the session's queue and
+// its message in the sending state for good: the entry is in flight, so no grace
+// window retires it and nothing else for that session is ever delivered. Long
+// enough for a runner that legitimately waits for its own service (Codex waits up
+// to two minutes for the row it starts), short enough to answer instead of hiding
+// a wedged runner. A variable so a test can shrink it.
+var deliveryTimeout = 5 * time.Minute
+
 type imageMeta struct {
 	MimeType string `json:"mimeType"`
 	Bytes    int64  `json:"bytes,omitempty"`
@@ -400,7 +410,12 @@ func (q *Queue) work(st *sessionState) {
 		if !ok {
 			err = fmt.Errorf("the prompt queue has no delivery bound")
 		} else {
-			_, err = delivery.Send(context.Background(), st.sourceID, st.sessionID, prompt)
+			sendCtx, cancel := context.WithTimeout(context.Background(), deliveryTimeout)
+			_, err = delivery.Send(sendCtx, st.sourceID, st.sessionID, prompt)
+			cancel()
+			if errors.Is(err, context.DeadlineExceeded) {
+				err = fmt.Errorf("the runner did not take the message within %s", deliveryTimeout)
+			}
 		}
 
 		q.mu.Lock()

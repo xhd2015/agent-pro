@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,7 +27,12 @@ func (f *fakeRunner) delivery() Delivery {
 	return Delivery{
 		Send: func(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error) {
 			if f.block != nil {
-				<-f.block
+				// A runner call honors its context, as a real adapter's does.
+				select {
+				case <-f.block:
+				case <-ctx.Done():
+					return sessiondata.PromptReceipt{}, ctx.Err()
+				}
 			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -288,4 +294,43 @@ func TestPendingDropsADeliveredEntryWhoseRowNeverCame(t *testing.T) {
 	if left := pendingOf(q); len(left) != 0 {
 		t.Fatalf("pending past the grace window = %+v", left)
 	}
+}
+
+func TestAHungDeliveryFailsInsteadOfWedgingTheSession(t *testing.T) {
+	previous := deliveryTimeout
+	deliveryTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { deliveryTimeout = previous })
+
+	q := Open(t.TempDir())
+	runner := &fakeRunner{block: make(chan struct{})}
+	// Cleanup closes the block so the worker goroutine can leave with the queue.
+	t.Cleanup(func() {
+		select {
+		case <-runner.block:
+		default:
+			close(runner.block)
+		}
+	})
+	q.Bind(runner.delivery())
+	accept(t, q, "req-1", "hello")
+	waitFor(t, "the timed-out delivery", func() bool {
+		got := pendingOf(q)
+		return len(got) == 1 && got[0].State == sessiondata.PendingPromptFailed
+	})
+	failed := pendingOf(q)[0]
+	if !failed.Retryable || !strings.Contains(failed.Error, "did not take the message") {
+		t.Fatalf("hung delivery = %+v, want a retryable answer that names the wait", failed)
+	}
+	// The session's queue is not wedged: the next message is delivered.
+	next := &fakeRunner{}
+	q.Bind(next.delivery())
+	accept(t, q, "req-2", "second")
+	waitFor(t, "the next delivery", func() bool {
+		for _, item := range pendingOf(q) {
+			if item.RequestID == "req-2" && item.State != sessiondata.PendingPromptFailed {
+				return item.State == sessiondata.PendingPromptSending
+			}
+		}
+		return false
+	})
 }
