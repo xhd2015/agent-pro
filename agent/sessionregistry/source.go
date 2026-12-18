@@ -105,6 +105,13 @@ type Capabilities struct {
 	ModelCatalog bool
 	// Pause reports whether a suspended turn can be resumed.
 	Pause bool
+	// Queue reports whether this runner has a queue of pending input of its
+	// own, reported in SessionFacts.Queue: a message sent while the turn runs
+	// waits there and the composer draws it in its queue strip. A runner
+	// without one answers no queue (a Codex send starts a turn of its own), so
+	// its pending message is drawn as a transcript bubble instead, and a queue
+	// read that cannot answer is not a failure for it.
+	Queue bool
 	// PermissionPreset reports whether one send can borrow a different
 	// permission preset for the turn it starts, instead of sending under the
 	// session's own. It is a capability of the runner's gear, not of eluc: a
@@ -136,7 +143,7 @@ func (c Capabilities) WithPromptCapabilities(p sessionadapter.PromptCapabilities
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {
 	case sessionactivity.RunnerDSH:
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Web: true, PermissionPreset: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Web: true, PermissionPreset: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a

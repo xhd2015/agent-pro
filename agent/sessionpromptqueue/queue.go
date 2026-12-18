@@ -12,8 +12,10 @@
 //   - a recorded message that the runner has not committed reads as a pending
 //     prompt (sending, queued or failed), listed beside the transcript's rows;
 //   - it retires when the row it became appears (by the identity the caller
-//     minted), when the runner's own queue reports it and the row lands later, or
-//     when a safety valve says it is too old to still be a promise;
+//     minted), when the runner's own committed answer names it (the case the
+//     caller's page window has already scrolled past), when the runner's own
+//     queue reports it and the row lands later, or when a safety valve says it
+//     is too old to still be a promise;
 //   - a crash cannot turn a recorded message into nothing: an entry that was
 //     mid-delivery when the process stopped reads as failed and can be retried.
 package sessionpromptqueue
@@ -91,6 +93,15 @@ const (
 // a wedged runner. A variable so a test can shrink it.
 var deliveryTimeout = 5 * time.Minute
 
+// committedLookupInterval bounds how often one delivered entry asks the runner
+// whether it already committed the message.
+//
+// Pending runs on every page read and on the stream's tick, and the runner's
+// own answer can cost a round trip (a Codex item-history read, a rollout scan
+// when its app-server is absent): the question is asked once per interval a
+// delivered entry is still unretired. A variable so a test can shrink it.
+var committedLookupInterval = 2 * time.Second
+
 type imageMeta struct {
 	MimeType string `json:"mimeType"`
 	Bytes    int64  `json:"bytes,omitempty"`
@@ -108,6 +119,10 @@ type entry struct {
 	Error             string      `json:"error,omitempty"`
 	Retryable         bool        `json:"retryable,omitempty"`
 	DeliveredAt       time.Time   `json:"deliveredAt,omitempty"`
+	// checkedAt is when this entry last asked the runner whether the message
+	// was committed. It throttles that question and is not persisted: the
+	// spool file's shape stays what an older build reads.
+	checkedAt time.Time
 }
 
 type sessionFile struct {
@@ -506,9 +521,12 @@ func (q *Queue) lookupCommitted(ctx context.Context, sourceID, sessionID, reques
 // committed rows answer and whatever the runner's queue holds.
 //
 // It is a read of the queue, not of the transcript: the caller passes the rows it
-// already has, so retirement costs no second read.
+// already has, so retirement costs no second read. What those rows do not
+// answer (the committed row exists but the page window no longer carries it),
+// the runner's own committed answer does.
 func (q *Queue) Pending(ctx context.Context, sourceID, sessionID string, committed []sessiondata.Message) []sessiondata.PendingPrompt {
 	st := q.session(sourceID, sessionID)
+	q.retireByRunner(ctx, st)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	q.loadLocked(st)
@@ -528,6 +546,68 @@ func (q *Queue) Pending(ctx context.Context, sourceID, sessionID string, committ
 		return nil
 	}
 	return out
+}
+
+// retireByRunner retires the delivered entries the runner itself says already
+// committed.
+//
+// The caller's rows are the cheap answer and the only one a runner without the
+// read has. They are a window, though: a Codex turn emits many thinking and
+// tool rows, and the committed user row leaves the newest page in a minute or
+// two -- after which no page read can retire the entry and the bubble would
+// claim to be on its way until deliveredGrace. This asks the adapter's
+// CommittedPromptFinder (the one Delivery.FindCommitted is bound to) instead,
+// so retirement is by the identity the runner committed, not by what a page
+// happened to carry. Each entry is asked at most once per
+// committedLookupInterval, and the question is made outside the session lock.
+func (q *Queue) retireByRunner(ctx context.Context, st *sessionState) {
+	if ctx.Err() != nil {
+		return
+	}
+	delivery, ok := q.bindDelivery()
+	if !ok || delivery.FindCommitted == nil {
+		return
+	}
+	now := q.now()
+	var ids []string
+	st.mu.Lock()
+	q.loadLocked(st)
+	for _, item := range st.entries {
+		if item.State != stateDelivered {
+			continue
+		}
+		if !item.checkedAt.IsZero() && now.Sub(item.checkedAt) < committedLookupInterval {
+			continue
+		}
+		item.checkedAt = now
+		ids = append(ids, item.RequestID)
+	}
+	st.mu.Unlock()
+	for _, requestID := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		msg, found, err := delivery.FindCommitted(ctx, st.sourceID, st.sessionID, requestID)
+		if err != nil || !found {
+			// A failed question is not a committed one: the entry stays
+			// delivered and the next interval asks again.
+			continue
+		}
+		st.mu.Lock()
+		if item := st.find(requestID); item != nil && item.State == stateDelivered {
+			q.recordCommittedLocked(st, requestID, msg)
+			kept := st.entries[:0]
+			for _, entry := range st.entries {
+				if entry.RequestID != requestID {
+					kept = append(kept, entry)
+				}
+			}
+			st.entries = kept
+			q.discardImagesLocked(st, requestID)
+			q.saveLocked(st)
+		}
+		st.mu.Unlock()
+	}
 }
 
 // Retry sends a failed entry again under the identity it already has.

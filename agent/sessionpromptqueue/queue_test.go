@@ -26,6 +26,9 @@ type fakeRunner struct {
 	held    map[string]sessiondata.QueueTarget
 	// committed answers FindCommitted by RequestID.
 	committed map[string]sessiondata.Message
+	// findErr makes FindCommitted fail; findCalls counts the questions asked.
+	findErr   error
+	findCalls int
 	// steerPending answers PendingPromptSteerer; when nil, a committed lookup is
 	// the only answer the fake has.
 	steerPending func(ctx context.Context, requestID string) (sessiondata.SteerResult, error)
@@ -75,6 +78,13 @@ func (f *fakeRunner) delivery() Delivery {
 			return sessiondata.SteerResult{}, sessiondata.ErrPendingPromptNotFound
 		},
 		FindCommitted: func(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.Message, bool, error) {
+			f.mu.Lock()
+			f.findCalls++
+			err := f.findErr
+			f.mu.Unlock()
+			if err != nil {
+				return sessiondata.Message{}, false, err
+			}
 			msg, ok := f.committedOf(requestID)
 			return msg, ok, nil
 		},
@@ -97,6 +107,26 @@ func (f *fakeRunner) calls() []sessiondata.Prompt {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]sessiondata.Prompt(nil), f.sent...)
+}
+
+func (f *fakeRunner) lookups() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.findCalls
+}
+
+// waitDelivered waits until the entry the queue recorded reads as delivered:
+// the worker records that after Send returns, which is a step past the call
+// itself.
+func waitDelivered(t *testing.T, q *Queue, requestID string) {
+	t.Helper()
+	waitFor(t, "the delivery to be recorded", func() bool {
+		st := q.session("dsh", "s-1")
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		item := st.find(requestID)
+		return item != nil && item.State == stateDelivered
+	})
 }
 
 func accept(t *testing.T, q *Queue, requestID, text string) sessiondata.PendingPrompt {
@@ -565,5 +595,133 @@ func TestSteerUnknownRequestIDIsNotFound(t *testing.T) {
 	q.Bind(runner.delivery())
 	if _, err := q.Steer(context.Background(), "dsh", "s-1", "nope"); !errors.Is(err, sessiondata.ErrPendingPromptNotFound) {
 		t.Fatalf("Steer error = %v, want ErrPendingPromptNotFound", err)
+	}
+}
+
+// A delivered entry retires when the runner itself says the message committed,
+// even when the page the caller read no longer carries that row: a Codex turn
+// emits enough thinking and tool rows to push the committed user row out of the
+// newest page within a minute or two.
+func TestPendingRetiresByTheRunnersCommittedAnswerOutsideThePage(t *testing.T) {
+	q := Open(t.TempDir())
+	runner := &fakeRunner{}
+	q.Bind(runner.delivery())
+	accept(t, q, "req-1", "hello")
+	waitDelivered(t, q, "req-1")
+
+	row := sessiondata.Message{Kind: "user", Text: "hello", RequestID: "req-1", Seq: 9}
+	runner.mu.Lock()
+	runner.committed = map[string]sessiondata.Message{"req-1": row}
+	runner.mu.Unlock()
+	other := []sessiondata.Message{{Kind: "assistant", Text: "later", Seq: 10}}
+	if left := pendingOf(q, other...); len(left) != 0 {
+		t.Fatalf("pending with the runner's committed answer = %+v, want it retired", left)
+	}
+	// Retiring is durable, and the tombstone answers a repeat accept with the
+	// row it became.
+	if left := pendingOf(q); len(left) != 0 {
+		t.Fatalf("pending after retire = %+v", left)
+	}
+	again, err := q.Accept(context.Background(), "dsh", "s-1", sessiondata.Prompt{RequestID: "req-1", Text: "hello"})
+	if err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	if again.Status != sessiondata.PromptAcceptanceSent || again.Message == nil || again.Message.Seq != 9 {
+		t.Fatalf("repeat accept = %+v, want the committed row", again)
+	}
+	if calls := runner.calls(); len(calls) != 1 {
+		t.Fatalf("a retired message was delivered again: %+v", calls)
+	}
+}
+
+// The runner's committed answer is also what drops the bytes: the retired entry
+// is no longer a pending prompt, so its attachments go with it.
+func TestPendingRetiresTheImagesWithTheEntry(t *testing.T) {
+	q := Open(t.TempDir())
+	runner := &fakeRunner{}
+	q.Bind(runner.delivery())
+	if _, err := q.Accept(context.Background(), "dsh", "s-1", sessiondata.Prompt{
+		RequestID: "req-1", Text: "look",
+		Images: []sessiondata.PromptImage{{Data: []byte("x"), MimeType: "image/png"}},
+	}); err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	waitDelivered(t, q, "req-1")
+	if _, _, ok := q.Image("dsh", "s-1", "req-1", 0); !ok {
+		t.Fatal("the attached image is missing before retirement")
+	}
+	runner.mu.Lock()
+	runner.committed = map[string]sessiondata.Message{"req-1": {Kind: "user", Text: "look", RequestID: "req-1", Seq: 3}}
+	runner.mu.Unlock()
+	if left := pendingOf(q); len(left) != 0 {
+		t.Fatalf("pending = %+v, want retired", left)
+	}
+	if _, _, ok := q.Image("dsh", "s-1", "req-1", 0); ok {
+		t.Fatal("the retired entry's image bytes are still readable")
+	}
+}
+
+// A runner that answers "not committed yet" (or cannot answer) keeps the entry
+// sending: the lookup is evidence only when it says yes.
+func TestPendingKeepsSendingWhenTheRunnerSaysNotCommitted(t *testing.T) {
+	q := Open(t.TempDir())
+	runner := &fakeRunner{}
+	q.Bind(runner.delivery())
+	accept(t, q, "req-1", "hello")
+	waitDelivered(t, q, "req-1")
+	runner.mu.Lock()
+	runner.findErr = errors.New("runner unreachable")
+	runner.mu.Unlock()
+	if left := pendingOf(q); len(left) != 1 || left[0].State != sessiondata.PendingPromptSending {
+		t.Fatalf("pending after a failed lookup = %+v, want one sending", left)
+	}
+	// The question is asked again next interval: a failure is not an answer.
+	runner.mu.Lock()
+	runner.findErr = nil
+	runner.committed = map[string]sessiondata.Message{"req-1": {Kind: "user", Text: "hello", RequestID: "req-1", Seq: 4}}
+	runner.mu.Unlock()
+	st := q.session("dsh", "s-1")
+	st.mu.Lock()
+	if item := st.find("req-1"); item != nil {
+		item.checkedAt = time.Time{}
+	}
+	st.mu.Unlock()
+	if left := pendingOf(q); len(left) != 0 {
+		t.Fatalf("pending once the runner answers committed = %+v, want retired", left)
+	}
+}
+
+// Pending runs on every page read and every poll: the runner is asked at most
+// once per committedLookupInterval.
+func TestPendingAsksTheRunnerOncePerInterval(t *testing.T) {
+	previous := committedLookupInterval
+	committedLookupInterval = time.Minute
+	t.Cleanup(func() { committedLookupInterval = previous })
+
+	q := Open(t.TempDir())
+	now := time.Now()
+	q.now = func() time.Time { return now }
+	runner := &fakeRunner{}
+	q.Bind(runner.delivery())
+	accept(t, q, "req-1", "hello")
+	waitDelivered(t, q, "req-1")
+	// Accept itself asked once whether this identity was already committed.
+	base := runner.lookups()
+
+	if left := pendingOf(q); len(left) != 1 {
+		t.Fatalf("pending = %+v, want one", left)
+	}
+	if left := pendingOf(q); len(left) != 1 {
+		t.Fatalf("pending = %+v, want one", left)
+	}
+	if got := runner.lookups() - base; got != 1 {
+		t.Fatalf("lookups inside one interval = %d, want 1", got)
+	}
+	now = now.Add(committedLookupInterval + time.Second)
+	if left := pendingOf(q); len(left) != 1 {
+		t.Fatalf("pending = %+v, want one", left)
+	}
+	if got := runner.lookups() - base; got != 2 {
+		t.Fatalf("lookups after the interval = %d, want 2", got)
 	}
 }

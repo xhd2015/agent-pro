@@ -175,7 +175,9 @@ func (r *Registry) PromptCapabilities(sourceID string) (PromptCapabilities, erro
 
 // PendingPrompts answers the session's uncommitted messages without retiring any
 // against a transcript. A caller that just read the transcript has the better
-// answer: those rows are already in Page.Pending.
+// answer: those rows are already in Page.Pending. What neither the rows nor this
+// call carry is still retired by the adapter's own committed answer, when the
+// adapter implements CommittedPromptFinder.
 func (r *Registry) PendingPrompts(ctx context.Context, sourceID, sessionID string) ([]sessiondata.PendingPrompt, error) {
 	if _, err := r.Adapter(sourceID); err != nil {
 		return nil, err
@@ -210,6 +212,11 @@ func (r *Registry) PromptImage(sourceID, sessionID, requestID string, index int)
 // It runs on every answer, after whatever cache answered the rows: the committed
 // window is the runner's log and is cacheable, while the pending list moves with
 // every send the server accepts and must never be served from a cache.
+//
+// The page's rows are the retirement's cheap answer, not its only one: a row the
+// page window no longer carries (a Codex turn emits many thinking and tool rows,
+// and its user row leaves the newest page within a minute or two) is still
+// answered by the adapter's CommittedPromptFinder, which the queue asks directly.
 func (r *Registry) attachPending(ctx context.Context, sourceID, sessionID string, page *sessiondata.Page) {
 	if page == nil || r.prompts == nil {
 		return

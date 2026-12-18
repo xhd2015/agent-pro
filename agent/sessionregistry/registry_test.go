@@ -283,7 +283,7 @@ func TestRegistryRefusesARunnerWithoutAnAdapter(t *testing.T) {
 // The capability table is the whole per-runner difference the UI sees.
 func TestCapabilitiesArePerRunner(t *testing.T) {
 	dsh := CapsForRunner(sessionactivity.RunnerDSH)
-	if !dsh.Send || !dsh.Command || !dsh.Swap || !dsh.Model || !dsh.ModelCatalog || !dsh.List || !dsh.StreamTranscript {
+	if !dsh.Send || !dsh.Command || !dsh.Swap || !dsh.Model || !dsh.ModelCatalog || !dsh.List || !dsh.StreamTranscript || !dsh.Queue {
 		t.Fatalf("dsh caps = %+v", dsh)
 	}
 	codex := CapsForRunner(sessionactivity.RunnerCodex)
@@ -300,6 +300,11 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	}
 	if codex.Command || codex.Swap {
 		t.Fatalf("codex advertises a write this build cannot do: %+v", codex)
+	}
+	// Codex has no queue of its own: its pending message is a transcript
+	// bubble, and a queue read is not an action it owes.
+	if codex.Queue {
+		t.Fatalf("codex advertises a queue it does not have: %+v", codex)
 	}
 	if unknown := CapsForRunner("execlaude"); unknown.List {
 		t.Fatalf("unknown runner advertises %+v", unknown)

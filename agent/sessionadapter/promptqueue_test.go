@@ -281,3 +281,74 @@ func TestRegistryAcceptSteerPromptAndSteerPromptUseTheInterface(t *testing.T) {
 		t.Fatalf("SteerPrompt after commit = %+v, want the committed row", sent)
 	}
 }
+
+// finderPromptAdapter is a runner whose committed row is known by identity but
+// no longer on the transcript page the read returns: the page has scrolled past
+// it, as a Codex turn does with its many thinking and tool rows.
+type finderPromptAdapter struct {
+	*promptAdapter
+	committed map[string]sessiondata.Message
+}
+
+func (a *finderPromptAdapter) Send(ctx context.Context, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error) {
+	a.mu.Lock()
+	a.sent = append(a.sent, p)
+	a.mu.Unlock()
+	return sessiondata.PromptReceipt{RequestID: p.RequestID}, nil
+}
+
+func (a *finderPromptAdapter) FindCommittedPrompt(ctx context.Context, sessionID, requestID string) (sessiondata.Message, bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	msg, ok := a.committed[requestID]
+	return msg, ok, nil
+}
+
+type finderPromptFactory struct {
+	kind    string
+	adapter *finderPromptAdapter
+}
+
+func (f *finderPromptFactory) Kind() string { return f.kind }
+func (f *finderPromptFactory) Open(src sessiondata.Source) (Adapter, error) {
+	f.adapter.promptAdapter.src = src
+	return f.adapter, nil
+}
+
+func TestRegistryRetiresAPendingPromptOutsideThePageWindow(t *testing.T) {
+	adapter := &finderPromptAdapter{promptAdapter: &promptAdapter{}, committed: map[string]sessiondata.Message{}}
+	registry, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Factories: []Factory{&finderPromptFactory{kind: "dsh", adapter: adapter}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := registry.AcceptPrompt(context.Background(), "dsh", "s-1", sessiondata.Prompt{RequestID: "req-1", Text: "hello"}); err != nil {
+		t.Fatalf("AcceptPrompt: %v", err)
+	}
+	// The runner has committed the row; the page this adapter answers never
+	// carries it.
+	adapter.mu.Lock()
+	adapter.committed["req-1"] = sessiondata.Message{Kind: "user", Text: "hello", RequestID: "req-1", Seq: 42}
+	adapter.mu.Unlock()
+	waitUntil(t, "the pending prompt to retire by the runner's committed answer", func() bool {
+		page, err := registry.Transcript(context.Background(), "dsh", "s-1", sessiondata.Query{})
+		if err != nil {
+			return false
+		}
+		for _, row := range page.Rows {
+			if row.Kind == "user" {
+				return false // the page never carries the committed row
+			}
+		}
+		return len(page.Pending) == 0
+	})
+	pending, err := registry.PendingPrompts(context.Background(), "dsh", "s-1")
+	if err != nil {
+		t.Fatalf("PendingPrompts: %v", err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("PendingPrompts = %+v, want none", pending)
+	}
+}
