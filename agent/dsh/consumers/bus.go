@@ -485,6 +485,10 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 			}
 		}
 	}
+	// A record is shared with Peek, which holds it without this session's lock.
+	// Detaching it here is what keeps a pass from writing state a concurrent Peek
+	// is reading: the folded map is replaced, never edited in place.
+	rec = rec.clone()
 	reset := !rec.valid(id, ref)
 	if reset {
 		if rec != nil {

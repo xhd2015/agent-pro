@@ -61,6 +61,26 @@ func newRecord(id string, ref sessions.LogRef, consumers []Consumer) *record {
 	return rec
 }
 
+// clone answers a copy a caller may mutate.
+//
+// A record is shared: Peek holds one without the session lock (that is what makes
+// a poll free), so Sync must never write the object it loaded. Every pass starts
+// from a clone and publishes it when it finishes, which is the same reason the
+// snapshot is published rather than mutated in place.
+func (r *record) clone() *record {
+	if r == nil {
+		return nil
+	}
+	out := *r
+	if r.Consumers != nil {
+		out.Consumers = make(map[string]consumerRecord, len(r.Consumers))
+		for id, entry := range r.Consumers {
+			out.Consumers[id] = entry
+		}
+	}
+	return &out
+}
+
 // valid reports whether the cached record still describes this artifact. A new
 // file at the same path, a new format generation, a truncated log, or a rewrite
 // that did not change the size all invalidate it.

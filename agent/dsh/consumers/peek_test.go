@@ -1,6 +1,7 @@
 package consumers
 
 import (
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -197,3 +198,65 @@ func TestPeekMissesAfterForget(t *testing.T) {
 		t.Fatalf("peek after forget answered %+v", snapshot)
 	}
 }
+
+// Peek holds a record without the session lock, which is what makes a poll free
+// of a fold. Sync must therefore never write the record Peek is holding: it
+// detaches a copy and publishes that, so a second registered consumer rewrites a
+// map nobody else is reading.
+//
+// The failure this covers is a crash, not a wrong answer: writing the shared map
+// while Peek read it killed the process with "concurrent map read and map write"
+// the first time a build added a fold, because every stored record then needed a
+// new entry at once.
+func TestSyncPublishesAFreshRecordRatherThanEditingTheSharedOne(t *testing.T) {
+	f := newFixture(t)
+	f.plain("session-detach", headerAt("session-detach", 4)+
+		row("session/title", 1, `{"title":"Hello"}`)+
+		row("user/message", 2, `{"content":[{"type":"text","text":"hi"}]}`))
+	bus := f.bus(Options{})
+	if _, err := bus.Sync("session-detach"); err != nil {
+		t.Fatal(err)
+	}
+	// The pointer a Peek holds: Peek answers from b.records without the session
+	// lock, so a pass that advanced this object in place would be writing the map
+	// and the cursor underneath a reader.
+	held, err := bus.load("session-detach")
+	if err != nil || held == nil {
+		t.Fatalf("held=%v err=%v", held, err)
+	}
+	size, seq, consumers := held.Size, held.LastSeq, len(held.Consumers)
+
+	// The log grows: the next pass has state to record.
+	appendBytes(t, filepath.Join(f.root, "project", "session-detach", "session.v3.jsonl"),
+		[]byte(row("user/message", 3, `{"content":[{"type":"text","text":"again"}]}`)))
+	if _, err := bus.Sync("session-detach"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The record the reader was handed is exactly as it was.
+	if held.Size != size || held.LastSeq != seq || len(held.Consumers) != consumers {
+		t.Fatalf("Sync edited the record Peek was holding: size %d->%d seq %d->%d consumers %d->%d",
+			size, held.Size, seq, held.LastSeq, consumers, len(held.Consumers))
+	}
+	// And the published record is the one that advanced.
+	fresh, err := bus.load("session-detach")
+	if err != nil || fresh == nil {
+		t.Fatalf("fresh=%v err=%v", fresh, err)
+	}
+	if fresh == held {
+		t.Fatal("Sync published the same pointer it loaded")
+	}
+	if fresh.LastSeq <= seq {
+		t.Fatalf("the published record did not advance: %d", fresh.LastSeq)
+	}
+}
+
+// extraTitleConsumer is a fold a stored record cannot cover, standing in for the
+// one a build adds.
+type extraTitleConsumer struct{}
+
+func (extraTitleConsumer) ID() string                   { return "dsh/zz-extra" }
+func (extraTitleConsumer) Version() int                 { return 1 }
+func (extraTitleConsumer) Types() []string              { return []string{"session/title"} }
+func (extraTitleConsumer) New() any                     { return new(struct{}) }
+func (extraTitleConsumer) Fold(any, Event, Point) error { return nil }
