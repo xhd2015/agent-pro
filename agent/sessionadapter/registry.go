@@ -8,6 +8,7 @@ import (
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
+	"github.com/xhd2015/agent-pro/agent/sessionpromptqueue"
 	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
 )
 
@@ -66,6 +67,13 @@ type Options struct {
 	// Warm configures the transcript opening-window cache. Its build and
 	// revision callbacks are routed to the owning adapter by this registry.
 	Warm sessiontranscript.WarmerOptions
+	// PromptQueueDir is the directory the accepted-but-uncommitted prompt queue
+	// records its spool in. One directory answers one queue for the life of the
+	// process: a registry rebuilt on a settings change binds the same queue again
+	// instead of starting a second worker over the same spool. Empty keeps the
+	// queue in memory only, which is what a caller with no data dir of its own
+	// (and a test) wants.
+	PromptQueueDir string
 }
 
 // Registry resolves an agent runner id to the adapter bound to that source.
@@ -88,6 +96,7 @@ type Registry struct {
 	consumerSets    map[string][]consumers.Consumer
 	legacyConsumers map[string][]string
 	warmer          *sessiontranscript.Warmer
+	prompts         *sessionpromptqueue.Queue
 }
 
 // New builds a registry from sources and factories. Duplicate source ids,
@@ -144,6 +153,15 @@ func New(opts Options) (*Registry, error) {
 		r.sources[src.ID] = src
 		r.order = append(r.order, src.ID)
 	}
+	// The prompt queue is one service for every source: it holds what the reader
+	// sent and the runner has not committed yet, and it delivers through whichever
+	// adapter owns the session. A caller never implements or chooses it.
+	if dir := strings.TrimSpace(opts.PromptQueueDir); dir != "" {
+		r.prompts = sessionpromptqueue.Open(dir)
+	} else {
+		r.prompts = sessionpromptqueue.New()
+	}
+	r.prompts.Bind(r.promptDelivery())
 	r.SetWarmerBuilders()
 	return r, nil
 }
@@ -264,6 +282,9 @@ func (r *Registry) Transcript(ctx context.Context, sourceID, sessionID string, q
 	}
 	if q.Opening {
 		if page, hit := r.warmer.Lookup(sourceID, sessionID); hit {
+			// The cached page is the committed window; the pending list is read
+			// live, so a message accepted a moment ago is on this answer too.
+			r.attachPending(ctx, sourceID, sessionID, &page)
 			return page, nil
 		}
 		page, err := reader.Transcript(ctx, sessionID, q)
@@ -271,9 +292,15 @@ func (r *Registry) Transcript(ctx context.Context, sourceID, sessionID string, q
 			return sessiondata.Page{}, err
 		}
 		r.warmer.Enqueue(sourceID, sessionID)
+		r.attachPending(ctx, sourceID, sessionID, &page)
 		return page, nil
 	}
-	return reader.Transcript(ctx, sessionID, q)
+	page, err := reader.Transcript(ctx, sessionID, q)
+	if err != nil {
+		return sessiondata.Page{}, err
+	}
+	r.attachPending(ctx, sourceID, sessionID, &page)
+	return page, nil
 }
 
 // PrimeTranscript builds and stores one opening page synchronously. It exists
@@ -298,7 +325,10 @@ func (r *Registry) PrimeTranscript(ctx context.Context, sourceID, sessionID stri
 			revision = fresh
 		}
 	}
+	// The cache keeps the committed window only: the pending list is attached to
+	// the answer below, never stored beside the rows.
 	r.warmer.SetPage(sourceID, sessionID, page, revision)
+	r.attachPending(ctx, sourceID, sessionID, &page)
 	return page, nil
 }
 

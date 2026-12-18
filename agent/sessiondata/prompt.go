@@ -59,3 +59,55 @@ var (
 	// message needs the turn to end first.
 	ErrPromptSessionBusy = errors.New("a turn is still running in this session")
 )
+
+// Pending states one accepted prompt reports until the runner commits the row it
+// becomes. They are the neutral words every caller paints, whatever runner
+// carries the message.
+const (
+	// PendingPromptSending is a prompt the queue accepted and has not handed to
+	// the runner yet.
+	PendingPromptSending = "sending"
+	// PendingPromptQueued is a prompt the runner holds in its own queue, to take
+	// at a later turn boundary.
+	PendingPromptQueued = "queued"
+	// PendingPromptFailed is a prompt whose delivery was refused or interrupted.
+	// Error says why in neutral words the runner adapter supplied, and Retryable
+	// says whether trying the same message again can help.
+	PendingPromptFailed = "failed"
+)
+
+// PendingPrompt is one message a caller has handed to a session's prompt queue
+// and whose committed transcript row does not exist yet.
+//
+// It is not a log row: it carries no sequence number, nothing addresses it by
+// one, and it retires when the row it became appears (matched by RequestID) or
+// when the queue drops it. A caller draws it at the tail of the transcript,
+// which is what makes a message visible the moment the server accepted it,
+// however long the runner then takes to commit it.
+type PendingPrompt struct {
+	// RequestID is the identity the accepted message travels under: the row the
+	// runner commits carries it back, which is how the copy retires.
+	RequestID string `json:"requestId"`
+	// Text is the message as the caller handed it in.
+	Text string `json:"text,omitempty"`
+	// Images names the attachments in the order the caller drew them. The bytes
+	// are read one at a time through the queue's media call: a list of pending
+	// prompts must not be a list of base64.
+	Images []PendingPromptImage `json:"images,omitempty"`
+	// AcceptedAt is when the queue recorded the message, in milliseconds.
+	AcceptedAt int64 `json:"acceptedAt,omitempty"`
+	// State is PendingPromptSending, PendingPromptQueued or PendingPromptFailed.
+	State string `json:"state"`
+	// Error is why a failed prompt failed, in the neutral words the runner
+	// adapter answered with.
+	Error string `json:"error,omitempty"`
+	// Retryable says whether sending the same message again can help.
+	Retryable bool `json:"retryable,omitempty"`
+}
+
+// PendingPromptImage is one attachment of a pending prompt.
+type PendingPromptImage struct {
+	Index    int    `json:"index"`
+	MimeType string `json:"mimeType"`
+	Bytes    int64  `json:"bytes,omitempty"`
+}

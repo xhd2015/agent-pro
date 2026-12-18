@@ -75,6 +75,12 @@ type Page struct {
 	Source     string
 	Omitted    *Gap
 	Revision   string
+	// Pending are the messages a caller sent to this session that the runner has
+	// not committed as rows yet, oldest first. They are not part of Rows: a page
+	// of rows is the runner's own log window, cacheable and addressed by its
+	// cursor, while Pending is read live on every answer. A caller draws them at
+	// the transcript's tail and retires one when the row it became appears.
+	Pending []PendingPrompt
 }
 
 // Observed is one listing row product state handed to the warmer.

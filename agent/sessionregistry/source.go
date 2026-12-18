@@ -95,6 +95,11 @@ type Capabilities struct {
 	ModelCatalog bool
 	// Pause reports whether a suspended turn can be resumed.
 	Pause bool
+	// PermissionPreset reports whether one send can borrow a different
+	// permission preset for the turn it starts, instead of sending under the
+	// session's own. It is a capability of the runner's gear, not of eluc: a
+	// runner whose permission is fixed for the session has nothing to lend.
+	PermissionPreset bool
 	// Web reports whether this runner has its own web application the preview can
 	// embed.
 	//
@@ -110,7 +115,7 @@ type Capabilities struct {
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {
 	case sessionactivity.RunnerDSH:
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Web: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Web: true, PermissionPreset: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a
