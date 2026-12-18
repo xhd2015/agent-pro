@@ -162,3 +162,29 @@ func TestEvictionLeavesTheRecordBeingSynced(t *testing.T) {
 		t.Fatalf("the map holds %d bytes after every pass, budget 1", got)
 	}
 }
+
+// The default budget must clear a real board's working set, or the board evicts
+// itself: each scan reloads the records the previous scan dropped, and decoding
+// those record files becomes the price of the bound. One measurement found 141
+// board records holding 15.3 MB of state against an 8 MiB budget, and the record
+// decode then took 40% of the process's CPU.
+//
+// This test pins the relationship rather than the number: the default has to stay
+// above the working set a board of this size holds, with room to spare.
+func TestDefaultRecordBudgetClearsABoardWorkingSet(t *testing.T) {
+	// A board of 200 rows, 150 of which have folded records. The measured install
+	// held 100 KB per board record on average (15.3 MB over 141).
+	const (
+		boardRecords     = 150
+		statePerRecord   = 100 << 10
+		workingSetNeeded = boardRecords * statePerRecord
+	)
+	if DefaultRecordBudget <= workingSetNeeded {
+		t.Fatalf("DefaultRecordBudget = %d MiB does not clear a %d MiB working set",
+			DefaultRecordBudget>>20, workingSetNeeded>>20)
+	}
+	// And it is still a bound: the archive is far larger than any board.
+	if DefaultRecordBudget > 256<<20 {
+		t.Fatalf("DefaultRecordBudget = %d MiB is not a bound worth having", DefaultRecordBudget>>20)
+	}
+}

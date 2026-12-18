@@ -35,12 +35,20 @@ const (
 	DefaultMaxBatches       = 64
 	DefaultBudget           = 250 * time.Millisecond
 	// DefaultRecordBudget bounds the folded state this process keeps, in bytes.
+	//
 	// A record costs a small file read to bring back, so holding every session a
 	// process has ever touched buys nothing: an install with 2274 records on disk
-	// held 19 MB of them, while the board that asked for them paints 189 rows.
-	// Three times that working set leaves room for a second board and a detail
-	// page without letting the map grow with the archive.
-	DefaultRecordBudget int64 = 8 << 20
+	// held 19 MB of them, and 2133 of those were a cold tail no board showed.
+	//
+	// The bound is set from the working set, not from a guess about it. A board
+	// of 190 rows holds 141 records totalling 15.3 MB of state, so a budget under
+	// that makes the board evict itself: every scan reloads what the previous
+	// scan dropped, and the record file's JSON decode -- 40% of the process's CPU
+	// in one measurement -- becomes the price of the bound. 40 MiB clears that
+	// working set with room for a second board and a detail page, while still
+	// capping the archive: it holds the whole board plus a quarter of the cold
+	// tail, where before there was no cap at all.
+	DefaultRecordBudget int64 = 40 << 20
 )
 
 // Options configure a Bus.
