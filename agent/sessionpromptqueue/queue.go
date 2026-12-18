@@ -272,7 +272,7 @@ func (q *Queue) Retry(ctx context.Context, sourceID, sessionID, requestID string
 	item := st.find(strings.TrimSpace(requestID))
 	if item == nil {
 		st.mu.Unlock()
-		return fmt.Errorf("no pending prompt %s in this session", strings.TrimSpace(requestID))
+		return fmt.Errorf("%w: %s", sessiondata.ErrPendingPromptNotFound, strings.TrimSpace(requestID))
 	}
 	if item.State == stateFailed {
 		item.State = statePending
@@ -302,7 +302,7 @@ func (q *Queue) Discard(ctx context.Context, sourceID, sessionID, requestID stri
 	}
 	if !found {
 		st.mu.Unlock()
-		return fmt.Errorf("no pending prompt %s in this session", requestID)
+		return fmt.Errorf("%w: %s", sessiondata.ErrPendingPromptNotFound, requestID)
 	}
 	st.entries = kept
 	q.saveLocked(st)

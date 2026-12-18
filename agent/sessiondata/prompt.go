@@ -60,6 +60,10 @@ var (
 	ErrPromptSessionBusy = errors.New("a turn is still running in this session")
 )
 
+// ErrPendingPromptNotFound reports a retry or discard for a message the session's
+// queue does not hold: it was never accepted there, or it already became a row.
+var ErrPendingPromptNotFound = errors.New("no such pending prompt")
+
 // Pending states one accepted prompt reports until the runner commits the row it
 // becomes. They are the neutral words every caller paints, whatever runner
 // carries the message.
