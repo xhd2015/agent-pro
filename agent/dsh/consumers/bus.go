@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +34,13 @@ const (
 	DefaultMaxEvents        = 1024
 	DefaultMaxBatches       = 64
 	DefaultBudget           = 250 * time.Millisecond
+	// DefaultRecordBudget bounds the folded state this process keeps, in bytes.
+	// A record costs a small file read to bring back, so holding every session a
+	// process has ever touched buys nothing: an install with 2274 records on disk
+	// held 19 MB of them, while the board that asked for them paints 189 rows.
+	// Three times that working set leaves room for a second board and a detail
+	// page without letting the map grow with the archive.
+	DefaultRecordBudget int64 = 8 << 20
 )
 
 // Options configure a Bus.
@@ -64,6 +72,9 @@ type Options struct {
 	Parallelism int
 	// MaxOpenStreams bounds concurrent open streams (default 4).
 	MaxOpenStreams int
+	// RecordBudget bounds the folded state kept in memory, in bytes (default
+	// DefaultRecordBudget). A negative value keeps every record.
+	RecordBudget int64
 }
 
 // Snapshot is the state after one Sync.
@@ -140,6 +151,10 @@ type Stats struct {
 	Resets    int64 `json:"resets"`
 	Writes    int64 `json:"writes"`
 	Errors    int64 `json:"errors"`
+	// Records and RecordBytes are what the in-memory record map holds now, so a
+	// profile that finds the map large can be reconciled against the budget.
+	Records     int   `json:"records"`
+	RecordBytes int64 `json:"recordBytes"`
 }
 
 type counters struct {
@@ -170,15 +185,23 @@ type Bus struct {
 	// interest is the union of every watched type.
 	interest map[string]bool
 
-	window     int64
-	maxWindow  int64
-	maxEvents  int
-	maxBatches int
-	budget     time.Duration
-	parallel   int
+	window       int64
+	maxWindow    int64
+	maxEvents    int
+	maxBatches   int
+	budget       time.Duration
+	recordBudget int64
+	parallel     int
 
 	mu      sync.Mutex
 	records map[string]*record
+	// recordBytes is the state the records map holds, kept as the map changes so
+	// the budget check does not have to add up every record per call.
+	recordBytes int64
+	// recordUse stamps a record each time it is used, so eviction has an order.
+	// It is a monotonic counter and not a time: a declared clock in a test does
+	// not advance, and two records touched in the same millisecond would tie.
+	recordUse atomic.Uint64
 	// peekStats memoizes the artifact stat a Peek just took, so a scan that
 	// probes one session from several readers does not stat its log once per
 	// reader. A sync always stats truthfully and refreshes this entry, so the
@@ -222,20 +245,24 @@ func New(log Log, opts Options) (*Bus, error) {
 		}
 	}
 	bus := &Bus{
-		log:        log,
-		cache:      recordStore{dir: dir},
-		sessionDir: opts.SessionDir,
-		projection: opts.Projection,
-		consumers:  opts.Consumers,
-		types:      make(map[string]map[string]bool, len(opts.Consumers)),
-		interest:   make(map[string]bool),
-		window:     opts.Window,
-		maxWindow:  opts.MaxWindow,
-		maxEvents:  opts.MaxEvents,
-		maxBatches: opts.MaxBatches,
-		budget:     opts.Budget,
-		parallel:   opts.Parallelism,
-		records:    make(map[string]*record),
+		log:          log,
+		cache:        recordStore{dir: dir},
+		sessionDir:   opts.SessionDir,
+		projection:   opts.Projection,
+		consumers:    opts.Consumers,
+		types:        make(map[string]map[string]bool, len(opts.Consumers)),
+		interest:     make(map[string]bool),
+		window:       opts.Window,
+		maxWindow:    opts.MaxWindow,
+		maxEvents:    opts.MaxEvents,
+		maxBatches:   opts.MaxBatches,
+		budget:       opts.Budget,
+		recordBudget: opts.RecordBudget,
+		parallel:     opts.Parallelism,
+		records:      make(map[string]*record),
+	}
+	if bus.recordBudget == 0 {
+		bus.recordBudget = DefaultRecordBudget
 	}
 	if bus.window <= 0 {
 		bus.window = DefaultWindow
@@ -298,17 +325,22 @@ func (b *Bus) CacheDir() string { return b.cache.dir }
 
 // Stats reports bus counters.
 func (b *Bus) Stats() Stats {
+	b.mu.Lock()
+	held, bytes := len(b.records), b.recordBytes
+	b.mu.Unlock()
 	return Stats{
-		Syncs:     b.counters.syncs.Load(),
-		Streams:   b.counters.streams.Load(),
-		CacheHits: b.counters.cacheHits.Load(),
-		BytesRead: b.counters.bytesRead.Load(),
-		Events:    b.counters.events.Load(),
-		Folded:    b.counters.folded.Load(),
-		Skipped:   b.counters.skipped.Load(),
-		Resets:    b.counters.resets.Load(),
-		Writes:    b.counters.writes.Load(),
-		Errors:    b.counters.errors.Load(),
+		Syncs:       b.counters.syncs.Load(),
+		Streams:     b.counters.streams.Load(),
+		CacheHits:   b.counters.cacheHits.Load(),
+		BytesRead:   b.counters.bytesRead.Load(),
+		Events:      b.counters.events.Load(),
+		Folded:      b.counters.folded.Load(),
+		Skipped:     b.counters.skipped.Load(),
+		Resets:      b.counters.resets.Load(),
+		Writes:      b.counters.writes.Load(),
+		Errors:      b.counters.errors.Load(),
+		Records:     held,
+		RecordBytes: bytes,
 	}
 }
 
@@ -778,10 +810,12 @@ func (b *Bus) sessionLock(id string) *sync.Mutex {
 func (b *Bus) load(id string) (*record, error) {
 	b.mu.Lock()
 	rec := b.records[id]
-	b.mu.Unlock()
 	if rec != nil {
+		rec.lastUsed = b.recordUse.Add(1)
+		b.mu.Unlock()
 		return rec, nil
 	}
+	b.mu.Unlock()
 	return b.cache.load(id)
 }
 
@@ -790,21 +824,95 @@ func (b *Bus) remember(id string, rec *record) {
 		return
 	}
 	b.mu.Lock()
+	if prev, ok := b.records[id]; ok {
+		b.recordBytes -= prev.stateBytes()
+	}
+	rec.lastUsed = b.recordUse.Add(1)
 	b.records[id] = rec
+	b.recordBytes += rec.stateBytes()
+	b.evictRecordsLocked()
 	b.mu.Unlock()
+}
+
+// evictRecordsLocked drops the least recently used records until the map fits its
+// budget. The caller holds b.mu.
+//
+// Evicting a record costs one small file read to bring it back: the record file on
+// disk is the cursor itself (its size, its next boundary, one state per consumer),
+// so the next Sync resumes from it without re-reading the log. That is why the map
+// can be bounded at all, and why the bound is about memory rather than about work.
+//
+// The scan is over every held record, which is what the budget is meant to keep
+// small. It runs only on a pass that overspent, and the fold it belongs to is
+// outside b.mu, so the cost lands on a bookkeeping path instead of on a read.
+func (b *Bus) evictRecordsLocked() {
+	if b.recordBudget < 0 || b.recordBytes <= b.recordBudget {
+		return
+	}
+	type held struct {
+		id  string
+		use uint64
+	}
+	all := make([]held, 0, len(b.records))
+	for id, rec := range b.records {
+		all = append(all, held{id: id, use: rec.lastUsed})
+	}
+	// Oldest first: the record nobody has asked for since is the one whose next
+	// file read costs the least in practice.
+	sort.Slice(all, func(i, j int) bool { return all[i].use < all[j].use })
+	for _, entry := range all {
+		if b.recordBytes <= b.recordBudget {
+			return
+		}
+		b.dropRecordLocked(entry.id)
+	}
+}
+
+// dropRecordLocked is forget with the lock already held.
+func (b *Bus) dropRecordLocked(id string) {
+	if rec, ok := b.records[id]; ok {
+		b.recordBytes -= rec.stateBytes()
+		delete(b.records, id)
+	}
+	delete(b.peekStats, id)
+	// The published snapshot shares its Values with the record it came from: it is
+	// the same []byte, not a copy. Dropping the record alone would free nothing.
+	b.latest.Delete(id)
+}
+
+// stateBytes is how much this record's folded state costs, which is what the
+// budget counts. The cursor fields are a few dozen bytes; the states are the item.
+func (r *record) stateBytes() int64 {
+	if r == nil {
+		return 0
+	}
+	var total int64
+	for _, entry := range r.Consumers {
+		total += int64(len(entry.State))
+	}
+	return total
 }
 
 func (b *Bus) forget(id string) {
 	b.mu.Lock()
-	delete(b.records, id)
-	delete(b.peekStats, id)
+	b.dropRecordLocked(id)
 	b.mu.Unlock()
-	b.latest.Delete(id)
 }
 
 // publish records what one finished pass left, for the next Peek to answer with.
+//
+// A record the budget evicted during that pass is not published: the snapshot's
+// Values are that record's states, not copies, so publishing it after the eviction
+// would put the bytes straight back and make the budget a lie. Peek then falls
+// through to the record file, which is the same answer for one file read.
 func (b *Bus) publish(snapshot Snapshot) {
 	if snapshot.SessionID == "" {
+		return
+	}
+	b.mu.Lock()
+	_, held := b.records[snapshot.SessionID]
+	b.mu.Unlock()
+	if !held {
 		return
 	}
 	// A peeked snapshot never describes work done by this call.

@@ -34,6 +34,11 @@ type record struct {
 	// CaughtUp reports that the last read reached a clean end of file.
 	CaughtUp  bool                      `json:"caughtUp,omitempty"`
 	Consumers map[string]consumerRecord `json:"consumers,omitempty"`
+
+	// lastUsed orders eviction, and is not stored: the order between the records
+	// this process happened to load is the only thing it describes, and a restart
+	// starts the map empty anyway.
+	lastUsed uint64
 }
 
 // consumerRecord is one consumer's position and state.
