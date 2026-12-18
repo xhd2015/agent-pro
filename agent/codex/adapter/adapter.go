@@ -31,10 +31,39 @@ type Adapter struct {
 	fold     sessionadapter.FoldFunc
 	mu       sync.Mutex
 	cursors  map[string]*codexsessions.ActivityCursor
+	// follows is the incremental-read state, one per session. It is separate
+	// from cursors because the two answer different questions: a cursor is how
+	// far the activity scan read, a follow is which reader answered last and
+	// where that reader left off.
+	follows map[string]*followState
+	opts    Options
 }
 
 // Source returns the agent runner source this adapter was opened for.
 func (a *Adapter) Source() sessiondata.Source { return a.src }
+
+// Options are the doors a caller owns and this adapter reads through.
+type Options struct {
+	// Wait is how an incremental read waits between probes. Nil waits on a
+	// timer; a test supplies a door that returns at once, so "a write wakes the
+	// reader" is provable without a real sleep.
+	Wait func(ctx context.Context, d time.Duration) error
+}
+
+// wait answers the wait door, defaulting to a timer bounded by ctx.
+func (o Options) wait(ctx context.Context, d time.Duration) error {
+	if o.Wait != nil {
+		return o.Wait(ctx, d)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
 
 // activityCursorsMax bounds the per-session incremental cursors one adapter
 // retains, matching the catalogue's own cursor budget.
@@ -206,6 +235,28 @@ func (a *Adapter) lastActivityAt(sessionID string) (time.Time, bool) {
 	return at, ok
 }
 
+// follow answers this session's incremental state, creating it on first use and
+// evicting the oldest entry when the map is at its cap.
+func (a *Adapter) follow(sessionID string) *followState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.follows == nil {
+		a.follows = map[string]*followState{}
+	}
+	if state, ok := a.follows[sessionID]; ok {
+		return state
+	}
+	if len(a.follows) >= activityCursorsMax {
+		for id := range a.follows {
+			delete(a.follows, id)
+			break
+		}
+	}
+	state := &followState{}
+	a.follows[sessionID] = state
+	return state
+}
+
 func (a *Adapter) cursor(sessionID string) *codexsessions.ActivityCursor {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -226,10 +277,16 @@ func (a *Adapter) cursor(sessionID string) *codexsessions.ActivityCursor {
 	return cursor
 }
 
-type factory struct{}
+type factory struct{ opts Options }
 
 // NewFactory returns the factory that opens Codex adapters.
-func NewFactory() sessionadapter.Factory { return factory{} }
+func NewFactory(opts ...Options) sessionadapter.Factory {
+	var o Options
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	return factory{opts: o}
+}
 
 func (factory) Kind() string { return RunnerKind }
 
@@ -243,12 +300,17 @@ func (factory) Consumers() []consumers.Consumer {
 // LegacyConsumers drops the old unprefixed title record once.
 func (factory) LegacyConsumers() []string { return []string{"codex-title"} }
 
-func (factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
+func (f factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
 	src = sessionadapter.NormalizeSource(src)
 	if src.Runner != RunnerKind {
 		return nil, fmt.Errorf("codex adapter cannot serve runner %q", src.Runner)
 	}
-	return &Adapter{src: src, cursors: map[string]*codexsessions.ActivityCursor{}}, nil
+	return &Adapter{
+		src:     src,
+		cursors: map[string]*codexsessions.ActivityCursor{},
+		follows: map[string]*followState{},
+		opts:    f.opts,
+	}, nil
 }
 
 // CodexTitleID is the fold that names a Codex session.

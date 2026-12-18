@@ -2,6 +2,8 @@ package adapter
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
@@ -34,5 +36,27 @@ func TestTranscriptPagingConformance(t *testing.T) {
 		Session: func(t *testing.T) string { return id },
 		Rows:    5,
 		Limit:   2,
+		Append: func(t *testing.T, sessionID string) {
+			appendRolloutLine(t, home, sessionID, 6)
+		},
 	})
+}
+
+// appendRolloutLine appends one chat row to the fixture's rollout, the way a
+// running thread writes.
+func appendRolloutLine(t *testing.T, home, sid string, n int) {
+	t.Helper()
+	path := filepath.Join(home, "sessions", "2026", "08", "01", "rollout-2026-08-01T12-00-00-"+sid+".jsonl")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := fmt.Sprintf(`{"timestamp":"2026-08-01T12:00:0%d.000Z","type":"event_msg","payload":{"type":"user_message","message":"m-%d"}}`, n, n) + "\n"
+	if _, err := f.WriteString(line); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 }

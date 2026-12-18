@@ -104,6 +104,15 @@ func (a *Adapter) appServerTranscript(ctx context.Context, sessionID string, q s
 		limit = transcriptDefaultLimit
 	}
 	direction := q.Direction.Normalize()
+	// An app-server cursor is a token this server issued, and a rollout cursor is
+	// a sequence the file reader understands. They are different address spaces:
+	// a bare number arriving here did not come from this reader, and passing it
+	// on answers a window nobody asked for -- or, worse, an error the caller
+	// reads as "this thread has no history". Refusing it lets the rollout reader
+	// answer the page instead, which is where that cursor came from.
+	if cursor := strings.TrimSpace(string(q.Cursor)); cursor != "" && isSequenceCursor(cursor) {
+		return sessiondata.Page{}, false
+	}
 	// Images are deferred: a page replaces each picture with a reference, and
 	// the bytes are read one at a time through Image. Without this a page of a
 	// thread with screenshots is a page of base64.
@@ -309,6 +318,22 @@ func codexThreadTitle(home, sessionID, threadName string) string {
 		return name
 	}
 	return strings.TrimSpace(threadName)
+}
+
+// isSequenceCursor reports whether a cursor is the rollout's spelling: digits
+// only, which is how a row's sequence is written. It is deliberately a shape test
+// and not a parse: the question is "did the file reader issue this", and the
+// app-server's tokens carry a separator that a sequence never does.
+func isSequenceCursor(cursor string) bool {
+	if cursor == "" {
+		return false
+	}
+	for _, r := range cursor {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func cursorOfSeq(seq int64) sessiondata.Cursor {
