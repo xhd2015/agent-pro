@@ -16,10 +16,6 @@ type Prompt struct {
 	// resend against the row it already committed, and a reader retires its own
 	// pending copy by the same value. Empty lets the runner mint one.
 	RequestID string
-	// Steer asks the runner to put this input into the turn that is running
-	// rather than the next one. A runner without that distinction delivers it as
-	// an ordinary message.
-	Steer bool
 	// AllowServiceStart lets the runner start its own background service when a
 	// delivery needs one (a runner whose service is its native driver). The
 	// caller's settings own the choice; a runner never reads them itself.
@@ -39,6 +35,56 @@ type PromptReceipt struct {
 	RequestID string
 	// TurnID names the turn the message went into, when the runner names turns.
 	TurnID string
+}
+
+// PromptAcceptanceStatus says what accepting one prompt produced.
+type PromptAcceptanceStatus string
+
+const (
+	// PromptAcceptancePending is a message the queue recorded; the runner has
+	// not committed a row for it yet.
+	PromptAcceptancePending PromptAcceptanceStatus = "pending"
+	// PromptAcceptanceSent is a message already committed under this RequestID:
+	// Message is the row it became, and nothing was delivered again.
+	PromptAcceptanceSent PromptAcceptanceStatus = "sent"
+)
+
+// PromptAcceptance is the answer to one accepted prompt.
+//
+// It carries the pending message the caller draws, or — when the same RequestID
+// had already become a committed row — that row. The second form is what makes
+// an accept idempotent by identity instead of by an error.
+type PromptAcceptance struct {
+	RequestID string                 `json:"requestId"`
+	Status    PromptAcceptanceStatus `json:"status"`
+	Pending   *PendingPrompt         `json:"pending,omitempty"`
+	Message   *Message               `json:"message,omitempty"`
+}
+
+// SteerStatus says what steering an already pending prompt produced.
+type SteerStatus string
+
+const (
+	// SteerSteered says the message is now on its way into the running turn.
+	SteerSteered SteerStatus = "steered"
+	// SteerAlreadySteered is the idempotent repeat: the message already sits in
+	// the running turn's next-step queue.
+	SteerAlreadySteered SteerStatus = "already-steered"
+	// SteerInProgress says a turn already claimed the message and its committed
+	// row has not landed yet. Steering has nothing left to do.
+	SteerInProgress SteerStatus = "in-progress"
+	// SteerSent says the message already became a committed row: Message is it.
+	SteerSent SteerStatus = "sent"
+)
+
+// SteerResult is the answer to steering one pending prompt by RequestID.
+type SteerResult struct {
+	RequestID string         `json:"requestId"`
+	Status    SteerStatus    `json:"status"`
+	Pending   *PendingPrompt `json:"pending,omitempty"`
+	Message   *Message       `json:"message,omitempty"`
+	// TurnID identifies the turn an in-progress message joined, when known.
+	TurnID string `json:"turnId,omitempty"`
 }
 
 // Send refusals a caller can tell apart without knowing the runner.
@@ -74,6 +120,9 @@ const (
 	// PendingPromptQueued is a prompt the runner holds in its own queue, to take
 	// at a later turn boundary.
 	PendingPromptQueued = "queued"
+	// PendingPromptSteered is a prompt the runner holds for the running turn's
+	// next step, rather than for a later turn.
+	PendingPromptSteered = "steered"
 	// PendingPromptFailed is a prompt whose delivery was refused or interrupted.
 	// Error says why in neutral words the runner adapter supplied, and Retryable
 	// says whether trying the same message again can help.
@@ -100,7 +149,8 @@ type PendingPrompt struct {
 	Images []PendingPromptImage `json:"images,omitempty"`
 	// AcceptedAt is when the queue recorded the message, in milliseconds.
 	AcceptedAt int64 `json:"acceptedAt,omitempty"`
-	// State is PendingPromptSending, PendingPromptQueued or PendingPromptFailed.
+	// State is PendingPromptSending, PendingPromptQueued, PendingPromptSteered or
+	// PendingPromptFailed.
 	State string `json:"state"`
 	// Error is why a failed prompt failed, in the neutral words the runner
 	// adapter answered with.

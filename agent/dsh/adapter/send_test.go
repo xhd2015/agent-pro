@@ -63,11 +63,10 @@ func TestDSHSendCarriesTextAndImages(t *testing.T) {
 	transport := &promptTransport{}
 	a := sendAdapter(t, transport)
 	image := []byte{0x89, 'P', 'N', 'G'}
-	receipt, err := a.Send(context.Background(), "s-1", sessiondata.Prompt{
+	receipt, err := a.SendSteer(context.Background(), "s-1", sessiondata.Prompt{
 		Text:      "  look at this  ",
 		Images:    []sessiondata.PromptImage{{Data: image, MimeType: "image/png"}},
 		RequestID: "msg-7",
-		Steer:     true,
 	})
 	if err != nil {
 		t.Fatal(err)

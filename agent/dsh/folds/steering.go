@@ -2,6 +2,7 @@ package folds
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 )
@@ -33,13 +34,19 @@ type dshSteeringState struct {
 	// that commits them. A claim whose turn never reached the message leaves them
 	// here and nothing is marked, which is the honest outcome.
 	Claimed []string `json:"claimed,omitempty"`
+	// QueuedRPCIDs remembers the prompt identity each queued message carries, so
+	// a claim can be reported by RequestID after the message left the inbox.
+	QueuedRPCIDs map[string]string `json:"queuedRpcIds,omitempty"`
+	// InFlightRPCs are the RequestIDs of messages a turn already claimed (to open
+	// its turn or to join its next step) whose committed row has not landed yet.
+	InFlightRPCs map[string]string `json:"inFlightRpcIds,omitempty"`
 }
 
 // Steering registers the steering fold.
 func Steering() consumers.Consumer {
 	return &consumers.Typed[dshSteeringState]{
 		Name:  SteeringID,
-		Ver:   1,
+		Ver:   2,
 		Watch: []string{"agent/inbox/spliced", "user/message"},
 		Apply: foldDshSteering,
 	}
@@ -55,7 +62,10 @@ func foldDshSteering(state *dshSteeringState, ev consumers.Event, _ consumers.Po
 			Start        int    `json:"start"`
 			RemovedCount int    `json:"removedCount"`
 			Inserted     []struct {
-				ID string `json:"id"`
+				ID     string `json:"id"`
+				Source struct {
+					RPCID string `json:"rpcId"`
+				} `json:"source"`
 			} `json:"inserted"`
 			Outcome string `json:"outcome"`
 		}
@@ -80,6 +90,28 @@ func foldDshSteering(state *dshSteeringState, ev consumers.Event, _ consumers.Po
 		for _, message := range splice.Inserted {
 			inserted = append(inserted, message.ID)
 		}
+		isClaim := removed > 0 && len(splice.Inserted) == 0 && splice.Outcome != "canceled"
+		if isClaim && state.InFlightRPCs == nil {
+			state.InFlightRPCs = map[string]string{}
+		}
+		for _, id := range gone {
+			if rpcID := state.QueuedRPCIDs[id]; rpcID != "" {
+				if isClaim {
+					state.InFlightRPCs[id] = rpcID
+				}
+				delete(state.QueuedRPCIDs, id)
+			}
+		}
+		for _, message := range splice.Inserted {
+			rpcID := strings.TrimSpace(message.Source.RPCID)
+			if rpcID == "" {
+				continue
+			}
+			if state.QueuedRPCIDs == nil {
+				state.QueuedRPCIDs = map[string]string{}
+			}
+			state.QueuedRPCIDs[message.ID] = rpcID
+		}
 		next := make([]string, 0, length-removed+len(inserted))
 		next = append(next, (*queue)[:start]...)
 		next = append(next, inserted...)
@@ -87,7 +119,7 @@ func foldDshSteering(state *dshSteeringState, ev consumers.Event, _ consumers.Po
 		*queue = next
 		// A claim is a removal that does not say it was a cancellation; only a
 		// next-step claim makes the message steered.
-		if splice.Target == "next-step" && removed > 0 && splice.Outcome != "canceled" {
+		if splice.Target == "next-step" && isClaim {
 			state.Claimed = append(state.Claimed, gone...)
 		}
 	case "user/message":
@@ -97,6 +129,8 @@ func foldDshSteering(state *dshSteeringState, ev consumers.Event, _ consumers.Po
 		if json.Unmarshal(ev.Data, &message) != nil || message.ID == "" {
 			return nil
 		}
+		delete(state.InFlightRPCs, message.ID)
+		delete(state.QueuedRPCIDs, message.ID)
 		for i, claimed := range state.Claimed {
 			if claimed != message.ID {
 				continue

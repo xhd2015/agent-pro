@@ -3,6 +3,7 @@ package sessionpromptqueue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,13 +20,26 @@ type fakeRunner struct {
 	mu      sync.Mutex
 	sendErr error
 	block   chan struct{}
+	started chan struct{}
 	sent    []sessiondata.Prompt
-	held    map[string]bool
+	steered []sessiondata.Prompt
+	held    map[string]sessiondata.QueueTarget
+	// committed answers FindCommitted by RequestID.
+	committed map[string]sessiondata.Message
+	// steerPending answers PendingPromptSteerer; when nil, a committed lookup is
+	// the only answer the fake has.
+	steerPending func(ctx context.Context, requestID string) (sessiondata.SteerResult, error)
 }
 
 func (f *fakeRunner) delivery() Delivery {
 	return Delivery{
 		Send: func(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error) {
+			if f.started != nil {
+				select {
+				case f.started <- struct{}{}:
+				default:
+				}
+			}
 			if f.block != nil {
 				// A runner call honors its context, as a real adapter's does.
 				select {
@@ -42,12 +56,41 @@ func (f *fakeRunner) delivery() Delivery {
 			}
 			return sessiondata.PromptReceipt{RequestID: p.RequestID}, nil
 		},
-		Held: func(ctx context.Context, sourceID, sessionID string) map[string]bool {
+		SendSteer: func(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error) {
+			f.mu.Lock()
+			f.steered = append(f.steered, p)
+			f.mu.Unlock()
+			return sessiondata.PromptReceipt{RequestID: p.RequestID}, nil
+		},
+		SteerPending: func(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.SteerResult, error) {
+			f.mu.Lock()
+			steer := f.steerPending
+			f.mu.Unlock()
+			if steer != nil {
+				return steer(ctx, requestID)
+			}
+			if msg, ok := f.committedOf(requestID); ok {
+				return sessiondata.SteerResult{RequestID: requestID, Status: sessiondata.SteerSent, Message: &msg}, nil
+			}
+			return sessiondata.SteerResult{}, sessiondata.ErrPendingPromptNotFound
+		},
+		FindCommitted: func(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.Message, bool, error) {
+			msg, ok := f.committedOf(requestID)
+			return msg, ok, nil
+		},
+		Held: func(ctx context.Context, sourceID, sessionID string) map[string]sessiondata.QueueTarget {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			return f.held
 		},
 	}
+}
+
+func (f *fakeRunner) committedOf(requestID string) (sessiondata.Message, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	msg, ok := f.committed[requestID]
+	return msg, ok
 }
 
 func (f *fakeRunner) calls() []sessiondata.Prompt {
@@ -62,7 +105,10 @@ func accept(t *testing.T, q *Queue, requestID, text string) sessiondata.PendingP
 	if err != nil {
 		t.Fatalf("Accept: %v", err)
 	}
-	return got
+	if got.Pending == nil {
+		t.Fatalf("Accept answered %+v, want a pending prompt", got)
+	}
+	return *got.Pending
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {
@@ -146,7 +192,7 @@ func TestHeldEntryReadsQueued(t *testing.T) {
 	waitFor(t, "the delivery", func() bool { return len(runner.calls()) == 1 })
 
 	runner.mu.Lock()
-	runner.held = map[string]bool{"req-1": true}
+	runner.held = map[string]sessiondata.QueueTarget{"req-1": sessiondata.QueueTargetNextTurn}
 	runner.mu.Unlock()
 	got := pendingOf(q)
 	if len(got) != 1 || got[0].State != sessiondata.PendingPromptQueued {
@@ -326,11 +372,198 @@ func TestAHungDeliveryFailsInsteadOfWedgingTheSession(t *testing.T) {
 	q.Bind(next.delivery())
 	accept(t, q, "req-2", "second")
 	waitFor(t, "the next delivery", func() bool {
-		for _, item := range pendingOf(q) {
-			if item.RequestID == "req-2" && item.State != sessiondata.PendingPromptFailed {
-				return item.State == sessiondata.PendingPromptSending
-			}
-		}
-		return false
+		st := q.session("dsh", "s-1")
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		item := st.find("req-2")
+		return item != nil && item.State == stateDelivered
 	})
+}
+
+func TestAcceptReturnsTheCommittedRowForARepeatedRequestID(t *testing.T) {
+	q := Open(t.TempDir())
+	row := sessiondata.Message{Kind: "user", Text: "hello", RequestID: "req-1", Seq: 7}
+	runner := &fakeRunner{committed: map[string]sessiondata.Message{"req-1": row}}
+	q.Bind(runner.delivery())
+
+	got, err := q.Accept(context.Background(), "dsh", "s-1", sessiondata.Prompt{RequestID: "req-1", Text: "hello"})
+	if err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	if got.Status != sessiondata.PromptAcceptanceSent || got.Message == nil || got.Message.Seq != 7 {
+		t.Fatalf("acceptance = %+v, want the committed row", got)
+	}
+	if calls := runner.calls(); len(calls) != 0 {
+		t.Fatalf("a committed request id was delivered again: %+v", calls)
+	}
+	if left := pendingOf(q); len(left) != 0 {
+		t.Fatalf("pending after a committed accept = %+v", left)
+	}
+}
+
+func TestAcceptAnswersSentFromTheCommittedTombstoneAfterRetire(t *testing.T) {
+	dir := t.TempDir()
+	q := Open(dir)
+	runner := &fakeRunner{}
+	q.Bind(runner.delivery())
+	accept(t, q, "req-1", "hello")
+	waitFor(t, "the delivery", func() bool { return len(runner.calls()) == 1 })
+
+	row := sessiondata.Message{Kind: "user", Text: "hello", RequestID: "req-1", Seq: 3}
+	if left := pendingOf(q, row); len(left) != 0 {
+		t.Fatalf("pending after commit = %+v", left)
+	}
+	again, err := q.Accept(context.Background(), "dsh", "s-1", sessiondata.Prompt{RequestID: "req-1", Text: "hello"})
+	if err != nil {
+		t.Fatalf("Accept again: %v", err)
+	}
+	if again.Status != sessiondata.PromptAcceptanceSent || again.Message == nil || again.Message.Seq != 3 {
+		t.Fatalf("repeated accept = %+v, want the committed row", again)
+	}
+	if calls := runner.calls(); len(calls) != 1 {
+		t.Fatalf("deliveries after a repeated accept = %d, want 1", len(calls))
+	}
+
+	// A fresh queue over the same spool sees the tombstone too.
+	restarted := New()
+	restarted.dir = dir
+	runner2 := &fakeRunner{}
+	restarted.Bind(runner2.delivery())
+	again, err = restarted.Accept(context.Background(), "dsh", "s-1", sessiondata.Prompt{RequestID: "req-1", Text: "hello"})
+	if err != nil {
+		t.Fatalf("Accept after restart: %v", err)
+	}
+	if again.Status != sessiondata.PromptAcceptanceSent || again.Message == nil || again.Message.Seq != 3 {
+		t.Fatalf("restarted accept = %+v, want the committed row", again)
+	}
+	if calls := runner2.calls(); len(calls) != 0 {
+		t.Fatalf("restarted queue delivered again: %+v", calls)
+	}
+}
+
+func TestAcceptSteerDeliversThroughTheSteerSender(t *testing.T) {
+	q := Open(t.TempDir())
+	runner := &fakeRunner{}
+	q.Bind(runner.delivery())
+	got, err := q.AcceptSteer(context.Background(), "dsh", "s-1", sessiondata.Prompt{RequestID: "req-1", Text: "hello"})
+	if err != nil {
+		t.Fatalf("AcceptSteer: %v", err)
+	}
+	if got.Status != sessiondata.PromptAcceptancePending || got.Pending == nil {
+		t.Fatalf("acceptance = %+v, want pending", got)
+	}
+	waitFor(t, "the steer delivery", func() bool {
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		return len(runner.steered) == 1
+	})
+	if calls := runner.calls(); len(calls) != 0 {
+		t.Fatalf("AcceptSteer used the ordinary sender: %+v", calls)
+	}
+	runner.mu.Lock()
+	runner.held = map[string]sessiondata.QueueTarget{"req-1": sessiondata.QueueTargetNextStep}
+	runner.mu.Unlock()
+	if pending := pendingOf(q); len(pending) != 1 || pending[0].State != sessiondata.PendingPromptSteered {
+		t.Fatalf("held steer reads %+v, want steered", pending)
+	}
+}
+
+func TestSteerUpgradesALocalPendingEntry(t *testing.T) {
+	q := Open(t.TempDir())
+	runner := &fakeRunner{}
+	q.Bind(runner.delivery())
+	st := q.session("dsh", "s-1")
+	st.mu.Lock()
+	st.loaded = true
+	st.entries = []*entry{{
+		RequestID:  "req-1",
+		Text:       "hello",
+		AcceptedAt: q.now(),
+		State:      statePending,
+	}}
+	st.mu.Unlock()
+
+	got, err := q.Steer(context.Background(), "dsh", "s-1", "req-1")
+	if err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	if got.Status != sessiondata.SteerSteered {
+		t.Fatalf("steer result = %+v, want steered", got)
+	}
+	waitFor(t, "the upgraded delivery", func() bool {
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		return len(runner.steered) == 1
+	})
+	if calls := runner.calls(); len(calls) != 0 {
+		t.Fatalf("an upgraded entry was delivered twice: %+v", calls)
+	}
+}
+
+func TestSteerWaitsForAnInFlightDeliveryThenSteersDeliveredEntry(t *testing.T) {
+	q := Open(t.TempDir())
+	block := make(chan struct{})
+	started := make(chan struct{}, 1)
+	runner := &fakeRunner{
+		block:   block,
+		started: started,
+		steerPending: func(ctx context.Context, requestID string) (sessiondata.SteerResult, error) {
+			return sessiondata.SteerResult{RequestID: requestID, Status: sessiondata.SteerSteered}, nil
+		},
+	}
+	q.Bind(runner.delivery())
+	accept(t, q, "req-1", "hello")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the delivery never started")
+	}
+	result := make(chan sessiondata.SteerResult, 1)
+	errs := make(chan error, 1)
+	go func() {
+		got, err := q.Steer(context.Background(), "dsh", "s-1", "req-1")
+		result <- got
+		errs <- err
+	}()
+	close(block)
+	select {
+	case got := <-result:
+		if err := <-errs; err != nil {
+			t.Fatalf("Steer: %v", err)
+		}
+		if got.Status != sessiondata.SteerSteered {
+			t.Fatalf("steer result = %+v, want steered", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Steer did not finish after the delivery")
+	}
+}
+
+func TestSteerReturnsTheCommittedRowWhenTheMessageWasAlreadySent(t *testing.T) {
+	q := Open(t.TempDir())
+	runner := &fakeRunner{}
+	q.Bind(runner.delivery())
+	accept(t, q, "req-1", "hello")
+	waitFor(t, "the delivery", func() bool { return len(runner.calls()) == 1 })
+
+	row := sessiondata.Message{Kind: "user", Text: "hello", RequestID: "req-1", Seq: 5}
+	runner.mu.Lock()
+	runner.committed = map[string]sessiondata.Message{"req-1": row}
+	runner.mu.Unlock()
+	got, err := q.Steer(context.Background(), "dsh", "s-1", "req-1")
+	if err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	if got.Status != sessiondata.SteerSent || got.Message == nil || got.Message.Seq != 5 {
+		t.Fatalf("steer result = %+v, want the committed row", got)
+	}
+}
+
+func TestSteerUnknownRequestIDIsNotFound(t *testing.T) {
+	q := Open(t.TempDir())
+	runner := &fakeRunner{}
+	q.Bind(runner.delivery())
+	if _, err := q.Steer(context.Background(), "dsh", "s-1", "nope"); !errors.Is(err, sessiondata.ErrPendingPromptNotFound) {
+		t.Fatalf("Steer error = %v, want ErrPendingPromptNotFound", err)
+	}
 }

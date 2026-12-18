@@ -168,6 +168,10 @@ type SteeringFacts struct {
 	NextTurn    []string `json:"nextTurn,omitempty"`
 	NextStep    []string `json:"nextStep,omitempty"`
 	Claimed     []string `json:"claimed,omitempty"`
+	// InFlightRPCIDs are the RequestIDs of messages a turn already claimed
+	// (opening its turn or its next step) whose committed user row has not
+	// landed yet. A steer asked in that window has nothing left to steer.
+	InFlightRPCIDs []string `json:"inFlightRpcIds,omitempty"`
 }
 
 // TouchMainWrite is one write-tool target and when the log recorded it.
@@ -182,14 +186,25 @@ type TouchMainFacts struct {
 	Writes []TouchMainWrite `json:"writes,omitempty"`
 }
 
-// QueueMessage is one pending message a runner holds for the next turn.
+// QueueTarget names which of a runner's own queues holds a pending message.
+type QueueTarget string
+
+const (
+	// QueueTargetNextTurn waits for the running turn to end.
+	QueueTargetNextTurn QueueTarget = "next-turn"
+	// QueueTargetNextStep joins the running turn at its next step boundary.
+	QueueTargetNextStep QueueTarget = "next-step"
+)
+
+// QueueMessage is one pending message a runner holds in its own queue.
 type QueueMessage struct {
-	ID     string `json:"id"`
-	Index  int    `json:"index"`
-	Text   string `json:"text,omitempty"`
-	Images int    `json:"images,omitempty"`
-	Files  int    `json:"files,omitempty"`
-	RPCID  string `json:"rpcId,omitempty"`
+	ID     string      `json:"id"`
+	Index  int         `json:"index"`
+	Target QueueTarget `json:"target,omitempty"`
+	Text   string      `json:"text,omitempty"`
+	Images int         `json:"images,omitempty"`
+	Files  int         `json:"files,omitempty"`
+	RPCID  string      `json:"rpcId,omitempty"`
 }
 
 // AgentReply is one agent sentence with the instant it was written.
@@ -201,10 +216,11 @@ type AgentReply struct {
 
 // UserRowFacts is one user message the session's fold kept.
 type UserRowFacts struct {
-	Seq   int64       `json:"seq"`
-	Text  string      `json:"text"`
-	Time  int64       `json:"time,omitempty"`
-	Reply *AgentReply `json:"reply,omitempty"`
+	Seq       int64       `json:"seq"`
+	Text      string      `json:"text"`
+	Time      int64       `json:"time,omitempty"`
+	RequestID string      `json:"requestId,omitempty"`
+	Reply     *AgentReply `json:"reply,omitempty"`
 }
 
 // UserRowsFacts is the tail of a session's user messages, oldest first.

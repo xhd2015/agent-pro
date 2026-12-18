@@ -2,12 +2,13 @@ package sessionadapter
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 // promptAdapter is one runner as the queue sees it: it delivers through Send, it
@@ -59,16 +60,20 @@ func (f *promptFactory) Open(src sessiondata.Source) (Adapter, error) {
 func TestRegistryAttachesPendingPromptsBesideTheRows(t *testing.T) {
 	adapter := &promptAdapter{block: make(chan struct{})}
 	registry, err := New(Options{
-		Sources:  []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
 		Factories: []Factory{&promptFactory{kind: "dsh", adapter: adapter}},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	pending, err := registry.AcceptPrompt(context.Background(), "dsh", "s-1", sessiondata.Prompt{RequestID: "req-1", Text: "hello"})
+	accepted, err := registry.AcceptPrompt(context.Background(), "dsh", "s-1", sessiondata.Prompt{RequestID: "req-1", Text: "hello"})
 	if err != nil {
 		t.Fatalf("AcceptPrompt: %v", err)
 	}
+	if accepted.Status != sessiondata.PromptAcceptancePending || accepted.Pending == nil {
+		t.Fatalf("accepted prompt = %+v, want pending", accepted)
+	}
+	pending := accepted.Pending
 	if pending.State != sessiondata.PendingPromptSending {
 		t.Fatalf("accepted prompt = %+v, want sending", pending)
 	}
@@ -93,7 +98,7 @@ func TestRegistryAttachesPendingPromptsBesideTheRows(t *testing.T) {
 func TestRegistryOpeningCacheKeepsTheCommittedWindowOnly(t *testing.T) {
 	adapter := &promptAdapter{}
 	registry, err := New(Options{
-		Sources:  []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
 		Factories: []Factory{&promptFactory{kind: "dsh", adapter: adapter}},
 	})
 	if err != nil {
@@ -122,7 +127,7 @@ func TestRegistryOpeningCacheKeepsTheCommittedWindowOnly(t *testing.T) {
 
 func TestRegistryPromptQueueRefusesARunnerThatCannotSend(t *testing.T) {
 	registry, err := New(Options{
-		Sources:  []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
 		Factories: []Factory{&fakeFactory{kind: "dsh"}},
 	})
 	if err != nil {
@@ -143,4 +148,136 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+type steerPromptAdapter struct {
+	*promptAdapter
+	steered   []sessiondata.Prompt
+	committed map[string]sessiondata.Message
+}
+
+func (a *steerPromptAdapter) SendSteer(ctx context.Context, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error) {
+	a.mu.Lock()
+	a.steered = append(a.steered, p)
+	a.rows = append(a.rows, sessiondata.Message{Kind: "user", Text: p.Text, RequestID: p.RequestID, Seq: int64(len(a.rows) + 1)})
+	a.mu.Unlock()
+	return sessiondata.PromptReceipt{RequestID: p.RequestID}, nil
+}
+
+func (a *steerPromptAdapter) SteerPending(ctx context.Context, sessionID, requestID string) (sessiondata.SteerResult, error) {
+	a.mu.Lock()
+	msg, ok := a.committed[requestID]
+	a.mu.Unlock()
+	if ok {
+		return sessiondata.SteerResult{RequestID: requestID, Status: sessiondata.SteerSent, Message: &msg}, nil
+	}
+	return sessiondata.SteerResult{RequestID: requestID, Status: sessiondata.SteerSteered}, nil
+}
+
+func (a *steerPromptAdapter) FindCommittedPrompt(ctx context.Context, sessionID, requestID string) (sessiondata.Message, bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	msg, ok := a.committed[requestID]
+	return msg, ok, nil
+}
+
+type steerPromptFactory struct {
+	kind    string
+	adapter *steerPromptAdapter
+}
+
+func (f *steerPromptFactory) Kind() string { return f.kind }
+func (f *steerPromptFactory) Open(src sessiondata.Source) (Adapter, error) {
+	f.adapter.promptAdapter.src = src
+	return f.adapter, nil
+}
+
+func TestPromptCapabilitiesDeriveFromAdapterInterfaces(t *testing.T) {
+	plain := PromptCapabilitiesOf(&promptAdapter{})
+	if !plain.Send || plain.SendSteer || plain.SteerPending {
+		t.Fatalf("plain adapter capabilities = %+v, want send only", plain)
+	}
+	full := PromptCapabilitiesOf(&steerPromptAdapter{promptAdapter: &promptAdapter{}})
+	if !full.Send || !full.SendSteer || !full.SteerPending {
+		t.Fatalf("steer adapter capabilities = %+v, want all three", full)
+	}
+}
+
+func TestAcceptSteerPromptRefusesAnAdapterWithoutTheInterface(t *testing.T) {
+	registry, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Factories: []Factory{&promptFactory{kind: "dsh", adapter: &promptAdapter{}}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := registry.AcceptSteerPrompt(context.Background(), "dsh", "s-1", sessiondata.Prompt{RequestID: "req-1", Text: "hello"}); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("AcceptSteerPrompt error = %v, want ErrUnsupportedRunner", err)
+	}
+	pending, err := registry.PendingPrompts(context.Background(), "dsh", "s-1")
+	if err != nil {
+		t.Fatalf("PendingPrompts: %v", err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("a refused steer still recorded a pending prompt: %+v", pending)
+	}
+	if _, err := registry.SteerPrompt(context.Background(), "dsh", "s-1", "req-1"); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("SteerPrompt error = %v, want ErrUnsupportedRunner", err)
+	}
+	caps, err := registry.PromptCapabilities("dsh")
+	if err != nil {
+		t.Fatalf("PromptCapabilities: %v", err)
+	}
+	if caps.SendSteer || caps.SteerPending || !caps.Send {
+		t.Fatalf("capabilities = %+v, want send only", caps)
+	}
+}
+
+func TestRegistryAcceptSteerPromptAndSteerPromptUseTheInterface(t *testing.T) {
+	adapter := &steerPromptAdapter{promptAdapter: &promptAdapter{}}
+	registry, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Factories: []Factory{&steerPromptFactory{kind: "dsh", adapter: adapter}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	caps, err := registry.PromptCapabilities("dsh")
+	if err != nil {
+		t.Fatalf("PromptCapabilities: %v", err)
+	}
+	if !caps.SendSteer || !caps.SteerPending {
+		t.Fatalf("capabilities = %+v, want send steer and steer pending", caps)
+	}
+	accepted, err := registry.AcceptSteerPrompt(context.Background(), "dsh", "s-1", sessiondata.Prompt{RequestID: "req-1", Text: "hello"})
+	if err != nil {
+		t.Fatalf("AcceptSteerPrompt: %v", err)
+	}
+	if accepted.Status != sessiondata.PromptAcceptancePending || accepted.Pending == nil {
+		t.Fatalf("acceptance = %+v, want pending", accepted)
+	}
+	waitUntil(t, "the steer delivery", func() bool {
+		adapter.mu.Lock()
+		defer adapter.mu.Unlock()
+		return len(adapter.steered) == 1
+	})
+	steered, err := registry.SteerPrompt(context.Background(), "dsh", "s-1", "req-1")
+	if err != nil {
+		t.Fatalf("SteerPrompt: %v", err)
+	}
+	if steered.Status != sessiondata.SteerSteered {
+		t.Fatalf("SteerPrompt = %+v, want steered", steered)
+	}
+
+	row := sessiondata.Message{Kind: "user", Text: "hello", RequestID: "req-1", Seq: 9}
+	adapter.mu.Lock()
+	adapter.committed = map[string]sessiondata.Message{"req-1": row}
+	adapter.mu.Unlock()
+	sent, err := registry.SteerPrompt(context.Background(), "dsh", "s-1", "req-1")
+	if err != nil {
+		t.Fatalf("SteerPrompt after commit: %v", err)
+	}
+	if sent.Status != sessiondata.SteerSent || sent.Message == nil || sent.Message.Seq != 9 {
+		t.Fatalf("SteerPrompt after commit = %+v, want the committed row", sent)
+	}
 }

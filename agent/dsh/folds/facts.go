@@ -2,6 +2,7 @@ package folds
 
 import (
 	"encoding/json"
+	"strings"
 
 	dshsession "github.com/xhd2015/deepseek-harness-go/session"
 
@@ -67,11 +68,18 @@ func Facts(snap sessiondata.FoldSnapshot) sessiondata.SessionFacts {
 	}
 	var steering dshSteeringState
 	if ValueOf(snap, SteeringID, &steering) {
+		inFlight := make([]string, 0, len(steering.InFlightRPCs))
+		for _, rpcID := range steering.InFlightRPCs {
+			if strings.TrimSpace(rpcID) != "" {
+				inFlight = append(inFlight, rpcID)
+			}
+		}
 		facts.Steering = &sessiondata.SteeringFacts{
-			SteeredSeqs: steering.SteeredSeqs,
-			NextTurn:    steering.NextTurn,
-			NextStep:    steering.NextStep,
-			Claimed:     steering.Claimed,
+			SteeredSeqs:    steering.SteeredSeqs,
+			NextTurn:       steering.NextTurn,
+			NextStep:       steering.NextStep,
+			Claimed:        steering.Claimed,
+			InFlightRPCIDs: inFlight,
 		}
 	}
 	var touch touchMainState
@@ -145,9 +153,10 @@ func permissionFactsOf(snap sessiondata.FoldSnapshot) *sessiondata.PermissionFac
 	return out
 }
 
-// queueFactsOf projects the pending next-turn queue. An invalid splice is the
-// whole queue being unknown, which is not the same as an empty queue: the caller
-// is told so rather than shown zero rows.
+// queueFactsOf projects the runner's two pending queues, each row naming the
+// queue it sits in. An invalid splice is the whole queue being unknown, which is
+// not the same as an empty queue: the caller is told so rather than shown zero
+// rows.
 func queueFactsOf(snap sessiondata.FoldSnapshot) ([]sessiondata.QueueMessage, bool) {
 	raw, present := snap.Values[consumers.InboxID]
 	if !present || len(raw) == 0 {
@@ -157,10 +166,17 @@ func queueFactsOf(snap sessiondata.FoldSnapshot) ([]sessiondata.QueueMessage, bo
 	if ValueOf(snap, consumers.InboxID, &inbox) && inbox.Invalid {
 		return nil, false
 	}
-	out := make([]sessiondata.QueueMessage, 0, len(inbox.NextTurn))
+	out := make([]sessiondata.QueueMessage, 0, len(inbox.NextTurn)+len(inbox.NextStep))
 	for i, row := range inbox.NextTurn {
 		out = append(out, sessiondata.QueueMessage{
-			ID: row.ID, Index: i + 1, Text: row.Text, Images: row.Images, Files: row.Files, RPCID: row.RPCID,
+			ID: row.ID, Index: i + 1, Target: sessiondata.QueueTargetNextTurn,
+			Text: row.Text, Images: row.Images, Files: row.Files, RPCID: row.RPCID,
+		})
+	}
+	for i, row := range inbox.NextStep {
+		out = append(out, sessiondata.QueueMessage{
+			ID: row.ID, Index: i + 1, Target: sessiondata.QueueTargetNextStep,
+			Text: row.Text, Images: row.Images, Files: row.Files, RPCID: row.RPCID,
 		})
 	}
 	return out, true
@@ -176,7 +192,7 @@ func UserRowsOf(snap sessiondata.FoldSnapshot) *sessiondata.UserRowsFacts {
 	}
 	projected := &sessiondata.UserRowsFacts{Last: rows.Last, Total: rows.Total}
 	for _, row := range rows.Rows {
-		out := sessiondata.UserRowFacts{Seq: row.Seq, Text: row.Text, Time: row.Time}
+		out := sessiondata.UserRowFacts{Seq: row.Seq, Text: row.Text, Time: row.Time, RequestID: row.RequestID}
 		if row.Reply != nil {
 			out.Reply = &sessiondata.AgentReply{Seq: row.Reply.Seq, Text: row.Reply.Text, Time: row.Reply.Time}
 		}

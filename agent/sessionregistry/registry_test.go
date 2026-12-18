@@ -14,6 +14,7 @@ import (
 	dshconsumers "github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 )
 
 // codexHome lays one Codex session out where the adapter's Find expects it.
@@ -302,6 +303,15 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	}
 	if unknown := CapsForRunner("execlaude"); unknown.List {
 		t.Fatalf("unknown runner advertises %+v", unknown)
+	}
+}
+
+func TestCapabilitiesOverlayPromptInterfaces(t *testing.T) {
+	caps := Capabilities{List: true, Send: true}.WithPromptCapabilities(sessionadapter.PromptCapabilities{
+		Send: true, SendSteer: true, SteerPending: false,
+	})
+	if !caps.List || !caps.Send || !caps.SendSteer || caps.SteerPending {
+		t.Fatalf("overlaid caps = %+v", caps)
 	}
 }
 

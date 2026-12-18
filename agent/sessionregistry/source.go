@@ -18,6 +18,7 @@ import (
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 )
 
 // ErrUnsupported reports a runner this build has no adapter for yet. It is a
@@ -80,6 +81,15 @@ type Capabilities struct {
 	// be a terminal that can only be typed into); that per-session refusal comes
 	// back from the send itself, and this is only "can carry one at all".
 	SendImages bool
+	// SendSteer reports whether the adapter implements PromptSteerSender: a
+	// message can ask to join the running turn at its next opportunity. A runner
+	// that does not implement the interface is statically unsupported; there is
+	// no runtime mode that silently degrades it to an ordinary send.
+	SendSteer bool
+	// SteerPending reports whether the adapter implements PendingPromptSteerer:
+	// a message already queued for a next turn can be steered into the running
+	// one, and an already committed one answers its row.
+	SteerPending bool
 	// Command reports whether a slash command can be run in a session.
 	Command bool
 	// Swap reports whether a thread can be pointed at another session.
@@ -109,6 +119,17 @@ type Capabilities struct {
 	// transcript while its embeddable view is temporarily absent, instead of
 	// answering both questions with one empty string.
 	Web bool
+}
+
+// WithPromptCapabilities overlays the prompt capabilities one adapter's
+// interface set answers. The static per-runner table stays the fallback for
+// runners with no adapter instance in hand; a caller holding one derives these
+// bits from the interfaces it implements rather than from its name.
+func (c Capabilities) WithPromptCapabilities(p sessionadapter.PromptCapabilities) Capabilities {
+	c.Send = p.Send
+	c.SendSteer = p.SendSteer
+	c.SteerPending = p.SteerPending
+	return c
 }
 
 // capabilitiesFor is the whole per-runner difference the UI is allowed to see.

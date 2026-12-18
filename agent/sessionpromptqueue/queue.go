@@ -43,10 +43,20 @@ type Delivery struct {
 	// Send delivers one entry into the runner that owns the session. It is
 	// PromptSender.Send, whatever the runner's protocol is.
 	Send func(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error)
-	// Held names the request ids the runner currently holds in its own queue.
-	// Nil, or a nil answer, is "this runner has no queue of its own": its entries
-	// stay sending until the committed row retires them.
-	Held func(ctx context.Context, sourceID, sessionID string) map[string]bool
+	// SendSteer delivers one entry under the runner's send-and-steer
+	// capability. Nil means the adapter does not implement PromptSteerSender.
+	SendSteer func(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error)
+	// SteerPending answers one queued message steered by RequestID. Nil means
+	// the adapter does not implement PendingPromptSteerer.
+	SteerPending func(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.SteerResult, error)
+	// FindCommitted answers the committed row a RequestID already became. Nil
+	// means the adapter does not implement CommittedPromptFinder.
+	FindCommitted func(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.Message, bool, error)
+	// Held names the request ids the runner currently holds in its own queue,
+	// with the queue each one sits in. Nil, or a nil answer, is "this runner has
+	// no queue of its own": its entries stay sending until the committed row
+	// retires them.
+	Held func(ctx context.Context, sourceID, sessionID string) map[string]sessiondata.QueueTarget
 }
 
 // Internal entry states. The public words a caller paints are in
@@ -66,6 +76,9 @@ const (
 	// failedRetain is how long a failed entry stays on screen for a retry. After
 	// that the transcript's own record is the only account of it.
 	failedRetain = 24 * time.Hour
+	// committedRetain is how long a committed tombstone stays available to keep
+	// a repeated accept or steer idempotent without consulting the runner.
+	committedRetain = 24 * time.Hour
 )
 
 // deliveryTimeout bounds one delivery's hand-over to the runner.
@@ -103,6 +116,23 @@ type sessionFile struct {
 	Entries []*entry `json:"entries"`
 }
 
+// committedEntry remembers one RequestID that already became a committed row.
+//
+// It lives in its own file beside prompts.json: an older build reads only
+// prompts.json, so an upgrade that adds this record cannot change what a
+// previous process sees.
+type committedEntry struct {
+	RequestID   string              `json:"requestId"`
+	Message     sessiondata.Message `json:"message"`
+	CommittedAt time.Time           `json:"committedAt"`
+}
+
+type committedFile struct {
+	Source  string            `json:"source"`
+	Session string            `json:"session"`
+	Entries []*committedEntry `json:"entries"`
+}
+
 // Queue is the durable per-session prompt queue of one spool directory.
 //
 // The zero value is not usable: get one from Open (shared per directory, which
@@ -129,6 +159,11 @@ type sessionState struct {
 	loaded  bool
 	running bool
 	entries []*entry
+	// committed holds the RequestIDs already retired as committed rows.
+	committed []*committedEntry
+	// wait is the channel a Steer waits on while its entry is delivering. It is
+	// closed and replaced on every state transition.
+	wait chan struct{}
 	// images holds the bytes of the entries this process accepted, so a delivery
 	// and a preview read do not re-read the spool: the queue has them already,
 	// and a caller with no spool directory keeps them here and nowhere else.
@@ -186,35 +221,94 @@ func (q *Queue) bindDelivery() (Delivery, bool) {
 //
 // It is the whole of a send's synchronous work: nothing here reaches the runner.
 // A second accept under the same request id answers the entry the first made,
-// which is what makes a retry of the HTTP call safe.
-func (q *Queue) Accept(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PendingPrompt, error) {
+// and a request id that already became a committed row answers that row, which
+// is what makes a retry of the HTTP call safe without delivering twice.
+func (q *Queue) Accept(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptAcceptance, error) {
+	return q.accept(ctx, sourceID, sessionID, p, false)
+}
+
+// AcceptSteer is Accept for a send-and-steer prompt.
+func (q *Queue) AcceptSteer(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptAcceptance, error) {
+	return q.accept(ctx, sourceID, sessionID, p, true)
+}
+
+func (q *Queue) accept(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt, steer bool) (sessiondata.PromptAcceptance, error) {
 	sourceID = strings.TrimSpace(sourceID)
 	sessionID = strings.TrimSpace(sessionID)
 	if sourceID == "" || sessionID == "" {
-		return sessiondata.PendingPrompt{}, fmt.Errorf("source and session are required")
+		return sessiondata.PromptAcceptance{}, fmt.Errorf("source and session are required")
 	}
 	if err := ctx.Err(); err != nil {
-		return sessiondata.PendingPrompt{}, err
+		return sessiondata.PromptAcceptance{}, err
 	}
 	requestID := strings.TrimSpace(p.RequestID)
 	if requestID == "" {
 		requestID = uuid.NewString()
 	}
 	if strings.TrimSpace(p.Text) == "" && len(p.Images) == 0 {
-		return sessiondata.PendingPrompt{}, fmt.Errorf("text or an image is required")
+		return sessiondata.PromptAcceptance{}, fmt.Errorf("text or an image is required")
 	}
 	st := q.session(sourceID, sessionID)
 	st.mu.Lock()
 	q.loadLocked(st)
 	if existing := st.find(requestID); existing != nil {
-		out := q.pendingView(existing, nil)
+		held := q.held(ctx, sourceID, sessionID)
+		out := q.pendingAcceptance(existing, held)
 		st.mu.Unlock()
 		return out, nil
+	}
+	if tomb, ok := st.findCommittedLocked(requestID); ok {
+		msg := tomb.Message
+		st.mu.Unlock()
+		return sessiondata.PromptAcceptance{
+			RequestID: requestID,
+			Status:    sessiondata.PromptAcceptanceSent,
+			Message:   &msg,
+		}, nil
+	}
+	st.mu.Unlock()
+
+	// The pending entry has retired since a previous accept (or never existed in
+	// this process): ask the runner whether the identity already became a row
+	// before starting a second delivery.
+	if msg, ok := q.lookupCommitted(ctx, sourceID, sessionID, requestID); ok {
+		st.mu.Lock()
+		q.loadLocked(st)
+		if existing := st.find(requestID); existing != nil {
+			held := q.held(ctx, sourceID, sessionID)
+			out := q.pendingAcceptance(existing, held)
+			st.mu.Unlock()
+			return out, nil
+		}
+		q.recordCommittedLocked(st, requestID, msg)
+		q.saveLocked(st)
+		st.mu.Unlock()
+		return sessiondata.PromptAcceptance{
+			RequestID: requestID,
+			Status:    sessiondata.PromptAcceptanceSent,
+			Message:   &msg,
+		}, nil
+	}
+
+	// Record the entry under the session lock, rechecking in case another
+	// accept raced the lookup above.
+	st.mu.Lock()
+	q.loadLocked(st)
+	if existing := st.find(requestID); existing != nil {
+		held := q.held(ctx, sourceID, sessionID)
+		out := q.pendingAcceptance(existing, held)
+		st.mu.Unlock()
+		return out, nil
+	}
+	if tomb, ok := st.findCommittedLocked(requestID); ok {
+		msg := tomb.Message
+		st.mu.Unlock()
+		return sessiondata.PromptAcceptance{RequestID: requestID, Status: sessiondata.PromptAcceptanceSent, Message: &msg}, nil
 	}
 	record := &entry{
 		RequestID:         requestID,
 		Text:              p.Text,
-		Steer:             p.Steer,
+		Steer:             steer,
 		AllowServiceStart: p.AllowServiceStart,
 		AcceptedAt:        q.now(),
 		State:             statePending,
@@ -224,7 +318,7 @@ func (q *Queue) Accept(ctx context.Context, sourceID, sessionID string, p sessio
 		if q.dir != "" {
 			if err := q.writeImage(sourceID, sessionID, requestID, i, image.Data); err != nil {
 				st.mu.Unlock()
-				return sessiondata.PendingPrompt{}, fmt.Errorf("record the image: %w", err)
+				return sessiondata.PromptAcceptance{}, fmt.Errorf("record the image: %w", err)
 			}
 		}
 	}
@@ -240,10 +334,172 @@ func (q *Queue) Accept(ctx context.Context, sourceID, sessionID string, p sessio
 	}
 	st.entries = append(st.entries, record)
 	q.saveLocked(st)
-	out := q.pendingView(record, nil)
+	out := q.pendingAcceptance(record, nil)
 	st.mu.Unlock()
 	q.kick(st)
 	return out, nil
+}
+
+// Steer promotes a message already waiting for a next turn into the running
+// turn, addressed by the caller's RequestID. A message already delivered goes
+// through the runner's own PendingPromptSteerer; one that already became a row
+// answers that row. The answer is a result: an already-steered or already-sent
+// message is a successful idempotent repeat, not an error.
+func (q *Queue) Steer(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.SteerResult, error) {
+	sourceID = strings.TrimSpace(sourceID)
+	sessionID = strings.TrimSpace(sessionID)
+	requestID = strings.TrimSpace(requestID)
+	if sourceID == "" || sessionID == "" {
+		return sessiondata.SteerResult{}, fmt.Errorf("source and session are required")
+	}
+	if requestID == "" {
+		return sessiondata.SteerResult{}, fmt.Errorf("requestId is required")
+	}
+	st := q.session(sourceID, sessionID)
+	for {
+		if err := ctx.Err(); err != nil {
+			return sessiondata.SteerResult{}, err
+		}
+		st.mu.Lock()
+		q.loadLocked(st)
+		item := st.find(requestID)
+		if item == nil {
+			if tomb, ok := st.findCommittedLocked(requestID); ok {
+				msg := tomb.Message
+				st.mu.Unlock()
+				return sessiondata.SteerResult{RequestID: requestID, Status: sessiondata.SteerSent, Message: &msg}, nil
+			}
+			st.mu.Unlock()
+			if msg, ok := q.lookupCommitted(ctx, sourceID, sessionID, requestID); ok {
+				q.finishCommitted(sourceID, sessionID, requestID, msg)
+				return sessiondata.SteerResult{RequestID: requestID, Status: sessiondata.SteerSent, Message: &msg}, nil
+			}
+			return sessiondata.SteerResult{}, fmt.Errorf("%w: %s", sessiondata.ErrPendingPromptNotFound, requestID)
+		}
+		switch item.State {
+		case statePending:
+			changed := false
+			if !item.Steer {
+				item.Steer = true
+				q.saveLocked(st)
+				changed = true
+			}
+			pv := q.pendingView(item, nil)
+			pv.State = sessiondata.PendingPromptSteered
+			status := sessiondata.SteerSteered
+			if !changed {
+				status = sessiondata.SteerAlreadySteered
+			}
+			st.mu.Unlock()
+			if changed {
+				q.kick(st)
+			}
+			return sessiondata.SteerResult{RequestID: requestID, Status: status, Pending: &pv}, nil
+		case stateDelivering:
+			wait := st.changeChanLocked()
+			st.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return sessiondata.SteerResult{}, ctx.Err()
+			}
+		case stateDelivered:
+			st.mu.Unlock()
+			return q.steerDelivered(ctx, sourceID, sessionID, requestID)
+		case stateFailed:
+			errText := item.Error
+			st.mu.Unlock()
+			return sessiondata.SteerResult{}, fmt.Errorf("the prompt failed and cannot be steered: %s", errText)
+		default:
+			st.mu.Unlock()
+			return sessiondata.SteerResult{}, fmt.Errorf("the prompt is in an unknown state")
+		}
+	}
+}
+
+func (q *Queue) steerDelivered(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.SteerResult, error) {
+	if msg, ok := q.lookupCommitted(ctx, sourceID, sessionID, requestID); ok {
+		q.finishCommitted(sourceID, sessionID, requestID, msg)
+		return sessiondata.SteerResult{RequestID: requestID, Status: sessiondata.SteerSent, Message: &msg}, nil
+	}
+	delivery, ok := q.bindDelivery()
+	if !ok {
+		return sessiondata.SteerResult{}, fmt.Errorf("the prompt queue has no delivery bound")
+	}
+	if delivery.SteerPending == nil {
+		return sessiondata.SteerResult{}, fmt.Errorf("%w: %s", sessiondata.ErrPendingPromptNotFound, requestID)
+	}
+	result, err := delivery.SteerPending(ctx, sourceID, sessionID, requestID)
+	if err != nil {
+		return sessiondata.SteerResult{}, err
+	}
+	if result.RequestID == "" {
+		result.RequestID = requestID
+	}
+	switch result.Status {
+	case sessiondata.SteerSteered, sessiondata.SteerAlreadySteered, sessiondata.SteerInProgress:
+		q.markSteer(sourceID, sessionID, requestID)
+	}
+	if result.Status == sessiondata.SteerSent {
+		if result.Message != nil {
+			q.finishCommitted(sourceID, sessionID, requestID, *result.Message)
+		} else if msg, ok := q.lookupCommitted(ctx, sourceID, sessionID, requestID); ok {
+			result.Message = &msg
+			q.finishCommitted(sourceID, sessionID, requestID, msg)
+		}
+	}
+	return result, nil
+}
+
+func (q *Queue) markSteer(sourceID, sessionID, requestID string) {
+	st := q.session(sourceID, sessionID)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	q.loadLocked(st)
+	if item := st.find(requestID); item != nil && !item.Steer {
+		item.Steer = true
+		q.saveLocked(st)
+	}
+}
+
+func (q *Queue) finishCommitted(sourceID, sessionID, requestID string, msg sessiondata.Message) {
+	st := q.session(sourceID, sessionID)
+	st.mu.Lock()
+	q.loadLocked(st)
+	q.recordCommittedLocked(st, requestID, msg)
+	kept := make([]*entry, 0, len(st.entries))
+	for _, item := range st.entries {
+		if item.RequestID == requestID {
+			q.discardImagesLocked(st, requestID)
+			continue
+		}
+		kept = append(kept, item)
+	}
+	st.entries = kept
+	q.saveLocked(st)
+	st.mu.Unlock()
+}
+
+func (q *Queue) pendingAcceptance(item *entry, held map[string]sessiondata.QueueTarget) sessiondata.PromptAcceptance {
+	pv := q.pendingView(item, held)
+	return sessiondata.PromptAcceptance{
+		RequestID: item.RequestID,
+		Status:    sessiondata.PromptAcceptancePending,
+		Pending:   &pv,
+	}
+}
+
+func (q *Queue) lookupCommitted(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.Message, bool) {
+	delivery, ok := q.bindDelivery()
+	if !ok || delivery.FindCommitted == nil {
+		return sessiondata.Message{}, false
+	}
+	msg, ok, err := delivery.FindCommitted(ctx, sourceID, sessionID, requestID)
+	if err != nil || !ok {
+		return sessiondata.Message{}, false
+	}
+	return msg, true
 }
 
 // Pending answers the session's uncommitted messages, retiring whatever the
@@ -391,9 +647,9 @@ func (q *Queue) work(st *sessionState) {
 		prompt := sessiondata.Prompt{
 			Text:              next.Text,
 			RequestID:         next.RequestID,
-			Steer:             next.Steer,
 			AllowServiceStart: next.AllowServiceStart,
 		}
+		steerDelivery := next.Steer
 		images := len(next.Images)
 		st.mu.Unlock()
 
@@ -409,6 +665,17 @@ func (q *Queue) work(st *sessionState) {
 		var err error
 		if !ok {
 			err = fmt.Errorf("the prompt queue has no delivery bound")
+		} else if steerDelivery {
+			if delivery.SendSteer == nil {
+				err = fmt.Errorf("the prompt queue has no steer delivery bound")
+			} else {
+				sendCtx, cancel := context.WithTimeout(context.Background(), deliveryTimeout)
+				_, err = delivery.SendSteer(sendCtx, st.sourceID, st.sessionID, prompt)
+				cancel()
+				if errors.Is(err, context.DeadlineExceeded) {
+					err = fmt.Errorf("the runner did not take the message within %s", deliveryTimeout)
+				}
+			}
 		} else {
 			sendCtx, cancel := context.WithTimeout(context.Background(), deliveryTimeout)
 			_, err = delivery.Send(sendCtx, st.sourceID, st.sessionID, prompt)
@@ -462,30 +729,31 @@ func (q *Queue) retireLocked(st *sessionState, committed []sessiondata.Message) 
 	if len(st.entries) == 0 {
 		return false
 	}
-	byRequest := map[string]bool{}
-	var anonymous []int64
+	byRequest := map[string]sessiondata.Message{}
+	var anonymous []sessiondata.Message
 	for _, row := range committed {
 		if row.Kind != "user" {
 			continue
 		}
 		if id := strings.TrimSpace(row.RequestID); id != "" {
-			byRequest[id] = true
+			byRequest[id] = row
 			continue
 		}
 		if row.Time > 0 {
-			anonymous = append(anonymous, row.Time)
+			anonymous = append(anonymous, row)
 		}
 	}
 	if len(byRequest) == 0 && len(anonymous) == 0 {
 		return false
 	}
-	sort.Slice(anonymous, func(i, j int) bool { return anonymous[i] < anonymous[j] })
+	sort.Slice(anonymous, func(i, j int) bool { return anonymous[i].Time < anonymous[j].Time })
 	used := make([]bool, len(anonymous))
 	changed := false
 	kept := make([]*entry, 0, len(st.entries))
 	for _, item := range st.entries {
-		if byRequest[item.RequestID] {
+		if row, ok := byRequest[item.RequestID]; ok {
 			changed = true
+			q.recordCommittedLocked(st, item.RequestID, row)
 			q.discardImagesLocked(st, item.RequestID)
 			continue
 		}
@@ -494,6 +762,7 @@ func (q *Queue) retireLocked(st *sessionState, committed []sessiondata.Message) 
 			if pair := firstRowAfter(anonymous, used, accepted); pair >= 0 {
 				used[pair] = true
 				changed = true
+				q.recordCommittedLocked(st, item.RequestID, anonymous[pair])
 				q.discardImagesLocked(st, item.RequestID)
 				continue
 			}
@@ -504,9 +773,9 @@ func (q *Queue) retireLocked(st *sessionState, committed []sessiondata.Message) 
 	return changed
 }
 
-func firstRowAfter(rows []int64, used []bool, at int64) int {
+func firstRowAfter(rows []sessiondata.Message, used []bool, at int64) int {
 	for i, row := range rows {
-		if used[i] || row < at {
+		if used[i] || row.Time < at {
 			continue
 		}
 		return i
@@ -550,21 +819,30 @@ func (q *Queue) pruneLocked(st *sessionState) bool {
 		kept = append(kept, item)
 	}
 	st.entries = kept
+	committed := make([]*committedEntry, 0, len(st.committed))
+	for _, entry := range st.committed {
+		if entry.CommittedAt.IsZero() || now.Sub(entry.CommittedAt) <= committedRetain {
+			committed = append(committed, entry)
+			continue
+		}
+		changed = true
+	}
+	st.committed = committed
 	return changed
 }
 
-func (q *Queue) pendingView(item *entry, held map[string]bool) sessiondata.PendingPrompt {
+func (q *Queue) pendingView(item *entry, held map[string]sessiondata.QueueTarget) sessiondata.PendingPrompt {
 	state := sessiondata.PendingPromptSending
 	switch item.State {
 	case stateFailed:
 		state = sessiondata.PendingPromptFailed
 	case stateDelivered:
-		if held[item.RequestID] {
-			state = sessiondata.PendingPromptQueued
+		if target, ok := held[item.RequestID]; ok {
+			state = pendingHeldState(target)
 		}
 	default:
-		if held[item.RequestID] {
-			state = sessiondata.PendingPromptQueued
+		if target, ok := held[item.RequestID]; ok {
+			state = pendingHeldState(target)
 		}
 	}
 	out := sessiondata.PendingPrompt{
@@ -587,7 +865,14 @@ func (q *Queue) pendingView(item *entry, held map[string]bool) sessiondata.Pendi
 	return out
 }
 
-func (q *Queue) held(ctx context.Context, sourceID, sessionID string) map[string]bool {
+func pendingHeldState(target sessiondata.QueueTarget) string {
+	if target == sessiondata.QueueTargetNextStep {
+		return sessiondata.PendingPromptSteered
+	}
+	return sessiondata.PendingPromptQueued
+}
+
+func (q *Queue) held(ctx context.Context, sourceID, sessionID string) map[string]sessiondata.QueueTarget {
 	delivery, ok := q.bindDelivery()
 	if !ok || delivery.Held == nil {
 		return nil
@@ -683,6 +968,29 @@ func (st *sessionState) find(requestID string) *entry {
 	return nil
 }
 
+func (st *sessionState) findCommittedLocked(requestID string) (*committedEntry, bool) {
+	for _, item := range st.committed {
+		if item.RequestID == requestID {
+			return item, true
+		}
+	}
+	return nil, false
+}
+
+func (st *sessionState) changeChanLocked() <-chan struct{} {
+	if st.wait == nil {
+		st.wait = make(chan struct{})
+	}
+	return st.wait
+}
+
+func (st *sessionState) notifyLocked() {
+	if st.wait != nil {
+		close(st.wait)
+		st.wait = nil
+	}
+}
+
 func (q *Queue) loadLocked(st *sessionState) {
 	if st.loaded {
 		return
@@ -692,13 +1000,17 @@ func (q *Queue) loadLocked(st *sessionState) {
 		return
 	}
 	file, err := q.readSessionFile(q.sessionDir(st.sourceID, st.sessionID))
-	if err != nil || file == nil {
-		return
+	if err == nil && file != nil {
+		st.entries = file.Entries
 	}
-	st.entries = file.Entries
+	committed, err := q.readCommittedFile(q.sessionDir(st.sourceID, st.sessionID))
+	if err == nil && committed != nil {
+		st.committed = committed.Entries
+	}
 }
 
 func (q *Queue) saveLocked(st *sessionState) {
+	st.notifyLocked()
 	if q.dir == "" {
 		return
 	}
@@ -706,16 +1018,45 @@ func (q *Queue) saveLocked(st *sessionState) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
 	}
-	file := sessionFile{Source: st.sourceID, Session: st.sessionID, Entries: st.entries}
-	data, err := json.Marshal(file)
+	q.writeJSONFile(dir, "prompts.json", sessionFile{
+		Source: st.sourceID, Session: st.sessionID, Entries: st.entries,
+	})
+	if len(st.committed) > 0 {
+		q.writeJSONFile(dir, "committed.json", committedFile{
+			Source: st.sourceID, Session: st.sessionID, Entries: st.committed,
+		})
+	} else {
+		_ = os.Remove(filepath.Join(dir, "committed.json"))
+	}
+}
+
+func (q *Queue) writeJSONFile(dir, name string, value any) {
+	data, err := json.Marshal(value)
 	if err != nil {
 		return
 	}
-	tmp := filepath.Join(dir, "prompts.json.tmp")
+	tmp := filepath.Join(dir, name+".tmp")
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return
 	}
-	_ = os.Rename(tmp, filepath.Join(dir, "prompts.json"))
+	_ = os.Rename(tmp, filepath.Join(dir, name))
+}
+
+func (q *Queue) recordCommittedLocked(st *sessionState, requestID string, msg sessiondata.Message) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return
+	}
+	if existing, ok := st.findCommittedLocked(requestID); ok {
+		existing.Message = msg
+		existing.CommittedAt = q.now()
+		return
+	}
+	st.committed = append(st.committed, &committedEntry{
+		RequestID:   requestID,
+		Message:     msg,
+		CommittedAt: q.now(),
+	})
 }
 
 func (q *Queue) readSessionFile(dir string) (*sessionFile, error) {
@@ -727,6 +1068,21 @@ func (q *Queue) readSessionFile(dir string) (*sessionFile, error) {
 		return nil, err
 	}
 	var file sessionFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, err
+	}
+	return &file, nil
+}
+
+func (q *Queue) readCommittedFile(dir string) (*committedFile, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "committed.json"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var file committedFile
 	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, err
 	}

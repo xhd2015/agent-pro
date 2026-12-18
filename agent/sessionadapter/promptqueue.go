@@ -29,7 +29,14 @@ import (
 // the runner is holding reads as queued rather than sending.
 type PromptQueue interface {
 	// AcceptPrompt records one message for a session and starts delivering it.
-	AcceptPrompt(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PendingPrompt, error)
+	AcceptPrompt(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptAcceptance, error)
+	// AcceptSteerPrompt is AcceptPrompt for a caller that asked the runner to
+	// steer the input into the running turn. It is only callable on an adapter
+	// that implements PromptSteerSender.
+	AcceptSteerPrompt(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptAcceptance, error)
+	// SteerPrompt steers a message already waiting for a next turn, addressed by
+	// its RequestID. A message that already became a row answers its row.
+	SteerPrompt(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.SteerResult, error)
 	// PendingPrompts answers the session's messages that have no committed row yet.
 	PendingPrompts(ctx context.Context, sourceID, sessionID string) ([]sessiondata.PendingPrompt, error)
 	// RetryPrompt delivers a failed message again under the identity it already has.
@@ -55,7 +62,40 @@ func (r *Registry) promptDelivery() sessionpromptqueue.Delivery {
 			}
 			return sender.Send(ctx, sessionID, p)
 		},
-		Held: func(ctx context.Context, sourceID, sessionID string) map[string]bool {
+		SendSteer: func(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error) {
+			adapter, err := r.Adapter(sourceID)
+			if err != nil {
+				return sessiondata.PromptReceipt{}, err
+			}
+			sender, ok := adapter.(PromptSteerSender)
+			if !ok {
+				return sessiondata.PromptReceipt{}, fmt.Errorf("%w: send and steer to %s", ErrUnsupportedRunner, sourceID)
+			}
+			return sender.SendSteer(ctx, sessionID, p)
+		},
+		SteerPending: func(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.SteerResult, error) {
+			adapter, err := r.Adapter(sourceID)
+			if err != nil {
+				return sessiondata.SteerResult{}, err
+			}
+			steerer, ok := adapter.(PendingPromptSteerer)
+			if !ok {
+				return sessiondata.SteerResult{}, fmt.Errorf("%w: steer pending for %s", ErrUnsupportedRunner, sourceID)
+			}
+			return steerer.SteerPending(ctx, sessionID, requestID)
+		},
+		FindCommitted: func(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.Message, bool, error) {
+			adapter, err := r.Adapter(sourceID)
+			if err != nil {
+				return sessiondata.Message{}, false, nil
+			}
+			finder, ok := adapter.(CommittedPromptFinder)
+			if !ok {
+				return sessiondata.Message{}, false, nil
+			}
+			return finder.FindCommittedPrompt(ctx, sessionID, requestID)
+		},
+		Held: func(ctx context.Context, sourceID, sessionID string) map[string]sessiondata.QueueTarget {
 			adapter, err := r.Adapter(sourceID)
 			if err != nil {
 				return nil
@@ -68,10 +108,14 @@ func (r *Registry) promptDelivery() sessionpromptqueue.Delivery {
 			if err != nil || !facts.QueueKnown {
 				return nil
 			}
-			held := map[string]bool{}
+			held := map[string]sessiondata.QueueTarget{}
 			for _, item := range facts.Queue {
 				if id := strings.TrimSpace(item.RPCID); id != "" {
-					held[id] = true
+					target := item.Target
+					if target == "" {
+						target = sessiondata.QueueTargetNextTurn
+					}
+					held[id] = target
 				}
 			}
 			return held
@@ -81,15 +125,52 @@ func (r *Registry) promptDelivery() sessionpromptqueue.Delivery {
 
 // AcceptPrompt records one message for a session and answers the pending prompt
 // it became. Nothing in this call reaches the runner: the queue delivers it.
-func (r *Registry) AcceptPrompt(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PendingPrompt, error) {
+func (r *Registry) AcceptPrompt(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptAcceptance, error) {
 	adapter, err := r.Adapter(sourceID)
 	if err != nil {
-		return sessiondata.PendingPrompt{}, err
+		return sessiondata.PromptAcceptance{}, err
 	}
 	if _, ok := adapter.(PromptSender); !ok {
-		return sessiondata.PendingPrompt{}, fmt.Errorf("%w: send to %s", ErrUnsupportedRunner, sourceID)
+		return sessiondata.PromptAcceptance{}, fmt.Errorf("%w: send to %s", ErrUnsupportedRunner, sourceID)
 	}
 	return r.prompts.Accept(ctx, sourceID, sessionID, p)
+}
+
+// AcceptSteerPrompt is AcceptPrompt for a runner whose adapter implements
+// PromptSteerSender. An adapter without it is refused before the queue records
+// anything.
+func (r *Registry) AcceptSteerPrompt(ctx context.Context, sourceID, sessionID string, p sessiondata.Prompt) (sessiondata.PromptAcceptance, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.PromptAcceptance{}, err
+	}
+	if _, ok := adapter.(PromptSteerSender); !ok {
+		return sessiondata.PromptAcceptance{}, fmt.Errorf("%w: send and steer to %s", ErrUnsupportedRunner, sourceID)
+	}
+	return r.prompts.AcceptSteer(ctx, sourceID, sessionID, p)
+}
+
+// SteerPrompt steers a message the runner's own queue holds for a next turn. An
+// adapter without PendingPromptSteerer is refused before anything is changed.
+func (r *Registry) SteerPrompt(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.SteerResult, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.SteerResult{}, err
+	}
+	if _, ok := adapter.(PendingPromptSteerer); !ok {
+		return sessiondata.SteerResult{}, fmt.Errorf("%w: steer pending for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return r.prompts.Steer(ctx, sourceID, sessionID, requestID)
+}
+
+// PromptCapabilities answers the prompt capability set derived from one source's
+// adapter interfaces.
+func (r *Registry) PromptCapabilities(sourceID string) (PromptCapabilities, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return PromptCapabilities{}, err
+	}
+	return PromptCapabilitiesOf(adapter), nil
 }
 
 // PendingPrompts answers the session's uncommitted messages without retiring any

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/xhd2015/agent-pro/agent/dsh/folds"
 	"github.com/xhd2015/agent-pro/agent/dsh/web"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
@@ -32,6 +33,19 @@ const (
 // identity the message is committed under: a resend under the same id is
 // answered by the row the first one made, not by a second message.
 func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error) {
+	return a.send(ctx, sessionID, p, dshPromptModeQueue)
+}
+
+// SendSteer delivers one message at the running turn's next opportunity.
+//
+// It is a separate capability from Send: the adapter implements
+// PromptSteerSender only when its runner can honour that promise, so a caller
+// never gets a silent downgrade of a steer into an ordinary send.
+func (a *Adapter) SendSteer(ctx context.Context, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error) {
+	return a.send(ctx, sessionID, p, dshPromptModeSteer)
+}
+
+func (a *Adapter) send(ctx context.Context, sessionID string, p sessiondata.Prompt, mode string) (sessiondata.PromptReceipt, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return sessiondata.PromptReceipt{}, fmt.Errorf("session is required")
@@ -71,13 +85,16 @@ func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prom
 			"mediaType": mimeType,
 		})
 	}
-	mode := dshPromptModeQueue
-	if p.Steer {
-		mode = dshPromptModeSteer
-	}
 	requestID := strings.TrimSpace(p.RequestID)
 	if requestID == "" {
 		requestID = uuid.NewString()
+	}
+	// A retry of an already committed identity must not deliver a second message.
+	// The queue also checks before accepting; this covers direct Send/SendSteer
+	// (the borrowed gear window and monitor notices) and the race between the
+	// check and the RPC.
+	if committed, ok, err := a.FindCommittedPrompt(ctx, sessionID, requestID); err == nil && ok {
+		return sessiondata.PromptReceipt{RequestID: committed.RequestID, TurnID: committed.TurnID}, nil
 	}
 	client, err := a.webClient()
 	if err != nil {
@@ -95,6 +112,50 @@ func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prom
 		return sessiondata.PromptReceipt{}, dshPromptRefusal(err)
 	}
 	return sessiondata.PromptReceipt{RequestID: requestID}, nil
+}
+
+// FindCommittedPrompt answers the committed user row one RequestID became.
+//
+// The user-rows fold carries the identity for the recent tail; a message older
+// than the fold's cap is found by reading a bounded tail of the session log.
+func (a *Adapter) FindCommittedPrompt(ctx context.Context, sessionID, requestID string) (sessiondata.Message, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return sessiondata.Message{}, false, err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	requestID = strings.TrimSpace(requestID)
+	if sessionID == "" || requestID == "" {
+		return sessiondata.Message{}, false, nil
+	}
+	if a.fold != nil {
+		if snap, ok := a.fold(a.src, sessionID); ok {
+			if rows := folds.UserRowsOf(snap); rows != nil {
+				for _, row := range rows.Rows {
+					if strings.TrimSpace(row.RequestID) != requestID {
+						continue
+					}
+					return sessiondata.Message{
+						Kind: "user", Seq: row.Seq, Time: row.Time, Text: row.Text, RequestID: row.RequestID,
+					}, true, nil
+				}
+			}
+		}
+	}
+	store, err := a.stores.open(a.src.Home)
+	if err != nil {
+		return sessiondata.Message{}, false, nil
+	}
+	view, err := store.ViewTailBefore(sessionID, 0, warmScan, nil)
+	if err != nil {
+		return sessiondata.Message{}, false, nil
+	}
+	for _, row := range view.Rows {
+		if strings.TrimSpace(row.RequestID) != requestID {
+			continue
+		}
+		return convertMessage(row), true, nil
+	}
+	return sessiondata.Message{}, false, nil
 }
 
 // dshPromptRefusal is the daemon's refusal in the neutral words a caller acts

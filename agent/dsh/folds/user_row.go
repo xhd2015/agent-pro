@@ -41,6 +41,9 @@ type dshUserRow struct {
 	Seq  int64  `json:"seq"`
 	Text string `json:"text"`
 	Time int64  `json:"time,omitempty"`
+	// RequestID is the caller-minted prompt identity the row was accepted under
+	// (`source.rpcId`), when it carried one.
+	RequestID string `json:"requestId,omitempty"`
 	// Reply is how the agent closed this turn: the last assistant message with
 	// text before the next user row.
 	//
@@ -95,7 +98,8 @@ func UserRow() consumers.Consumer {
 		// Ver 4 keeps an image-only reader message as a placeholder. A cached v3
 		// fold dropped those rows entirely, so without the bump the count and the
 		// prompt stay silent about screenshots a reader sent before the upgrade.
-		Ver:   4,
+		// Ver 5 keeps the prompt identity a user row was accepted under.
+		Ver:   5,
 		Watch: []string{"user/message", "assistant/message"},
 		Apply: foldDshUserRow,
 	}
@@ -108,7 +112,8 @@ func foldDshUserRow(state *dshUserRowState, ev consumers.Event, _ consumers.Poin
 	}
 	var payload struct {
 		Source struct {
-			Kind string `json:"kind"`
+			Kind  string `json:"kind"`
+			RPCID string `json:"rpcId"`
 		} `json:"source"`
 		// A reader's own row keeps its blocks here.
 		Content []block `json:"content"`
@@ -184,7 +189,7 @@ func foldDshUserRow(state *dshUserRowState, ev consumers.Event, _ consumers.Poin
 	state.Reply = nil
 	state.Total++
 	state.Last = ev.Seq
-	state.Rows = append(state.Rows, dshUserRow{Seq: ev.Seq, Text: text, Time: ev.Time})
+	state.Rows = append(state.Rows, dshUserRow{Seq: ev.Seq, Text: text, Time: ev.Time, RequestID: strings.TrimSpace(payload.Source.RPCID)})
 	if len(state.Rows) > dshUserRowCap {
 		state.Rows = state.Rows[len(state.Rows)-dshUserRowCap:]
 	}

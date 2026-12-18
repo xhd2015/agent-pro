@@ -165,6 +165,54 @@ type PromptSender interface {
 	Send(ctx context.Context, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error)
 }
 
+// PromptSteerSender is the send-and-steer capability: one user message delivered
+// at the running turn's next opportunity instead of waiting for the next turn.
+//
+// It is a capability of its own rather than a flag on PromptSender: an adapter
+// that implements this interface supports steer, and one that does not is
+// statically visible by a type assertion. A runner whose steer is only
+// best-effort does not implement it, so a caller never mistakes an ordinary
+// send for a promise to steer.
+type PromptSteerSender interface {
+	SendSteer(ctx context.Context, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error)
+}
+
+// PendingPromptSteerer is the capability to steer a message already queued for a
+// next turn, addressed by the RequestID the caller minted. When the message has
+// already become a committed row, it answers SteerSent with that Message instead
+// of delivering again.
+type PendingPromptSteerer interface {
+	SteerPending(ctx context.Context, sessionID, requestID string) (sessiondata.SteerResult, error)
+}
+
+// CommittedPromptFinder answers whether one RequestID already became a committed
+// user row. It is how the prompt queue keeps an accept or a steer idempotent
+// after its pending entry has retired.
+//
+// An adapter that records the identity on the row (DSH's source.rpcId, Codex's
+// clientUserMessageId) implements this; the queue's own committed tombstones
+// cover runners whose commit path cannot carry one.
+type CommittedPromptFinder interface {
+	FindCommittedPrompt(ctx context.Context, sessionID, requestID string) (sessiondata.Message, bool, error)
+}
+
+// PromptCapabilities is the static prompt capability set of one adapter,
+// derived from the interfaces it implements.
+type PromptCapabilities struct {
+	Send         bool
+	SendSteer    bool
+	SteerPending bool
+}
+
+// PromptCapabilitiesOf answers which prompt capabilities an adapter implements.
+func PromptCapabilitiesOf(adapter Adapter) PromptCapabilities {
+	var caps PromptCapabilities
+	_, caps.Send = adapter.(PromptSender)
+	_, caps.SendSteer = adapter.(PromptSteerSender)
+	_, caps.SteerPending = adapter.(PendingPromptSteerer)
+	return caps
+}
+
 // ModelCatalogReader is the model-listing capability: the models this agent
 // runner can drive, in its own providers and effort levels.
 //
