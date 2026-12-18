@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,13 @@ type fakeHistory struct {
 	// read, so a test states the index it asked the store for.
 	imageURL    string
 	imageParams map[string]any
+	// revision is the thread's itemsRevision, which moves when a turn is
+	// recorded. It is read by the fake server's goroutine and set by a test, so
+	// it is atomic rather than a plain string.
+	revision atomic.Value
+	// waitItem gates one turns request: when set, the server answers only after
+	// it is closed, which lets a test observe a wait that has started.
+	gates map[string]chan struct{}
 }
 
 func startFakeHistory(t *testing.T, home string, h *fakeHistory) {
@@ -76,6 +84,14 @@ func startFakeHistory(t *testing.T, home string, h *fakeHistory) {
 				json.Unmarshal(msg.Params, &p)
 				h.imageParams = p
 				result = map[string]any{"url": h.imageURL}
+			case "thread/turns/list":
+				// The turns listing is what the revision probe reads: one turn
+				// carries the thread's itemsRevision.
+				rev := "rev-1"
+				if got, _ := h.revision.Load().(string); got != "" {
+					rev = got
+				}
+				result = map[string]any{"data": []map[string]any{}, "itemsRevision": rev}
 			case "thread/items/list":
 				var p struct {
 					Cursor        string `json:"cursor"`
@@ -115,7 +131,11 @@ func startFakeHistory(t *testing.T, home string, h *fakeHistory) {
 				if pos < len(order) {
 					next = itoa(pos)
 				}
-				result = map[string]any{"data": data, "nextCursor": next, "backwardsCursor": ""}
+				rev := "rev-1"
+				if got, _ := h.revision.Load().(string); got != "" {
+					rev = got
+				}
+				result = map[string]any{"data": data, "nextCursor": next, "backwardsCursor": "", "itemsRevision": rev}
 			}
 			payload, _ := json.Marshal(map[string]any{"id": msg.ID, "result": result})
 			if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {

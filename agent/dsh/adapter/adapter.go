@@ -48,6 +48,11 @@ type Adapter struct {
 // Source returns the agent runner source this adapter was opened for.
 func (a *Adapter) Source() sessiondata.Source { return a.src }
 
+// AddressedBySequence reports that a DSH row is named by its event sequence.
+// The cursor a page issues is that sequence, and a caller that spells a position
+// as `afterSeq=12` is speaking this runner's language.
+func (a *Adapter) AddressedBySequence(sessionID string) bool { return true }
+
 // Activity answers this session's DSH activity snapshot from the adapter's own
 // evidence: its daemon, its fold and its leases.
 //

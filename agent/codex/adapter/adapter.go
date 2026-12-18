@@ -42,6 +42,27 @@ type Adapter struct {
 // Source returns the agent runner source this adapter was opened for.
 func (a *Adapter) Source() sessiondata.Source { return a.src }
 
+// AddressesBySequence reports whether this session's cursors are display
+// sequences.
+//
+// It is the app-server that decides: a thread it owns is paged by a token it
+// issued, and a bare number is not an address there. A legacy thread, or a home
+// with no daemon, is read from the rollout, where a row is its sequence -- so the
+// answer follows the reader that would answer this session right now, which is
+// what followState records.
+func (a *Adapter) AddressedBySequence(sessionID string) bool {
+	a.mu.Lock()
+	state := a.follows[sessionID]
+	a.mu.Unlock()
+	if state == nil || state.path == followPathUnknown {
+		// Nothing has read this session yet, so the answer is not known here.
+		// A caller that needs it either reads first (which is the page it wants
+		// anyway) or asks with a cursor it already holds.
+		return false
+	}
+	return state.path == followPathRollout
+}
+
 // Options are the doors a caller owns and this adapter reads through.
 type Options struct {
 	// Wait is how an incremental read waits between probes. Nil waits on a

@@ -30,6 +30,12 @@ var (
 	// ErrUnsupportedRunner reports a source whose runner kind has no adapter
 	// registered.
 	ErrUnsupportedRunner = errors.New("sessionadapter: no adapter for runner")
+	// ErrForeignCursor reports a cursor this reader did not issue. A cursor is a
+	// runner's own token, so a page addressed with one from another reader asks
+	// about a window that reader cannot name -- and answering "from the start"
+	// instead is a wrong page that looks like a right one, which is worse than a
+	// refusal the caller can retry on the reader that issued it.
+	ErrForeignCursor = errors.New("sessionadapter: cursor belongs to another reader")
 )
 
 // NormalizeSource cleans a source without changing its meaning.
@@ -87,6 +93,25 @@ type Adapter interface {
 // cannot address -- a reader has nothing to tap if the cursor is empty.
 type TranscriptReader interface {
 	Transcript(ctx context.Context, sessionID string, q sessiondata.Query) (sessiondata.Page, error)
+}
+
+// SequenceAddresser is the capability a runner implements when its rows are
+// addressed by their display sequence.
+//
+// A sequence is a *format*, not a universal address: DSH names a row by its event
+// sequence, while Codex's app-server names one with a token it issued and will not
+// accept a bare number. So a caller holding only a sequence -- an old client, a
+// poll spelled `afterSeq=12` -- can only be answered by a runner that says it
+// understands that spelling. One that does not is not broken; it simply has no
+// answer for a question asked in another reader's words, and the honest reply is
+// a refusal rather than a page from the start of the log.
+type SequenceAddresser interface {
+	// AddressedBySequence reports whether this session's cursors are display
+	// sequences. It answers per session, because one runner can have both: a
+	// Codex thread the app-server owns is token-addressed while a legacy thread
+	// read from its rollout file is sequence-addressed, and the answer follows
+	// that session's answering reader.
+	AddressedBySequence(sessionID string) bool
 }
 
 // TranscriptFollower is the incremental half of the transcript: a read that

@@ -2,8 +2,13 @@ package adapter
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
@@ -47,6 +52,45 @@ type followState struct {
 	revision string
 	// size is the rollout's byte length when path is rollout.
 	size int64
+	// newer is the newest cursor the answering reader issued, and older the one
+	// before it. They belong to the path above: a cursor from the other reader
+	// addresses nothing here.
+	newer sessiondata.Cursor
+	older sessiondata.Cursor
+}
+
+// remember keeps the cursors a page answered with, so a later read can tell its
+// own address from another reader's.
+func (s *followState) remember(p sessiondata.Paging) {
+	if p.Newer != "" {
+		s.newer = p.Newer
+	}
+	if p.Older != "" {
+		s.older = p.Older
+	}
+}
+
+// knows reports whether this state has ever seen a cursor from its reader.
+func (s *followState) knows() bool { return s.newer != "" || s.older != "" }
+
+// owns reports whether one cursor was issued by the reader this state recorded.
+//
+// A cursor is a reader's own token, and the two readers here spell them
+// differently: the rollout writes a bare sequence, the app-server writes a token
+// it minted. So the question "did my reader issue this" is answerable from the
+// shape, and answering it is what keeps a switch from silently re-reading the
+// oldest page.
+func (s *followState) owns(cursor sessiondata.Cursor) bool {
+	if strings.TrimSpace(string(cursor)) == "" {
+		return false
+	}
+	switch s.path {
+	case followPathRollout:
+		return isSequenceCursor(strings.TrimSpace(string(cursor)))
+	case followPathAppServer:
+		return !isSequenceCursor(strings.TrimSpace(string(cursor)))
+	}
+	return false
 }
 
 // Await blocks until this session's transcript may have grown, or ctx ends.
@@ -65,8 +109,8 @@ func (a *Adapter) Await(ctx context.Context, sessionID string, from sessiondata.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		value := a.followValue(ctx, sessionID, path)
-		if value != start {
+		value, ok := a.followValue(ctx, sessionID, path)
+		if ok && value != start {
 			return nil
 		}
 		if err := a.opts.wait(ctx, followProbeDefault); err != nil {
@@ -109,17 +153,21 @@ func (a *Adapter) followBaseline(ctx context.Context, sessionID string) (followP
 }
 
 // followValue reads the current value of one probe.
-func (a *Adapter) followValue(ctx context.Context, sessionID string, path followPath) string {
+//
+// A probe that cannot answer is not a change. It looks like one -- "" is not the
+// revision it saw a moment ago -- and reporting growth for it woke a reader for
+// a daemon that had merely gone quiet, which then read the same rows it already
+// held. A reader detects the switch when it reads, not when it waits, so an
+// unanswerable probe keeps waiting.
+func (a *Adapter) followValue(ctx context.Context, sessionID string, path followPath) (string, bool) {
 	if path == followPathAppServer {
 		rev, ok := a.appServerRevision(ctx, sessionID)
 		if !ok {
-			// A daemon that stopped answering counts as a change: the caller
-			// reads again, this time through the rollout.
-			return ""
+			return "", false
 		}
-		return rev
+		return rev, true
 	}
-	return strconv.FormatInt(a.rolloutSize(sessionID), 10)
+	return strconv.FormatInt(a.rolloutSize(sessionID), 10), true
 }
 
 // rolloutSize answers the session's rollout length, or 0 when it has none yet.
@@ -148,14 +196,33 @@ func (a *Adapter) Delta(ctx context.Context, sessionID string, from sessiondata.
 	if limit <= 0 {
 		limit = 50
 	}
-	page, err := a.Transcript(ctx, sessionID, sessiondata.Query{
+	// A delta continues this reader's own page. If the reader changed between the
+	// page and this call -- a daemon stopped, a thread turned legacy -- the cursor
+	// belongs to the reader that is gone, and asking the new one answers a window
+	// nobody requested. The honest answer is "I cannot continue from there": the
+	// caller re-reads the session, which is one request and shows the right rows.
+	state := a.follow(sessionID)
+	if state.knows() && !state.owns(from) {
+		return sessiondata.Delta{}, fmt.Errorf("%w: delta asked with %q after %s answered",
+			sessionadapter.ErrForeignCursor, from, state.path)
+	}
+	page, err := a.transcript(ctx, sessionID, sessiondata.Query{
 		Cursor:       from,
 		Direction:    sessiondata.Forward,
 		Limit:        limit,
 		IncludeTools: includeTools,
-	})
+	}, state)
 	if err != nil {
+		// The reader that issued the cursor is gone, so this delta cannot be
+		// answered as one. Report the refusal rather than a window that looks
+		// like a continuation.
+		if errors.Is(err, sessionadapter.ErrForeignCursor) {
+			return sessiondata.Delta{}, err
+		}
 		return sessiondata.Delta{}, err
+	}
+	if state.path != followPathUnknown {
+		state.remember(page.Paging)
 	}
 	return sessiondata.Delta{From: from, Rows: page.Rows, Paging: page.Paging}, nil
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/xhd2015/agent-pro/agent/codex/appserver"
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -31,9 +32,32 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 	if err := ctx.Err(); err != nil {
 		return sessiondata.Page{}, err
 	}
+	// A page is also the record of which reader answered: the cursors it carries
+	// are that reader's tokens, and the next read -- paged or incremental -- has
+	// to arrive at the same one. Recording it here means the answer and the fact
+	// can never disagree, because they are written together.
+	state := a.follow(sessionID)
+	page, err := a.transcript(ctx, sessionID, q, state)
+	if err != nil {
+		return sessiondata.Page{}, err
+	}
+	if state.path != followPathUnknown {
+		state.remember(page.Paging)
+	}
+	return page, nil
+}
+
+// transcript dispatches one read and records which reader answered it.
+//
+// The dispatch is the reader's own decision -- a daemon that is absent or a
+// thread that turned legacy moves the session to the rollout -- so the path is
+// written where the decision is made, not guessed from the cursor afterwards.
+func (a *Adapter) transcript(ctx context.Context, sessionID string, q sessiondata.Query, state *followState) (sessiondata.Page, error) {
 	if page, ok := a.appServerTranscript(ctx, sessionID, q); ok {
+		state.path = followPathAppServer
 		return page, nil
 	}
+	state.path = followPathRollout
 	return a.rolloutTranscript(ctx, sessionID, q)
 }
 
@@ -226,6 +250,15 @@ func (a *Adapter) rolloutTranscript(ctx context.Context, sessionID string, q ses
 	limit := q.Limit
 	if limit <= 0 {
 		limit = transcriptDefaultLimit
+	}
+	// A cursor this reader cannot parse is not "no cursor": the rollout addresses
+	// rows by sequence, and a token from the app-server belongs to the other
+	// reader. Treating it as absent answered the oldest page to a caller that
+	// asked to continue — a wrong window that looks like a real one.
+	if cursor := strings.TrimSpace(string(q.Cursor)); cursor != "" {
+		if _, ok := cursorSeq(q.Cursor); !ok {
+			return sessiondata.Page{}, fmt.Errorf("%w: rollout read asked with %q", sessionadapter.ErrForeignCursor, cursor)
+		}
 	}
 	var hasOlder, hasNewer bool
 	if direction := q.Direction.Normalize(); direction == sessiondata.Forward {

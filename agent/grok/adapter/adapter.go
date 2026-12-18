@@ -26,6 +26,10 @@ type Adapter struct {
 // Source returns the agent runner source this adapter was opened for.
 func (a *Adapter) Source() sessiondata.Source { return a.src }
 
+// AddressedBySequence reports that a Grok row is named by its ordinal in the
+// session's own chat list, which the adapter writes as a sequence.
+func (a *Adapter) AddressedBySequence(sessionID string) bool { return true }
+
 // SetActivity installs the caller's activity reader.
 func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn }
 
