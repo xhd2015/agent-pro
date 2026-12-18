@@ -43,15 +43,15 @@ func BindCodexConnection(codexHome, sessionID string, conn *adhoc.Connection) er
 	if err := conn.Validate(); err != nil {
 		return err
 	}
-	if err := refuseLiveSession(codexHome, sessionID); err != nil {
-		return err
-	}
 	store, err := openAgentRunStore()
 	if err != nil {
 		return err
 	}
 	metas, err := agentstorage.ListByRunnerSessionID(store, sessionID, "codex", "codex-tty")
 	if err != nil {
+		return err
+	}
+	if err := retireLiveForRoute(codexHome, sessionID, store, metas); err != nil {
 		return err
 	}
 	switch len(metas) {
@@ -113,7 +113,7 @@ func ClearCodexConnection(codexHome, sessionID string) error {
 	if metas[0].CodexConnection == nil {
 		return nil
 	}
-	if err := refuseLiveSession(codexHome, sessionID); err != nil {
+	if err := retireLiveForRoute(codexHome, sessionID, store, metas); err != nil {
 		return err
 	}
 	return store.UpdateSessionCodexConnection(metas[0].SessionID, nil)
@@ -155,8 +155,30 @@ func connectionTarget(codexHome, sessionID string) (string, string, error) {
 	return codexHome, sessionID, nil
 }
 
-func refuseLiveSession(codexHome, sessionID string) error {
+// retireLiveForRoute lets a model pick move a session that this process's own
+// idle Codex terminal holds: it stops that terminal so the next launch runs the
+// new route. A turn in flight is never stopped, and a process this store does
+// not own is refused (the route cannot be changed under it).
+func retireLiveForRoute(codexHome, sessionID string, store agentstorage.Store, metas []agentstorage.SessionMeta) error {
 	live, err := LiveSessionIDs(codexHome, nil)
+	if err != nil {
+		return fmt.Errorf("cannot tell whether codex session is live: %w", err)
+	}
+	if !live[sessionID] {
+		return nil
+	}
+	if len(metas) != 1 {
+		return ErrConnectionRouteLive
+	}
+	if path, pathErr := Find(codexHome, sessionID); pathErr == nil && turnInProgress(path) {
+		return ErrConnectionRouteLive
+	}
+	if err := stopOwnTerminal(store, metas[0]); err != nil {
+		return err
+	}
+	// Only an idle terminal this store owns went away. A live process still
+	// holding the session belongs to another client: refuse rather than steal.
+	live, err = LiveSessionIDs(codexHome, nil)
 	if err != nil {
 		return fmt.Errorf("cannot tell whether codex session is live: %w", err)
 	}
