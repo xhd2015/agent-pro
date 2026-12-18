@@ -32,8 +32,17 @@ func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prom
 			MimeType: strings.TrimSpace(image.MimeType),
 		})
 	}
-	// Steer is not a separate call here: Codex starts a turn, and puts the input
-	// into the turn that is running when that turn accepts same-turn input.
+	// The same request id never delivers twice: a message already committed
+	// under it answers that row instead of starting another turn or typing into
+	// the terminal again.
+	if committed, ok, err := a.FindCommittedPrompt(ctx, sessionID, d.RequestID); err == nil && ok {
+		return sessiondata.PromptReceipt{RequestID: committed.RequestID, TurnID: committed.TurnID}, nil
+	}
+	// Codex implements only PromptSender. Whether Codex can join a running turn
+	// is not promised here: the adapter deliberately does not implement
+	// PromptSteerSender or PendingPromptSteerer, so those capabilities are false
+	// by type assertion and a steer request is refused instead of silently
+	// downgraded to an ordinary send.
 	receipt, err := codexsessions.DeliverMessage(ctx, a.src.Home, sessionID, d, nil)
 	if err != nil {
 		return sessiondata.PromptReceipt{}, submitRefusal(sessionID, err)
