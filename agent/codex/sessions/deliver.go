@@ -466,7 +466,13 @@ func launchCodexPTY(ctx context.Context, store agentstorage.Store, meta agentsto
 	// Detach starts a keep-alive codex-tty serve and returns once the TUI is
 	// registered. The prompt is injected through the queue after the composer
 	// is ready, so a first-launch modal cannot swallow it.
-	return launch(ctx, agentui.RunOptions{
+	//
+	// The serve is a persistent process: its lifetime must not be tied to the
+	// caller's context. A prompt-queue delivery cancels its context as soon as
+	// adapter.Send returns, and the serve is started with that context
+	// (exec.CommandContext); killing it there aborted the turn the send had just
+	// started ("turn_aborted / interrupted") while the message was in flight.
+	return launch(context.WithoutCancel(ctx), agentui.RunOptions{
 		SessionID:             meta.SessionID,
 		Runner:                "codex-tty",
 		Workspace:             workspace,

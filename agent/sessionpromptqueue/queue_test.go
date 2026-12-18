@@ -214,6 +214,23 @@ func TestPendingRetiresAnAnonymousRowByOrder(t *testing.T) {
 	}
 }
 
+// A terminal commit (a Codex TUI user message) stamps a client id the TUI
+// generated itself; it names no queued entry, so the row still retires the
+// oldest delivered entry by order. Without this the pending bubble never
+// retired and the queue spool kept the entry as delivered.
+func TestPendingRetiresATerminalRowWithItsOwnGeneratedRequestID(t *testing.T) {
+	q := Open(t.TempDir())
+	runner := &fakeRunner{}
+	q.Bind(runner.delivery())
+	accept(t, q, "req-1", "typed into the terminal")
+	waitFor(t, "the delivery", func() bool { return len(runner.calls()) == 1 })
+
+	row := sessiondata.Message{Kind: "user", Text: "typed into the terminal", RequestID: "tui-generated-client-id", Time: time.Now().UnixMilli()}
+	if left := pendingOf(q, row); len(left) != 0 {
+		t.Fatalf("pending after the terminal's row = %+v", left)
+	}
+}
+
 func TestHeldEntryReadsQueued(t *testing.T) {
 	q := Open(t.TempDir())
 	runner := &fakeRunner{}

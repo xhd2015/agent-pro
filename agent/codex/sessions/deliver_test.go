@@ -503,6 +503,36 @@ func TestAppServerReadyStartsOnlyWhenAllowed(t *testing.T) {
 	}
 }
 
+// The keep-alive codex-tty serve outlives the delivery that started it: the
+// prompt queue cancels its context as soon as the send returns, and the TUI
+// must not be killed with it (the turn it just started would be interrupted).
+func TestDeliverLaunchUsesAContextDetachedFromTheDelivery(t *testing.T) {
+	codexHome, agentRunHome, _ := deliverFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var launchCtx context.Context
+	_, err := DeliverMessage(ctx, codexHome, deliverTestSessionID, Delivery{Text: "hello detached"}, &DeliverOpts{
+		AgentRunHome: agentRunHome,
+		LiveHits:     func(string) ([]LiveHit, error) { return nil, nil },
+		Launch: func(lctx context.Context, opts agentui.RunOptions) error {
+			launchCtx = lctx
+			cancel()
+			return nil
+		},
+		Send:    func(context.Context, agentstorage.Store, agentstorage.SessionMeta, string) error { return nil },
+		Confirm: func(context.Context, string, string, int) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launchCtx == nil {
+		t.Fatal("launch was not called")
+	}
+	if launchCtx.Err() != nil {
+		t.Fatalf("launch context was canceled with the delivery: %v", launchCtx.Err())
+	}
+}
+
 // A session bound to a proxy route is driven by its own terminal even when the
 // shared app-server is up: that service runs the home's native provider, so
 // joining it would deliver under the wrong route.

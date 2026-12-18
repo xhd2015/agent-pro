@@ -809,13 +809,23 @@ func (q *Queue) retireLocked(st *sessionState, committed []sessiondata.Message) 
 	if len(st.entries) == 0 {
 		return false
 	}
+	queued := make(map[string]bool, len(st.entries))
+	for _, item := range st.entries {
+		if id := strings.TrimSpace(item.RequestID); id != "" {
+			queued[id] = true
+		}
+	}
 	byRequest := map[string]sessiondata.Message{}
 	var anonymous []sessiondata.Message
 	for _, row := range committed {
 		if row.Kind != "user" {
 			continue
 		}
-		if id := strings.TrimSpace(row.RequestID); id != "" {
+		// Only an id that names a queued entry retires by identity. A terminal
+		// commit stamps its own generated client id (a Codex TUI user message),
+		// which names nothing here: that row is the commit of an in-flight
+		// delivery, so it pairs by order like a row with no id at all.
+		if id := strings.TrimSpace(row.RequestID); id != "" && queued[id] {
 			byRequest[id] = row
 			continue
 		}
