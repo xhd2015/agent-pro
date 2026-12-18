@@ -69,6 +69,10 @@ type Options struct {
 	// timer; a test supplies a door that returns at once, so "a write wakes the
 	// reader" is provable without a real sleep.
 	Wait func(ctx context.Context, d time.Duration) error
+	// AgentRunHome overrides AGENT_RUN_HOME / ~/.agent-run for the managed
+	// codex-tty terminal registry the TUI attach capability reads. Empty uses the
+	// environment / default home.
+	AgentRunHome string
 }
 
 // wait answers the wait door, defaulting to a timer bounded by ctx.

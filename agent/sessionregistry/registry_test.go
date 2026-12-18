@@ -290,6 +290,17 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	if !codex.List || !codex.Live || !codex.Transcript || !codex.Send {
 		t.Fatalf("codex caps = %+v", codex)
 	}
+	// The session page is DSH's own application; Codex has no web page and
+	// answers a native TUI instead. The two bits are separate facts.
+	if !dsh.SessionPage || dsh.TUI {
+		t.Fatalf("dsh page/tui caps = %+v", dsh)
+	}
+	if codex.SessionPage || !codex.TUI {
+		t.Fatalf("codex page/tui caps = %+v", codex)
+	}
+	if grok := CapsForRunner(sessionactivity.RunnerGrok); grok.SessionPage || grok.TUI {
+		t.Fatalf("grok advertises a page or TUI it does not have: %+v", grok)
+	}
 	// Codex's models are its own: the service lists them and records a pick on
 	// the thread, so both the catalog and the selection are advertised.
 	if !codex.Model || !codex.ModelCatalog {

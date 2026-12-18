@@ -324,6 +324,20 @@ type LinkReader interface {
 	Link(ctx context.Context, sessionID string, opts sessiondata.LinkOptions) (sessiondata.Link, error)
 }
 
+// TUIAttacher is the optional capability of a runner whose sessions have a
+// native terminal UI a reader can show through a PTY.
+//
+// It answers one session's attach endpoint, not the runner's: a runner can have
+// a TUI and still have no live terminal for a particular session right now (no
+// process owns it, or another writer holds it), in which case it answers the
+// neutral sessiondata.ErrTUIUnavailable. The URL in the answer is the runner's
+// own endpoint and stays opaque to the host. A runner with no TUI implements no
+// TUIAttacher, and the caller asks with a capability check rather than a runner
+// name.
+type TUIAttacher interface {
+	AttachTUI(ctx context.Context, sessionID string) (sessiondata.TUIAttach, error)
+}
+
 // TranscriptRevisioner answers the cheap artifact identity a warm window is
 // validated against without decoding a row.
 type TranscriptRevisioner interface {

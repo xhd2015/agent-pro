@@ -123,15 +123,19 @@ type Capabilities struct {
 	// session's own. It is a capability of the runner's gear, not of eluc: a
 	// runner whose permission is fixed for the session has nothing to lend.
 	PermissionPreset bool
-	// Web reports whether this runner has its own web application the preview can
-	// embed.
+	// SessionPage reports whether this runner has its own session page the
+	// preview can embed.
 	//
 	// It is a capability, not the address: a runner may have one and still have no
 	// address to hand out at this moment (the app is not serving, the port moved).
 	// Keeping the two apart is what lets a row stay previewable through a
 	// transcript while its embeddable view is temporarily absent, instead of
 	// answering both questions with one empty string.
-	Web bool
+	SessionPage bool
+	// TUI reports whether this runner's sessions have a native terminal UI that
+	// can be shown through a PTY. The endpoint is per session and comes from the
+	// adapter's TUIAttacher, not from this static bit.
+	TUI bool
 	// Questions reports whether a question a runner asked can be read and
 	// answered through the adapter.
 	//
@@ -167,7 +171,7 @@ func (c Capabilities) WithQuestionCapabilities(q sessionadapter.QuestionCapabili
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {
 	case sessionactivity.RunnerDSH:
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Web: true, PermissionPreset: true, Questions: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, SessionPage: true, PermissionPreset: true, Questions: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a
@@ -178,8 +182,9 @@ func capabilitiesFor(runner string) Capabilities {
 		// swapping and pausing a turn are not wired. Codex has no web application either:
 		// its interface is a terminal, so there is no address for a preview to
 		// frame. Its transcript is a rollout file, so it is read by polling and has
-		// no live feed to subscribe to.
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Model: true, ModelCatalog: true, LLMProxyModels: true}
+		// no live feed to subscribe to. Its interface is a native TUI a reader can
+		// attach to through the adapter's TUIAttacher.
+		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table

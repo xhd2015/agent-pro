@@ -259,6 +259,53 @@ func TestRegistryLinkRefusesARunnerWithNoApplication(t *testing.T) {
 	}
 }
 
+type tuiAdapter struct {
+	fakeAdapter
+	attach func(ctx context.Context, sessionID string) (sessiondata.TUIAttach, error)
+}
+
+func (a *tuiAdapter) AttachTUI(ctx context.Context, sessionID string) (sessiondata.TUIAttach, error) {
+	if a.attach == nil {
+		return sessiondata.TUIAttach{URL: "ws://127.0.0.1:9/api/terminal?session_id=" + sessionID + "&attach_mode=web"}, nil
+	}
+	return a.attach(ctx, sessionID)
+}
+
+type tuiFactory struct{ fakeFactory }
+
+func (f *tuiFactory) Open(src sessiondata.Source) (Adapter, error) {
+	f.opens++
+	return &tuiAdapter{fakeAdapter: fakeAdapter{src: src}}, nil
+}
+
+// AttachTUI goes through the adapter that implements TUIAttacher and refuses a
+// runner that has no TUI by capability, not by name.
+func TestRegistryAttachesTUIThroughTheAdapterCapability(t *testing.T) {
+	registry, err := New(Options{
+		Sources: []sessiondata.Source{
+			{ID: "codex", Runner: "codex"},
+			{ID: "dsh", Runner: "dsh"},
+		},
+		Factories: []Factory{
+			&tuiFactory{fakeFactory: fakeFactory{kind: "codex"}},
+			&fakeFactory{kind: "dsh"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := registry.AttachTUI(context.Background(), "codex", "s-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.URL, "session_id=s-1") || !strings.Contains(got.URL, "attach_mode=web") {
+		t.Fatalf("attach url = %q", got.URL)
+	}
+	if _, err := registry.AttachTUI(context.Background(), "dsh", "s-1"); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("attach for a runner without a TUI: %v", err)
+	}
+}
+
 // A runner that cannot list its models answers an unsupported capability, not
 // an empty catalog: "no models" and "cannot say" are different answers, and a
 // picker drawn from the wrong one would look like an empty deployment.

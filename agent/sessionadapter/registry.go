@@ -424,6 +424,22 @@ func (r *Registry) Link(ctx context.Context, sourceID, sessionID string, opts se
 	return linker.Link(ctx, sessionID, opts)
 }
 
+// AttachTUI answers one session's native TUI attach endpoint through the
+// adapter that owns it. A runner without a TUI answers ErrUnsupportedRunner; a
+// runner with one that has no live terminal right now answers the adapter's
+// neutral sessiondata.ErrTUIUnavailable.
+func (r *Registry) AttachTUI(ctx context.Context, sourceID, sessionID string) (sessiondata.TUIAttach, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.TUIAttach{}, err
+	}
+	attacher, ok := adapter.(TUIAttacher)
+	if !ok {
+		return sessiondata.TUIAttach{}, fmt.Errorf("%w: tui for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return attacher.AttachTUI(ctx, sessionID)
+}
+
 // Models answers the model catalog of one configured source.
 func (r *Registry) Models(ctx context.Context, sourceID string) (sessiondata.ModelCatalog, error) {
 	adapter, err := r.Adapter(sourceID)
