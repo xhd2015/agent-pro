@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	groksessions "github.com/xhd2015/agent-pro/agent/grok/sessions"
-	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 // The Grok transcript, read as a page.
@@ -38,6 +38,7 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 		limit = 50
 	}
 	page := sessiondata.Page{}
+	var hasOlder, hasNewer bool
 	if q.Direction.Normalize() == sessiondata.Forward {
 		// Forward: the rows after the cursor, oldest first.
 		if cursor := strings.TrimSpace(string(q.Cursor)); cursor != "" {
@@ -47,7 +48,7 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 			}
 			rows = rowsAfterSeq(rows, after)
 		}
-		page.HasMore = len(rows) > limit
+		hasNewer = len(rows) > limit
 		if len(rows) > limit {
 			rows = rows[:limit]
 		}
@@ -61,14 +62,24 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 			}
 			rows = rowsBeforeSeq(rows, before)
 		}
-		page.HasMore = len(rows) > limit
+		hasOlder = len(rows) > limit
+		// A backward read with no cursor is the newest page: nothing is after it.
+		// With a cursor it is an interior page, and the rows a reader came from
+		// are the newer ones.
+		hasNewer = strings.TrimSpace(string(q.Cursor)) != ""
 		if len(rows) > limit {
 			rows = rows[len(rows)-limit:]
 		}
 	}
 	page.Rows = rows
-	page.PrevCursor = prevCursorOf(rows)
-	page.NextCursor = nextCursorOf(rows)
+	if len(rows) > 0 {
+		page.Paging = sessiondata.Paging{
+			Older:    prevCursorOf(rows),
+			Newer:    nextCursorOf(rows),
+			HasOlder: hasOlder,
+			HasNewer: hasNewer,
+		}
+	}
 	page.Provider, page.Model, page.Title, page.Cwd, page.UpdatedAt = a.grokHeader(sessionID)
 	return page, nil
 }

@@ -151,20 +151,25 @@ func (a *Adapter) appServerTranscript(ctx context.Context, sessionID string, q s
 		Cwd:             thread.Cwd,
 		UpdatedAt:       thread.UpdatedAt * 1000,
 		Rows:            rows,
-		HasMore:         items.NextCursor != "",
 	}
 	if !q.IncludeTools {
 		page.Rows = dropToolRows(page.Rows)
 	}
-	// Cursors: the server issues one for "the next page in the direction just
-	// read" and one for "the page before it, the other way". The neutral page
-	// names them by direction (NextCursor is always after the last row).
-	if direction == sessiondata.Forward {
-		page.NextCursor = sessiondata.Cursor(items.NextCursor)
-		page.PrevCursor = sessiondata.Cursor(items.BackwardsCursor)
-	} else {
-		page.NextCursor = sessiondata.Cursor(items.BackwardsCursor)
-		page.PrevCursor = sessiondata.Cursor(items.NextCursor)
+	// Cursors: the app server issues one for "the next page in the direction
+	// just read" and one for "the page before it, the other way". The neutral
+	// page names them by the direction they lead in.
+	if len(page.Rows) > 0 {
+		if direction == sessiondata.Forward {
+			page.Paging.Newer = sessiondata.Cursor(items.NextCursor)
+			page.Paging.Older = sessiondata.Cursor(items.BackwardsCursor)
+			page.Paging.HasNewer = items.NextCursor != ""
+			page.Paging.HasOlder = items.BackwardsCursor != ""
+		} else {
+			page.Paging.Newer = sessiondata.Cursor(items.BackwardsCursor)
+			page.Paging.Older = sessiondata.Cursor(items.NextCursor)
+			page.Paging.HasOlder = items.NextCursor != ""
+			page.Paging.HasNewer = items.BackwardsCursor != ""
+		}
 	}
 	// An empty description of a page whose rows are all filtered out is still a
 	// page: the cursor it would continue from is what the caller keeps.
@@ -213,11 +218,12 @@ func (a *Adapter) rolloutTranscript(ctx context.Context, sessionID string, q ses
 	if limit <= 0 {
 		limit = transcriptDefaultLimit
 	}
+	var hasOlder, hasNewer bool
 	if direction := q.Direction.Normalize(); direction == sessiondata.Forward {
 		if cursor, ok := cursorSeq(q.Cursor); ok {
 			all = afterSeq(all, cursor)
 		}
-		page.HasMore = len(all) > limit
+		hasNewer = len(all) > limit
 		if len(all) > limit {
 			all = all[:limit]
 		}
@@ -225,15 +231,25 @@ func (a *Adapter) rolloutTranscript(ctx context.Context, sessionID string, q ses
 		if cursor, ok := cursorSeq(q.Cursor); ok {
 			all = beforeSeq(all, cursor)
 		}
-		page.HasMore = len(all) > limit
+		hasOlder = len(all) > limit
+		// A backward read with no cursor is the newest page: nothing is after
+		// it. With a cursor it is an interior page, and the rows a reader came
+		// from are the newer ones.
+		if seq, ok := cursorSeq(q.Cursor); ok && seq > 0 {
+			hasNewer = true
+		}
 		if len(all) > limit {
 			all = all[len(all)-limit:]
 		}
 	}
 	page.Rows = all
 	if len(all) > 0 {
-		page.PrevCursor = cursorOfSeq(all[0].Seq)
-		page.NextCursor = cursorOfSeq(all[len(all)-1].Seq)
+		page.Paging = sessiondata.Paging{
+			Older:    cursorOfSeq(all[0].Seq),
+			Newer:    cursorOfSeq(all[len(all)-1].Seq),
+			HasOlder: hasOlder,
+			HasNewer: hasNewer,
+		}
 	}
 	return page, nil
 }

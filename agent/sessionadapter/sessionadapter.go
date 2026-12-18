@@ -78,8 +78,41 @@ type Adapter interface {
 }
 
 // TranscriptReader is the transcript capability a runner adapter implements.
+//
+// A page answers where it continues from (sessiondata.Paging) in both
+// directions, and the two directions are the whole paging contract: a reader
+// pages older rows by handing back Paging.Older and newer rows by handing back
+// Paging.Newer, and it stops when the direction it wants has no page left. An
+// adapter must not widen a page past its limit, and must not report a page it
+// cannot address -- a reader has nothing to tap if the cursor is empty.
 type TranscriptReader interface {
 	Transcript(ctx context.Context, sessionID string, q sessiondata.Query) (sessiondata.Page, error)
+}
+
+// TranscriptFollower is the incremental half of the transcript: a read that
+// answers only what is new, plus a way to wait until there is something new.
+//
+// It is a capability and not a polling style. An adapter with a live event
+// stream answers Await from that stream, one reading an artifact answers it from
+// a stat, and one with neither does not implement this interface at all: a
+// caller then falls back to TranscriptRevision plus Transcript and pays for a
+// full read, which is the honest answer rather than a stream that pretends to
+// push. Await and Delta are separate calls because waiting and reading differ by
+// orders of magnitude in cost -- a caller may wait on many sessions and read few.
+//
+// An adapter that keeps incremental state (a byte offset, a decoded cursor, an
+// app-server page token) owns it per session and must drop it when the session
+// ends: the registry calls Forget for that, and a cache the frame cannot
+// invalidate is a leak.
+type TranscriptFollower interface {
+	// Await blocks until this session's transcript may have grown, or ctx ends.
+	// It reads no rows: a returned nil means "read again", not "there is more" --
+	// a caller still calls Delta (or Transcript) and believes what it answers.
+	Await(ctx context.Context, sessionID string, from sessiondata.Cursor) error
+	// Delta reads only the rows after `from`, which is the Paging.Newer of the
+	// page the caller holds. A delta whose From is empty and whose rows are empty
+	// means the caller was already current.
+	Delta(ctx context.Context, sessionID string, from sessiondata.Cursor, limit int, includeTools bool) (sessiondata.Delta, error)
 }
 
 // ToolPartReader is the transcript-detail capability: one tool call read in

@@ -161,13 +161,13 @@ func TestCodexTranscriptReadsItemsFromTheAppServer(t *testing.T) {
 	if page.Rows[1].Kind != "assistant" || page.Rows[1].Text != "回答" {
 		t.Fatalf("rows = %+v", page.Rows)
 	}
-	if page.HasMore {
-		t.Fatal("a two-item thread claimed a next page")
+	if page.HasMore() {
+		t.Fatal("a two-item thread claimed a page left to read")
 	}
-	if page.PrevCursor != "" && len(page.Rows) > 0 {
-		// The backward cursor names rows older than the page: a two-item thread
-		// has none, and the fake answers an empty backwards cursor.
-		t.Fatalf("unexpected prev cursor %q", page.PrevCursor)
+	if page.Paging.HasOlder && len(page.Rows) > 0 {
+		// The older cursor names rows before the page: a two-item thread has
+		// none, and the fake answers an empty backwards cursor.
+		t.Fatalf("claimed an older page with cursor %q", page.Paging.Older)
 	}
 }
 

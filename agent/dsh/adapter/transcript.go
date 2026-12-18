@@ -155,6 +155,22 @@ func nextCursor(rows []sessiondata.Message) sessiondata.Cursor {
 	return rowCursor(rows[len(rows)-1])
 }
 
+// pagingOf assembles the page's continuation from what the read knows: the
+// boundary rows name the cursors, and the two flags say whether each direction
+// has a page. An empty page carries neither cursor -- there is no boundary row
+// to continue from -- which is what stops a reader from paging into nothing.
+func pagingOf(rows []sessiondata.Message, hasOlder, hasNewer bool) sessiondata.Paging {
+	if len(rows) == 0 {
+		return sessiondata.Paging{}
+	}
+	return sessiondata.Paging{
+		Older:    prevCursor(rows),
+		Newer:    nextCursor(rows),
+		HasOlder: hasOlder,
+		HasNewer: hasNewer,
+	}
+}
+
 // Transcript answers one bounded transcript window from the DSH store and maps
 // the runner's own rows onto the neutral DTOs.
 //
@@ -181,11 +197,11 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 		}
 		page := pageOf(view)
 		rows := convertRows(view.Rows)
-		page.Rows, page.Omitted, page.HasMore = shapeOpening(rows, view.Truncated)
+		var hasOlder bool
+		page.Rows, page.Omitted, hasOlder = shapeOpening(rows, view.Truncated)
 		page.Truncated = view.Truncated
 		page.Revision = revisionOf(store, sessionID)
-		page.PrevCursor = prevCursor(page.Rows)
-		page.NextCursor = nextCursor(page.Rows)
+		page.Paging = pagingOf(page.Rows, hasOlder, false)
 		return page, nil
 	}
 	var eligible func(dshsessions.Message) bool
@@ -233,15 +249,14 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 		}
 		page := pageOf(view)
 		rows := afterCursor(convertRows(view.Rows), q.Cursor)
-		page.HasMore = len(rows) > limit || view.Truncated
+		hasNewer := len(rows) > limit || view.Truncated
 		if len(rows) > limit {
 			rows = rows[:limit]
 		}
 		page.Rows = rows
 		page.Truncated = view.Truncated
 		page.Revision = revisionOf(store, sessionID)
-		page.PrevCursor = prevCursor(rows)
-		page.NextCursor = nextCursor(rows)
+		page.Paging = pagingOf(rows, cursorSeq(q.Cursor) > 0, hasNewer)
 		return page, nil
 	}
 	view, err := store.ViewTailBefore(sessionID, cursor, limit, eligible)
@@ -250,15 +265,18 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 	}
 	page := pageOf(view)
 	rows := beforeCursor(convertRows(view.Rows), q.Cursor)
-	page.HasMore = len(rows) > limit || view.Truncated
+	hasOlder := len(rows) > limit || view.Truncated
 	if len(rows) > limit {
 		rows = rows[len(rows)-limit:]
 	}
 	page.Rows = rows
 	page.Truncated = view.Truncated
 	page.Revision = revisionOf(store, sessionID)
-	page.PrevCursor = prevCursor(rows)
-	page.NextCursor = nextCursor(rows)
+	// A backward read with no cursor is the newest page: nothing is after it.
+	// With a cursor it is an interior page, and the rows that come after it are
+	// the ones the reader came from.
+	hasNewer := cursor > 0 && len(rows) > 0
+	page.Paging = pagingOf(rows, hasOlder, hasNewer)
 	return page, nil
 }
 
@@ -267,12 +285,18 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 // The store pages by sequence, so it is asked for the rows below the cursor's
 // sequence and returns the event's first row too. That row belongs on an earlier
 // page: a reader holding `1#1` already holds `1` with it.
+//
+// The cursor is filtered by its sequence whether or not it carries an ordinal:
+// a bare sequence is the spelling every caller that addresses rows by number
+// sends, and returning the rows unchanged for it is what made a backward read
+// answer the page the reader already had -- a reader tapping "earlier" got the
+// same rows back, which reads as a button that does nothing.
 func beforeCursor(rows []sessiondata.Message, cursor sessiondata.Cursor) []sessiondata.Message {
-	ord := rowOrdinal(sessiondata.RowID(cursor))
-	if ord <= 0 {
+	seq, ok := rowSeq(sessiondata.RowID(cursor))
+	if !ok || seq <= 0 {
 		return rows
 	}
-	seq, _ := rowSeq(sessiondata.RowID(cursor))
+	ord := rowOrdinal(sessiondata.RowID(cursor))
 	kept := make([]sessiondata.Message, 0, len(rows))
 	for _, row := range rows {
 		if row.Seq < seq || (row.Seq == seq && rowOrdinal(row.ID) < ord) {
