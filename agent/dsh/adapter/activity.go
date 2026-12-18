@@ -39,6 +39,26 @@ type Options struct {
 	ListLive func(root string) ([]dshsessions.LiveSession, error)
 	// Now is the clock the sticky status window is measured on.
 	Now func() time.Time
+	// Wait is how an incremental read waits between stats. Nil waits on a timer,
+	// which is what a long-lived process wants; a test supplies a door that
+	// returns at once, so "an append wakes the reader" is provable without a
+	// real sleep -- and a runner with no event stream has nothing else to offer.
+	Wait func(ctx context.Context, d time.Duration) error
+}
+
+// wait answers the wait door, defaulting to a timer bounded by ctx.
+func (o Options) wait(ctx context.Context, d time.Duration) error {
+	if o.Wait != nil {
+		return o.Wait(ctx, d)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (o Options) now() time.Time {

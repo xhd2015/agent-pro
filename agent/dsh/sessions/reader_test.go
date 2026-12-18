@@ -145,7 +145,7 @@ func TestMixedEncodingAcrossGenerationsAndSessions(t *testing.T) {
 		root := t.TempDir()
 		put(t, root, "same", "session.v3.jsonl", header("a"))
 		putZstd(t, root, "other", "session.v3.jsonl.zstd", header("b"))
-		store := Store{root}
+		store := Store{Root: root}
 
 		list, _, err := store.List()
 		if err != nil {
@@ -180,7 +180,7 @@ func TestMixedEncodingAcrossGenerationsAndSessions(t *testing.T) {
 		root := t.TempDir()
 		put(t, root, "same", "session.v3.jsonl", header("a"))
 		putZstd(t, root, "same", "session.v3.jsonl.zstd", header("a"))
-		store := Store{root}
+		store := Store{Root: root}
 
 		list, _, err := store.List()
 		if err != nil {
@@ -198,14 +198,14 @@ func TestDuplicateIdentityIncludingCorruptLog(t *testing.T) {
 	root := t.TempDir()
 	put(t, root, "a", "session.v3.jsonl", header("same"))
 	put(t, root, "b", "session.v3.jsonl", header("same")+"bad\n")
-	store := Store{root}
+	store := Store{Root: root}
 	_, _, err := store.List()
 	requireError(t, err, "duplicate")
 	_, err = store.Inspect("same")
 	requireError(t, err, "duplicate")
 }
 func TestMissingRoot(t *testing.T) {
-	store := Store{filepath.Join(t.TempDir(), "absent")}
+	store := Store{Root: filepath.Join(t.TempDir(), "absent")}
 	list, warnings, err := store.List()
 	if err != nil || list == nil || len(list) != 0 || len(warnings) != 0 {
 		t.Fatal(list, warnings, err)
@@ -219,7 +219,7 @@ func TestRejectMalformedCompleteRows(t *testing.T) {
 		t.Run(bad, func(t *testing.T) {
 			root := t.TempDir()
 			put(t, root, "a", "session.v3.jsonl", header("a")+bad+"\n")
-			_, err := (&Store{root}).Inspect("a")
+			_, err := (&Store{Root: root}).Inspect("a")
 			requireError(t, err, "event")
 		})
 	}
@@ -227,7 +227,7 @@ func TestRejectMalformedCompleteRows(t *testing.T) {
 func TestHeaderMismatch(t *testing.T) {
 	root := t.TempDir()
 	put(t, root, "a", "session.v3.jsonl", strings.Replace(header("a"), `"version":3`, `"version":2`, 1))
-	_, err := (&Store{root}).Inspect("a")
+	_, err := (&Store{Root: root}).Inspect("a")
 	requireError(t, err, "header version")
 }
 func TestZstdConcatenatedFramesAndCorruption(t *testing.T) {
@@ -251,7 +251,7 @@ func TestZstdConcatenatedFramesAndCorruption(t *testing.T) {
 			}
 			root := t.TempDir()
 			put(t, root, "a", "session.v3.jsonl.zstd", string(data))
-			got, err := (&Store{root}).Inspect("a")
+			got, err := (&Store{Root: root}).Inspect("a")
 			if kind != "valid" {
 				if err == nil {
 					t.Fatal("accepted damaged stream")
@@ -274,7 +274,7 @@ func TestLinksAndNonregularArtifactsAreRejected(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	store := Store{root}
+	store := Store{Root: root}
 	list, warnings, err := store.List()
 	if err != nil || len(list) != 0 || len(warnings) != 1 {
 		t.Fatal(list, warnings, err)
@@ -295,7 +295,7 @@ func TestNewestFirstAndRawExtensions(t *testing.T) {
 	put(t, root, "a", "session.v3.jsonl", header("a"))
 	raw := `{"type":"external/opaque","seq":0,"time":99,"data":{},"sourceEventSeqs":[[1,3]],"ignorable":true}`
 	put(t, root, "c", "session.v3.jsonl", header("c")+raw+"\n")
-	store := Store{root}
+	store := Store{Root: root}
 	list, _, err := store.List()
 	if err != nil || len(list) != 3 || list[0].ID != "c" || list[1].ID != "a" {
 		t.Fatal(list, err)
@@ -314,7 +314,7 @@ func TestReadV4TimelineAndActivity(t *testing.T) {
 		row("tool/call", 2, `{"name":"bash"}`) +
 		row("request/header", 3, `{"header":{"config":{"provider":"p","model":"m"}}}`)
 	path := put(t, root, "v4-sess", "session.v4.jsonl", body)
-	got, err := (&Store{root}).Inspect("v4-sess")
+	got, err := (&Store{Root: root}).Inspect("v4-sess")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestReadV4Zstd(t *testing.T) {
 	data := enc.EncodeAll([]byte(headerAt("z4", 4)+row("turn/start", 0, `{"turn":1}`)), nil)
 	root := t.TempDir()
 	put(t, root, "z4", "session.v4.jsonl.zstd", string(data))
-	got, err := (&Store{root}).Inspect("z4")
+	got, err := (&Store{Root: root}).Inspect("z4")
 	if err != nil || got.FormatVersion != 4 || got.Encoding != "zstd" || got.Outcome != "incomplete" {
 		t.Fatal(got, err)
 	}
@@ -346,7 +346,7 @@ func TestV4PreferredOverV3InSameDirectory(t *testing.T) {
 	root := t.TempDir()
 	put(t, root, "both", "session.v3.jsonl", header("both"))
 	put(t, root, "both", "session.v4.jsonl", headerAt("both", 4)+row("turn/start", 0, `{"turn":1}`))
-	got, err := (&Store{root}).Inspect("both")
+	got, err := (&Store{Root: root}).Inspect("both")
 	if err != nil || got.FormatVersion != 4 || got.Outcome != "incomplete" {
 		t.Fatal(got, err)
 	}
@@ -356,7 +356,7 @@ func TestUnsupportedGenerationsStayRefused(t *testing.T) {
 	root := t.TempDir()
 	put(t, root, "old", "session.v2.jsonl", headerAt("old", 2))
 	put(t, root, "new", "session.v5.jsonl", headerAt("new", 5))
-	store := Store{root}
+	store := Store{Root: root}
 	_, err := store.Inspect("old")
 	requireError(t, err, "v2")
 	_, err = store.Inspect("new")

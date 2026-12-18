@@ -2,6 +2,8 @@ package adapter
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/xhd2015/agent-pro/agent/sessionadapter/conformance"
@@ -32,7 +34,28 @@ func TestTranscriptPagingConformance(t *testing.T) {
 		Session: func(t *testing.T) string { return id },
 		Rows:    5,
 		Limit:   2,
-		// The incremental half arrives with the follower (dsh and dsh-go adopt
-		// it together); until then this check reports the capability absent.
+		Append: func(t *testing.T, sessionID string) {
+			appendDSHLogRow(t, home, sessionID, 5)
+		},
 	})
+}
+
+// appendDSHLogRow appends one event to an existing fixture log, the way a
+// running session does. The store watches the artifact, so this is all an
+// incremental read needs to observe growth.
+func appendDSHLogRow(t *testing.T, home, id string, seq int) {
+	t.Helper()
+	dir := filepath.Join(home, "sessions", "project", id)
+	f, err := os.OpenFile(filepath.Join(dir, "session.v4.jsonl"), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := fmt.Sprintf(`{"type":"user/message","seq":%d,"time":%d,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"msg-%d"}]}}`, seq, 100+seq, seq) + "\n"
+	if _, err := f.WriteString(line); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 }

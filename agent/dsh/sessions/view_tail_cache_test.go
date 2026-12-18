@@ -31,7 +31,7 @@ func TestViewTailKeepsASetOfOpenPreviews(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := len(viewTails.cache); got != previews {
+	if got := len(store.tailCache.cache); got != previews {
 		t.Fatalf("cache holds %d cursors after opening %d previews", got, previews)
 	}
 
@@ -60,6 +60,9 @@ func TestViewTailEvictionHonoursTheByteBudget(t *testing.T) {
 	ResetInspectCache()
 	resetViewTails()
 	t.Cleanup(ResetInspectCache)
+	// The cache's accounting is per store, so the budgets this test fills are
+	// this store's own: no other test can spend them.
+	store := &Store{Root: t.TempDir()}
 
 	// Each cursor claims a quarter of the budget, so the fourth must evict.
 	each := viewTailsMaxBytes/4 + 1
@@ -67,15 +70,15 @@ func TestViewTailEvictionHonoursTheByteBudget(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		key := fmt.Sprintf("byte-%d", i)
 		keys = append(keys, key)
-		viewTails.mu.Lock()
-		storeViewTailLocked(key, &viewTailCursor{retained: each})
-		viewTails.mu.Unlock()
+		store.tailCache.mu.Lock()
+		store.tailCache.storeViewTailLocked(key, &viewTailCursor{retained: each})
+		store.tailCache.mu.Unlock()
 	}
 
-	viewTails.mu.Lock()
-	held, inCache := viewTailsBytesLocked(), len(viewTails.cache)
-	_, oldestKept := viewTails.cache[keys[0]]
-	viewTails.mu.Unlock()
+	store.tailCache.mu.Lock()
+	held, inCache := store.tailCache.bytesLocked(), len(store.tailCache.cache)
+	_, oldestKept := store.tailCache.cache[keys[0]]
+	store.tailCache.mu.Unlock()
 
 	if held > viewTailsMaxBytes {
 		t.Fatalf("cache retains %d bytes, budget is %d", held, viewTailsMaxBytes)
@@ -95,11 +98,12 @@ func TestViewTailKeepsTheCursorItIsServing(t *testing.T) {
 	ResetInspectCache()
 	resetViewTails()
 	t.Cleanup(ResetInspectCache)
+	store := &Store{Root: t.TempDir()}
 
-	viewTails.mu.Lock()
-	storeViewTailLocked("huge", &viewTailCursor{retained: viewTailsMaxBytes + 1})
-	_, kept := viewTails.cache["huge"]
-	viewTails.mu.Unlock()
+	store.tailCache.mu.Lock()
+	store.tailCache.storeViewTailLocked("huge", &viewTailCursor{retained: viewTailsMaxBytes + 1})
+	_, kept := store.tailCache.cache["huge"]
+	store.tailCache.mu.Unlock()
 	if !kept {
 		t.Fatal("the cursor being stored was evicted to meet the budget")
 	}

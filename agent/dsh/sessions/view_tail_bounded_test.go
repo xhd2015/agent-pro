@@ -34,9 +34,9 @@ func TestViewTailPlainPagingToHeadStaysBounded(t *testing.T) {
 
 	checkBounded := func(step string) {
 		t.Helper()
-		viewTails.mu.Lock()
-		cur := viewTails.cache[key]
-		viewTails.mu.Unlock()
+		store.tailCache.mu.Lock()
+		cur := store.tailCache.cache[key]
+		store.tailCache.mu.Unlock()
 		if cur == nil {
 			return
 		}

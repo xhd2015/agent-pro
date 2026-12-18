@@ -59,7 +59,13 @@ func ResolveRoot(opts Options) (string, error) {
 }
 
 // Store reads a project/session directory tree rooted at Root.
-type Store struct{ Root string }
+type Store struct {
+	Root string
+	// tailCache holds this store's decoded transcript windows. It belongs to
+	// the store rather than the package so a session's cursor can be dropped
+	// when the session is, and so two stores never share one byte budget.
+	tailCache viewTailCache
+}
 
 // NewStore resolves the root without creating directories or reading logs.
 func NewStore(opts Options) (*Store, error) {

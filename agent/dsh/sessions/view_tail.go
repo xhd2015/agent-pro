@@ -128,13 +128,44 @@ func (f *viewTailFlight) settle(view *View, err error) {
 	})
 }
 
-var viewTails = struct {
+// viewTailCache is one store's retained transcript cursors, keyed by artifact
+// path.
+//
+// It is a field and not a package variable because a cursor's lifetime is a
+// session's lifetime, not the process's: whoever can end the session must be
+// able to drop its cursor, and a process-wide map has no such owner -- an entry
+// outlives the store that created it, and two stores over one machine share a
+// budget neither of them owns.
+//
+// The zero value is usable: the maps are created under the mutex on first use,
+// so a Store built as a literal (tests and callers assembling a reader both do)
+// needs no constructor.
+type viewTailCache struct {
 	mu       sync.Mutex
 	cache    map[string]*viewTailCursor
 	inflight map[string]*viewTailFlight
-}{
-	cache:    map[string]*viewTailCursor{},
-	inflight: map[string]*viewTailFlight{},
+}
+
+// locked initialises the maps. Callers hold c.mu.
+func (c *viewTailCache) locked() {
+	if c.cache == nil {
+		c.cache = map[string]*viewTailCursor{}
+	}
+	if c.inflight == nil {
+		c.inflight = map[string]*viewTailFlight{}
+	}
+}
+
+// reset drops every cursor and counter this store retains.
+func (c *viewTailCache) reset() {
+	c.mu.Lock()
+	c.cache = map[string]*viewTailCursor{}
+	c.inflight = map[string]*viewTailFlight{}
+	c.mu.Unlock()
+	ViewTailReads.Store(0)
+	ViewTailFullFallbacks.Store(0)
+	ViewTailReadBytes.Store(0)
+	TailFullFallbacks.Store(0)
 }
 
 // viewTailClock orders cursor use for the cache's least-recently-used eviction.
@@ -153,16 +184,23 @@ var ViewTailFullFallbacks atomic.Int64
 // it to prove a cold read stays inside the window instead of reading the log.
 var ViewTailReadBytes atomic.Int64
 
+// resetViewTails zeroes the decode counters tests assert on.
+//
+// It no longer drops cursors, because it cannot need to: a cursor belongs to
+// the store that decoded it, so a test's previous store is garbage the moment
+// the test returns, and the next test's reads start from its own cache. That is
+// the property the old process-wide reset was standing in for.
 func resetViewTails() {
-	viewTails.mu.Lock()
-	viewTails.cache = map[string]*viewTailCursor{}
-	viewTails.inflight = map[string]*viewTailFlight{}
-	viewTails.mu.Unlock()
 	ViewTailReads.Store(0)
 	ViewTailFullFallbacks.Store(0)
 	ViewTailReadBytes.Store(0)
 	TailFullFallbacks.Store(0)
 }
+
+// ForgetViewTails drops this store's decoded windows. A caller that ends a
+// session, or that wants the next read to observe the artifact afresh, calls
+// this instead of reaching for a process-wide reset.
+func (s *Store) ForgetViewTails() { s.tailCache.reset() }
 
 // ViewTail returns a display projection of the newest keep messages without
 // decoding the whole log. keep is a projected-row target (default 50).
@@ -205,6 +243,7 @@ func (s *Store) ViewTailBefore(id string, beforeSeq int64, keep int, eligible fu
 // rows; nothing is prepended into the cached cursor, which stays bounded while
 // the user pages to the head.
 func (s *Store) olderView(cur *viewTailCursor, beforeSeq int64, keep int, eligible func(Message) bool) (*View, error) {
+	cache := &s.tailCache
 	a := cur.selected
 	comb := *cur
 	if cur.byCall != nil {
@@ -324,11 +363,11 @@ func (s *Store) olderView(cur *viewTailCursor, beforeSeq int64, keep int, eligib
 	// bounded on a huge log.
 	if len(comb.rows) <= viewTailMaxRows && comb.estimateRetained() <= viewTailMaxRetained {
 		comb.rebuild(0)
-		viewTails.mu.Lock()
-		if viewTails.cache[comb.path] == cur {
+		cache.mu.Lock()
+		if cache.cache[comb.path] == cur {
 			*cur = comb
 		}
-		viewTails.mu.Unlock()
+		cache.mu.Unlock()
 		return comb.view, nil
 	}
 	rows := make([]Message, 0, len(comb.rows))
@@ -341,13 +380,13 @@ func (s *Store) olderView(cur *viewTailCursor, beforeSeq int64, keep int, eligib
 		rows = append([]Message(nil), rows[len(rows)-viewTailMaxRows:]...)
 		more = true
 	}
-	viewTails.mu.Lock()
-	if viewTails.cache[cur.path] == cur {
+	cache.mu.Lock()
+	if cache.cache[cur.path] == cur {
 		cur.olderAnchorSeq = beforeSeq
 		cur.olderAnchorEnd = end
 		cur.droppedOld = true
 	}
-	viewTails.mu.Unlock()
+	cache.mu.Unlock()
 	view := *cur.view
 	view.Rows = rows
 	view.Truncated = more
@@ -369,6 +408,7 @@ func (c *viewTailCursor) estimateRetained() int {
 }
 
 func (s *Store) viewTail(id string, keep int, want func(*viewTailCursor) bool, windowed bool) (*View, *viewTailCursor, error) {
+	cache := &s.tailCache
 	selected, err := s.lookupArtifact(id)
 	if err != nil {
 		return nil, nil, err
@@ -383,13 +423,14 @@ func (s *Store) viewTail(id string, keep int, want func(*viewTailCursor) bool, w
 	size := info.Size()
 	key := selected.path
 	for attempt := 0; ; attempt++ {
-		viewTails.mu.Lock()
-		cur := viewTails.cache[key]
+		cache.mu.Lock()
+		cache.locked()
+		cur := cache.cache[key]
 		if cur != nil && (cur.path != selected.path || size < cur.size) {
 			cur = nil
 		}
-		if flight, busy := viewTails.inflight[key]; busy {
-			viewTails.mu.Unlock()
+		if flight, busy := cache.inflight[key]; busy {
+			cache.mu.Unlock()
 			<-flight.done
 			if attempt >= 1 {
 				return flight.view, flight.cursor, flight.err
@@ -399,18 +440,18 @@ func (s *Store) viewTail(id string, keep int, want func(*viewTailCursor) bool, w
 		if cur != nil && cur.size == size && cur.view != nil && (!windowed || want == nil || want(cur)) {
 			cur.lastUsed = viewTailClock.Add(1)
 			view := cur.view
-			viewTails.mu.Unlock()
+			cache.mu.Unlock()
 			return view, cur, nil
 		}
 		flight := &viewTailFlight{done: make(chan struct{})}
-		viewTails.inflight[key] = flight
-		viewTails.mu.Unlock()
+		cache.inflight[key] = flight
+		cache.mu.Unlock()
 		defer func() {
-			viewTails.mu.Lock()
-			if viewTails.inflight[key] == flight {
-				delete(viewTails.inflight, key)
+			cache.mu.Lock()
+			if cache.inflight[key] == flight {
+				delete(cache.inflight, key)
 			}
-			viewTails.mu.Unlock()
+			cache.mu.Unlock()
 			flight.settle(flight.view, flight.err)
 		}()
 
@@ -426,42 +467,43 @@ func (s *Store) viewTail(id string, keep int, want func(*viewTailCursor) bool, w
 		}
 		var view *View
 		if loadErr == nil {
-			viewTails.mu.Lock()
-			storeViewTailLocked(key, built)
-			viewTails.mu.Unlock()
+			cache.mu.Lock()
+			cache.storeViewTailLocked(key, built)
+			cache.mu.Unlock()
 			view = built.view
 		} else {
-			viewTails.mu.Lock()
-			if viewTails.cache[key] == built {
-				delete(viewTails.cache, key)
+			cache.mu.Lock()
+			if cache.cache[key] == built {
+				delete(cache.cache, key)
 			}
-			viewTails.mu.Unlock()
+			cache.mu.Unlock()
 		}
-		viewTails.mu.Lock()
+		cache.mu.Lock()
 		flight.view = view
 		flight.cursor = built
 		flight.err = loadErr
-		viewTails.mu.Unlock()
+		cache.mu.Unlock()
 		return view, built, loadErr
 	}
 }
 
-func storeViewTailLocked(key string, cur *viewTailCursor) {
+func (cache *viewTailCache) storeViewTailLocked(key string, cur *viewTailCursor) {
+	cache.locked()
 	cur.lastUsed = viewTailClock.Add(1)
-	viewTails.cache[key] = cur
-	for len(viewTails.cache) > viewTailsMaxEntries || viewTailsBytesLocked() > viewTailsMaxBytes {
-		if !evictOldestViewTailLocked(key) {
+	cache.cache[key] = cur
+	for len(cache.cache) > viewTailsMaxEntries || cache.bytesLocked() > viewTailsMaxBytes {
+		if !cache.evictOldestLocked(key) {
 			return
 		}
 	}
 }
 
-// evictOldestViewTailLocked drops the least recently used cursor, keeping key.
+// evictOldestLocked drops the least recently used cursor, keeping key.
 // It reports whether anything was dropped.
-func evictOldestViewTailLocked(keep string) bool {
+func (cache *viewTailCache) evictOldestLocked(keep string) bool {
 	victim := ""
 	oldest := int64(0)
-	for other, cached := range viewTails.cache {
+	for other, cached := range cache.cache {
 		if other == keep {
 			continue
 		}
@@ -472,16 +514,16 @@ func evictOldestViewTailLocked(keep string) bool {
 	if victim == "" {
 		return false
 	}
-	delete(viewTails.cache, victim)
+	delete(cache.cache, victim)
 	return true
 }
 
-// viewTailsBytesLocked answers the payload the cache retains. It sums the
+// bytesLocked answers the payload the cache retains. It sums the
 // cursors' own accounting rather than their rows: the value is maintained when a
 // view is rebuilt, and a cache insert happens far more often than a rebuild.
-func viewTailsBytesLocked() int {
+func (cache *viewTailCache) bytesLocked() int {
 	total := 0
-	for _, cached := range viewTails.cache {
+	for _, cached := range cache.cache {
 		total += cached.retained
 	}
 	return total
@@ -878,6 +920,17 @@ func (c *viewTailCursor) trimTail() {
 	if drop <= 0 {
 		return
 	}
+	// The cut lands on an event boundary. A row with Ord > 0 is a later piece of
+	// the same event as the row before it -- a reasoning block followed by an
+	// answer, a compaction's pending and settled rows -- so a window starting in
+	// the middle of one opens on a fragment with no beginning. Retracting costs
+	// at most that event's own row count, and Ord is the only exact answer to
+	// "is this row a continuation", because Seq alone names several rows.
+	for drop > 0 && drop < len(c.rows) && c.rows[drop].Ord > 0 {
+		drop--
+	}
+	// Retraction moved `drop` down, so the kept count is what remains above it.
+	kept = len(c.rows) - drop
 	rows := make([]Message, kept)
 	copy(rows, c.rows[drop:])
 	c.rows = rows

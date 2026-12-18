@@ -245,11 +245,11 @@ func TestViewTailCacheEvictsLeastRecentlyUsed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	viewTails.mu.Lock()
-	size := len(viewTails.cache)
-	_, newest := viewTails.cache[keys[len(keys)-1]]
-	_, oldest := viewTails.cache[keys[0]]
-	viewTails.mu.Unlock()
+	store.tailCache.mu.Lock()
+	size := len(store.tailCache.cache)
+	_, newest := store.tailCache.cache[keys[len(keys)-1]]
+	_, oldest := store.tailCache.cache[keys[0]]
+	store.tailCache.mu.Unlock()
 	if size > viewTailsMaxEntries {
 		t.Fatalf("cache=%d want <=%d", size, viewTailsMaxEntries)
 	}
@@ -471,7 +471,7 @@ func TestViewTailColdWindowAppliesWithdrawal(t *testing.T) {
 
 // An abandoned load must not block every later reader of that log.
 //
-// viewTail records an in-flight load in viewTails.inflight and waiters block on
+// viewTail records an in-flight load in the store's inflight map and waiters block on
 // its `done` channel. When the loader panics, the panic is recovered far above
 // -- net/http does it for a handler -- so an epilogue written inline at the end
 // never runs: the entry stayed, its channel never closed, and every later request
@@ -525,9 +525,9 @@ func TestViewTailReleasesTheFlightAfterAPanic(t *testing.T) {
 
 	// Whatever the panic left behind, the entry has to be gone and its channel
 	// closed, or the next reader of this log parks on it forever.
-	viewTails.mu.Lock()
-	leftover := viewTails.inflight[key]
-	viewTails.mu.Unlock()
+	store.tailCache.mu.Lock()
+	leftover := store.tailCache.inflight[key]
+	store.tailCache.mu.Unlock()
 	if leftover != nil {
 		select {
 		case <-leftover.done:
