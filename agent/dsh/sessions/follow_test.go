@@ -182,3 +182,31 @@ func TestViewTailCacheIsPerStore(t *testing.T) {
 		t.Fatalf("dropping store A's windows dropped store B's too (%d left)", n)
 	}
 }
+
+// A store's windows are droppable through it, and nothing else is affected:
+// that is what replaced the process-wide reset.
+func TestForgetViewTailsDropsOnlyThatStoresWindows(t *testing.T) {
+	ResetInspectCache()
+	t.Cleanup(ResetInspectCache)
+	root := t.TempDir()
+	messagesFor(t, root, "s-forget", 5)
+	store := &Store{Root: root}
+	if _, err := store.ViewTail("s-forget", 50); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(store.tailCache.cache); n != 1 {
+		t.Fatalf("held %d cursors before forgetting", n)
+	}
+	store.ForgetViewTails()
+	if n := len(store.tailCache.cache); n != 0 {
+		t.Fatalf("kept %d cursors after ForgetViewTails", n)
+	}
+	// And the next read is a fresh decode, not a hit on a stale window.
+	before := ViewTailReads.Load()
+	if _, err := store.ViewTail("s-forget", 50); err != nil {
+		t.Fatal(err)
+	}
+	if ViewTailReads.Load() == before {
+		t.Fatal("the read after forgetting was served from a dropped cursor")
+	}
+}

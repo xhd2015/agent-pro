@@ -186,10 +186,13 @@ var ViewTailReadBytes atomic.Int64
 
 // resetViewTails zeroes the decode counters tests assert on.
 //
-// It no longer drops cursors, because it cannot need to: a cursor belongs to
-// the store that decoded it, so a test's previous store is garbage the moment
-// the test returns, and the next test's reads start from its own cache. That is
-// the property the old process-wide reset was standing in for.
+// It does not drop cursors, and no longer can: a cursor belongs to the store
+// that decoded it, so a test's previous store is garbage the moment the test
+// returns and the next test's reads start from its own cache. Reaching across
+// stores to clear theirs would need a process-wide registry of every store
+// ever built -- the leak this change removed -- and would keep each one alive
+// for a reset nothing calls. A caller with a session in hand calls
+// Store.ForgetViewTails instead.
 func resetViewTails() {
 	ViewTailReads.Store(0)
 	ViewTailFullFallbacks.Store(0)

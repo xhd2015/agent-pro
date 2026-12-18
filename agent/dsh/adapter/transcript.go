@@ -292,9 +292,12 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 // answer the page the reader already had -- a reader tapping "earlier" got the
 // same rows back, which reads as a button that does nothing.
 func beforeCursor(rows []sessiondata.Message, cursor sessiondata.Cursor) []sessiondata.Message {
-	seq, ok := rowSeq(sessiondata.RowID(cursor))
-	if !ok || seq <= 0 {
+	if strings.TrimSpace(string(cursor)) == "" {
 		return rows
+	}
+	seq, ok := rowSeq(sessiondata.RowID(cursor))
+	if !ok {
+		return nil
 	}
 	ord := rowOrdinal(sessiondata.RowID(cursor))
 	kept := make([]sessiondata.Message, 0, len(rows))
@@ -318,8 +321,11 @@ func afterCursor(rows []sessiondata.Message, cursor sessiondata.Cursor) []sessio
 		return rows
 	}
 	seq, ok := rowSeq(sessiondata.RowID(cursor))
-	if !ok || seq <= 0 {
-		return rows
+	if !ok {
+		// An unreadable cursor is not "no cursor": reading from the start of the
+		// log is a different answer from the page the caller already holds, and
+		// answering the wrong one silently is how a client re-draws a turn.
+		return nil
 	}
 	ord := rowOrdinal(sessiondata.RowID(cursor))
 	kept := make([]sessiondata.Message, 0, len(rows))
