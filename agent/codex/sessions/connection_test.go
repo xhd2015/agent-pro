@@ -2,13 +2,12 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
-	"github.com/xhd2015/agent-pro/pkgs/agentstorage"
-	"github.com/xhd2015/agent-pro/pkgs/agentui"
 )
 
 // A proxy binding for an existing thread carries the thread's own provider id:
@@ -46,10 +45,10 @@ func TestBindCodexConnectionUsesTheThreadsProviderKey(t *testing.T) {
 	}
 }
 
-// A binding stored before the provider key was carried is repaired from the
-// thread before the delivery launches, so an existing selection starts working
-// without picking the model again.
-func TestDeliverRepairsABindingWithoutTheThreadsProviderKey(t *testing.T) {
+// The composer runs through the shared app-server, which cannot carry a
+// process-scoped llm-proxy provider yet: a session bound to one is refused
+// neutrally instead of being typed into a terminal under a different route.
+func TestDeliverRefusesAProxyRouteBoundThroughBindCodexConnection(t *testing.T) {
 	codexHome, agentRunHome, _ := deliverFixture(t)
 	t.Setenv("AGENT_RUN_HOME", agentRunHome)
 	conn := &adhoc.Connection{
@@ -61,35 +60,15 @@ func TestDeliverRepairsABindingWithoutTheThreadsProviderKey(t *testing.T) {
 	if err := BindCodexConnection(codexHome, deliverTestSessionID, conn); err != nil {
 		t.Fatal(err)
 	}
-	store, err := agentstorage.NewFileStore(agentRunHome)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Write the legacy shape back: the same connection, no provider key.
-	if err := store.UpdateSessionCodexConnection("codex-"+deliverTestSessionID, conn); err != nil {
-		t.Fatal(err)
-	}
-	if bound, _ := BoundCodexConnection(codexHome, deliverTestSessionID); bound != nil && bound.ProviderKey != "" {
-		t.Fatalf("fixture did not clear the provider key: %+v", bound)
-	}
-	err = Deliver(context.Background(), codexHome, deliverTestSessionID, "hello proxy", &DeliverOpts{
+	withAppServer(t, true)
+	err := Deliver(context.Background(), codexHome, deliverTestSessionID, "hello proxy", &DeliverOpts{
 		AgentRunHome: agentRunHome,
-		LiveHits:     func(string) ([]LiveHit, error) { return nil, nil },
-		Launch: func(_ context.Context, opts agentui.RunOptions) error {
-			return store.UpdateSessionTerminalSessionID(opts.SessionID, "term-1")
-		},
-		Send:    func(context.Context, agentstorage.Store, agentstorage.SessionMeta, string) error { return nil },
-		Confirm: func(context.Context, string, string, int) error { return nil },
 		AppServerJoin: func(context.Context, string, string, Delivery) (bool, error) {
 			t.Fatal("proxy route joined the shared app-server")
 			return false, nil
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	bound, err := BoundCodexConnection(codexHome, deliverTestSessionID)
-	if err != nil || bound == nil || bound.ProviderKey != "custom" {
-		t.Fatalf("binding was not repaired: %+v, %v", bound, err)
+	if !errors.Is(err, ErrDeliverServiceUnavailable) {
+		t.Fatalf("err = %v, want ErrDeliverServiceUnavailable", err)
 	}
 }

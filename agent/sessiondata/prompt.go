@@ -16,11 +16,12 @@ type Prompt struct {
 	// resend against the row it already committed, and a reader retires its own
 	// pending copy by the same value. Empty lets the runner mint one.
 	RequestID string
-	// AllowServiceStart lets the runner start its own background service when a
-	// delivery needs one (a runner whose service is its native driver). The
-	// caller's settings own the choice; a runner never reads them itself.
-	AllowServiceStart bool
 }
+
+// ErrPromptServiceUnavailable reports that the runner's own service (Codex's
+// managed app-server) could not be started or could not join the session. The
+// message is retryable: a service that is down now may answer shortly.
+var ErrPromptServiceUnavailable = errors.New("this session's runner service is not available; try again")
 
 // PromptImage is one attachment of a prompt: its bytes and their media type.
 type PromptImage struct {

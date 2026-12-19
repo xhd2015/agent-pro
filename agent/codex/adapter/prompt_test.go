@@ -11,16 +11,15 @@ import (
 )
 
 // The refusals a Codex send can answer are translated into the neutral words a
-// caller acts on: ownership offers a takeover, media says this session cannot
-// carry a picture, and a missing session is not found.
+// caller acts on: a service that cannot start or join is retryable-unavailable,
+// and a missing session is not found.
 func TestSubmitRefusalIsNeutral(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
 		want error
 	}{
-		{"owner elsewhere", codexsessions.ErrDeliverLiveElsewhere, sessiondata.ErrPromptOwnerElsewhere},
-		{"terminal cannot take images", codexsessions.ErrDeliverImagesNeedPTYOwner, sessiondata.ErrPromptMediaUnsupported},
+		{"service unavailable", codexsessions.ErrDeliverServiceUnavailable, sessiondata.ErrPromptServiceUnavailable},
 		{"no such session", codexsessions.ErrDeliverSessionNotFound, sessiondata.ErrPromptSessionNotFound},
 	}
 	for _, c := range cases {

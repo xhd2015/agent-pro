@@ -140,3 +140,25 @@ func TestDeliverViaAppServerCarriesImagesAndIdentity(t *testing.T) {
 		t.Fatalf("image block = %+v", picture)
 	}
 }
+
+// DeliverMessage is the composer's one path: a real app-server socket receives
+// thread/resume and turn/start, the rollout gets the user message, and no
+// agent-run terminal is consulted.
+func TestDeliverMessageEndToEndThroughAppServerSocket(t *testing.T) {
+	const id = "019f283a-1111-7fff-ffff-ffffffffff03"
+	home := deliverAppServerFixture(t, id, nil)
+	receipt, err := DeliverMessage(context.Background(), home, id, Delivery{
+		Text:      "hello through the service",
+		RequestID: "msg-e2e",
+	}, &DeliverOpts{
+		AgentRunHome: t.TempDir(),
+		Timeout:      2 * time.Second,
+		PollInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.RequestID != "msg-e2e" || receipt.TurnID != "turn-1" {
+		t.Fatalf("receipt = %+v", receipt)
+	}
+}

@@ -291,6 +291,22 @@ func TestRefusedAttachmentIsNotRetryable(t *testing.T) {
 	}
 }
 
+// A runner service that is not up yet is retryable: the same send may land
+// after the app-server starts.
+func TestServiceUnavailableIsRetryable(t *testing.T) {
+	q := Open(t.TempDir())
+	runner := &fakeRunner{sendErr: sessiondata.ErrPromptServiceUnavailable}
+	q.Bind(runner.delivery())
+	accept(t, q, "req-1", "hello")
+	waitFor(t, "the failed delivery", func() bool {
+		got := pendingOf(q)
+		return len(got) == 1 && got[0].State == sessiondata.PendingPromptFailed
+	})
+	if got := pendingOf(q)[0]; !got.Retryable || !strings.Contains(got.Error, "service") {
+		t.Fatalf("service unavailable reads unretryable: %+v", got)
+	}
+}
+
 func TestDiscardDropsTheEntryAndItsImages(t *testing.T) {
 	q := Open(t.TempDir())
 	runner := &fakeRunner{}

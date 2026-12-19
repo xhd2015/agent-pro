@@ -112,7 +112,6 @@ type entry struct {
 	Text              string      `json:"text,omitempty"`
 	Images            []imageMeta `json:"images,omitempty"`
 	Steer             bool        `json:"steer,omitempty"`
-	AllowServiceStart bool        `json:"allowServiceStart,omitempty"`
 	AcceptedAt        time.Time   `json:"acceptedAt"`
 	State             string      `json:"state"`
 	Attempts          int         `json:"attempts,omitempty"`
@@ -321,12 +320,11 @@ func (q *Queue) accept(ctx context.Context, sourceID, sessionID string, p sessio
 		return sessiondata.PromptAcceptance{RequestID: requestID, Status: sessiondata.PromptAcceptanceSent, Message: &msg}, nil
 	}
 	record := &entry{
-		RequestID:         requestID,
-		Text:              p.Text,
-		Steer:             steer,
-		AllowServiceStart: p.AllowServiceStart,
-		AcceptedAt:        q.now(),
-		State:             statePending,
+		RequestID:  requestID,
+		Text:       p.Text,
+		Steer:      steer,
+		AcceptedAt: q.now(),
+		State:      statePending,
 	}
 	for i, image := range p.Images {
 		record.Images = append(record.Images, imageMeta{MimeType: image.MimeType, Bytes: int64(len(image.Data))})
@@ -725,9 +723,8 @@ func (q *Queue) work(st *sessionState) {
 		q.mu.Unlock()
 		q.saveLocked(st)
 		prompt := sessiondata.Prompt{
-			Text:              next.Text,
-			RequestID:         next.RequestID,
-			AllowServiceStart: next.AllowServiceStart,
+			Text:      next.Text,
+			RequestID: next.RequestID,
 		}
 		steerDelivery := next.Steer
 		images := len(next.Images)
