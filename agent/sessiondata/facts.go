@@ -265,6 +265,10 @@ type ApprovalFacts struct {
 	// Outcome is empty while the approval is still waiting, and holds the
 	// decided outcome once the log recorded one.
 	Outcome string `json:"outcome,omitempty"`
+	// Anchor is the log's own position for this approval, in the spelling the
+	// runner that wrote it uses. Empty for a runner whose approvals are not
+	// recorded. See ApprovalAnchor.
+	Anchor string `json:"anchor,omitempty"`
 }
 
 // CompactionFacts is the newest compaction attempt.

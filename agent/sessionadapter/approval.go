@@ -36,7 +36,7 @@ func (r *Registry) Approvals(ctx context.Context, sourceID, sessionID string) ([
 // decision the runner accepted but has not yet recorded is a different fact from
 // one already in its log, and a caller that collapsed them would either claim a
 // decision it cannot see or invite a second submit.
-func (r *Registry) AnswerApproval(ctx context.Context, sourceID, sessionID, approvalID string, outcome sessiondata.ApprovalOutcome) (sessiondata.Approval, error) {
+func (r *Registry) AnswerApproval(ctx context.Context, sourceID, sessionID, approvalID string, decision sessiondata.ApprovalDecision) (sessiondata.Approval, error) {
 	adapter, err := r.Adapter(sourceID)
 	if err != nil {
 		return sessiondata.Approval{}, err
@@ -45,10 +45,10 @@ func (r *Registry) AnswerApproval(ctx context.Context, sourceID, sessionID, appr
 	if !ok {
 		return sessiondata.Approval{}, fmt.Errorf("%w: answer an approval for %s", ErrUnsupportedRunner, sourceID)
 	}
-	if !outcome.Valid() {
-		return sessiondata.Approval{}, fmt.Errorf("sessionadapter: unknown approval outcome %q", outcome)
+	if !decision.Outcome.Valid() {
+		return sessiondata.Approval{}, fmt.Errorf("sessionadapter: unknown approval outcome %q", decision.Outcome)
 	}
-	return answerer.AnswerApproval(ctx, sessionID, approvalID, outcome)
+	return answerer.AnswerApproval(ctx, sessionID, approvalID, decision)
 }
 
 // ApprovalCapabilities answers the approval capability set derived from one

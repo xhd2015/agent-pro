@@ -25,6 +25,12 @@ type Message struct {
 	// failed | interrupted.
 	Status string `json:"status,omitempty"`
 	Seq    int64  `json:"seq"`
+	// Anchor locates this row in its runner's record, in the same spelling an
+	// approval uses for its own position (see ApprovalAnchor). A caller places an
+	// approval's card beside the row whose anchor it matches.
+	//
+	// Empty means the runner states no position for its rows.
+	Anchor string `json:"anchor,omitempty"`
 	Time   int64  `json:"time"`
 	Kind   string `json:"kind"` // user | assistant | tool | thinking | error | aborted | command | context | compaction | plan | review | withdrawn
 	Text   string `json:"text,omitempty"`

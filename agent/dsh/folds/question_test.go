@@ -214,3 +214,83 @@ func TestQuestionLogOfProjectsEveryAnswer(t *testing.T) {
 		t.Fatalf("compaction = %+v", got.Compaction)
 	}
 }
+
+// foldQuestionAt folds with the log position the bus supplies, which is what an
+// approval's anchor is built from.
+func foldQuestionAt(t *testing.T, at []consumers.Point, events ...consumers.Event) questionLogState {
+	t.Helper()
+	consumer := QuestionLog()
+	state, ok := consumer.New().(*questionLogState)
+	if !ok {
+		t.Fatalf("QuestionLog.New() = %T", consumer.New())
+	}
+	for i, ev := range events {
+		point := consumers.Point{}
+		if i < len(at) {
+			point = at[i]
+		}
+		if err := consumer.Fold(state, ev, point); err != nil {
+			t.Fatalf("fold %s: %v", ev.Type, err)
+		}
+	}
+	return *state
+}
+
+// An approval records the tool call it governs, so a card can be drawn beside that
+// call instead of at the bottom of a long transcript.
+//
+// The position is the call's own sequence, spelled `seq:<n>` -- the same spelling the
+// transcript's rows carry, so a caller places a card by comparing two tokens from one
+// runner and never parses either.
+func TestQuestionLogRecordsWhereAnApprovalWasAsked(t *testing.T) {
+	state := foldQuestionAt(t,
+		[]consumers.Point{{Seq: 9}, {Seq: 10}, {Seq: 39}, {Seq: 40}},
+		questionEvent(t, dshsession.EventToolCall, 1, map[string]any{"callId": "call-1"}),
+		questionEvent(t, dshsession.EventApprovalAsked, 1, map[string]any{"id": "approval-1", "toolName": "bash", "callId": "call-1"}),
+		questionEvent(t, dshsession.EventToolCall, 2, map[string]any{"callId": "call-2"}),
+		questionEvent(t, dshsession.EventApprovalAsked, 2, map[string]any{"id": "approval-2", "toolName": "bash", "callId": "call-2"}),
+	)
+	if len(state.Approvals) != 2 {
+		t.Fatalf("folded %d approvals, want 2", len(state.Approvals))
+	}
+	if state.Approvals[0].Anchor != "seq:9" {
+		t.Fatalf("first anchor = %q, want seq:9", state.Approvals[0].Anchor)
+	}
+	if state.Approvals[1].Anchor != "seq:39" {
+		t.Fatalf("second anchor = %q, want seq:39", state.Approvals[1].Anchor)
+	}
+}
+
+// The anchor survives the projection, which is the only copy a page reads.
+func TestQuestionLogOfCarriesTheAnchor(t *testing.T) {
+	state := foldQuestionAt(t,
+		[]consumers.Point{{Seq: 1533}, {Seq: 1534}},
+		questionEvent(t, dshsession.EventToolCall, 1, map[string]any{"callId": "call-1"}),
+		questionEvent(t, dshsession.EventApprovalAsked, 1, map[string]any{"id": "approval-1", "callId": "call-1"}),
+	)
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := QuestionLogOf(sessiondata.FoldSnapshot{
+		Values: map[string]json.RawMessage{QuestionLogID: raw},
+	})
+	if len(facts.Approvals) != 1 {
+		t.Fatalf("projected %d approvals, want 1", len(facts.Approvals))
+	}
+	if facts.Approvals[0].Anchor != "seq:1533" {
+		t.Fatalf("anchor = %q, want seq:1533", facts.Approvals[0].Anchor)
+	}
+}
+
+// A fold that never saw the call records no anchor rather than a wrong one: "no
+// position" is a card at the bottom, while "seq:0" would place it before the
+// transcript started.
+func TestQuestionLogWithoutAPositionRecordsNoAnchor(t *testing.T) {
+	state := foldQuestionAt(t, nil,
+		questionEvent(t, dshsession.EventApprovalAsked, 1, map[string]any{"id": "approval-1", "callId": "unknown"}),
+	)
+	if got := state.Approvals[0].Anchor; got != "" {
+		t.Fatalf("anchor = %q, want empty", got)
+	}
+}

@@ -297,7 +297,7 @@ type ApprovalReader interface {
 // neutral error: ErrApprovalNotOpen for a question that can no longer take a
 // decision, and the caller renders a stale card without reading a runner's words.
 type ApprovalAnswerer interface {
-	AnswerApproval(ctx context.Context, sessionID, approvalID string, outcome sessiondata.ApprovalOutcome) (sessiondata.Approval, error)
+	AnswerApproval(ctx context.Context, sessionID, approvalID string, decision sessiondata.ApprovalDecision) (sessiondata.Approval, error)
 }
 
 // ApprovalListener is the startup half of the approval capability.

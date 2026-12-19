@@ -156,7 +156,10 @@ func (a *Adapter) Approvals(ctx context.Context, sessionID string) ([]sessiondat
 		}
 		seen[id] = true
 		out = append(out, sessiondata.Approval{
-			ID:               id,
+			ID: id,
+			// No anchor: this frame reached us before the log recorded it, so there
+			// is no position yet. The next read finds the record and its anchor.
+			Decisions:        a.approvalDecisions(),
 			CallID:           frame.callID,
 			ToolName:         frame.toolName,
 			Reason:           frame.reason,
@@ -183,6 +186,8 @@ func (a *Adapter) approvalStateOf(facts sessiondata.ApprovalFacts, unresolved ma
 		RequestedSandbox: facts.RequestedSandbox,
 		EffectiveSandbox: facts.EffectiveSandbox,
 		Command:          facts.Command,
+		Anchor:           sessiondata.ApprovalAnchor(facts.Anchor),
+		Decisions:        a.approvalDecisions(),
 	}
 	switch {
 	case facts.Outcome != "":
@@ -212,9 +217,26 @@ func (a *Adapter) approvalStateOf(facts sessiondata.ApprovalFacts, unresolved ma
 // It refuses rather than reporting success whenever it cannot prove the decision
 // travelled: no held frame, a logged decision, and a closed stream are three reasons
 // for the same refusal, because a caller can act on none of them differently.
-func (a *Adapter) AnswerApproval(ctx context.Context, sessionID, approvalID string, outcome sessiondata.ApprovalOutcome) (sessiondata.Approval, error) {
-	if !outcome.Valid() {
-		return sessiondata.Approval{}, fmt.Errorf("dsh adapter: unknown approval outcome %q", outcome)
+// approvalDecisions is the set DSH accepts for an approval.
+//
+// Two, and only two. A sandbox escalation covers the call that asked for it, and a
+// wider grant is a second question rather than a standing one -- DSH has no
+// session-scoped approval cache to write and no policy amendment to carry. The
+// vocabulary names the other two because another runner offers them; this adapter
+// never does, and says so here rather than by refusing a decision it advertised.
+func (a *Adapter) approvalDecisions() []sessiondata.ApprovalChoice {
+	return sessiondata.DefaultDecisions()
+}
+
+func (a *Adapter) AnswerApproval(ctx context.Context, sessionID, approvalID string, decision sessiondata.ApprovalDecision) (sessiondata.Approval, error) {
+	if !decision.Outcome.Valid() {
+		return sessiondata.Approval{}, fmt.Errorf("dsh adapter: unknown approval outcome %q", decision.Outcome)
+	}
+	// A decision this approval did not offer is refused, not downgraded: a reader who
+	// chose a standing grant and got one call has been told something untrue.
+	if decision.Outcome.Standing() {
+		return sessiondata.Approval{}, fmt.Errorf("%w: DSH offers no standing grant, got %q",
+			sessiondata.ErrApprovalUnsupportedDecision, decision.Outcome)
 	}
 	approvalID = strings.TrimSpace(approvalID)
 	if approvalID == "" {
@@ -230,7 +252,7 @@ func (a *Adapter) AnswerApproval(ctx context.Context, sessionID, approvalID stri
 	if stream == nil {
 		return sessiondata.Approval{}, fmt.Errorf("%w: the event stream behind it is closed", sessiondata.ErrApprovalNotOpen)
 	}
-	if err := stream.Decide(ctx, frame.eventID, outcome); err != nil {
+	if err := stream.Decide(ctx, frame.eventID, decision.Outcome); err != nil {
 		return sessiondata.Approval{}, err
 	}
 	// Delivered: the frame is no longer answerable on this stream.
@@ -244,8 +266,25 @@ func (a *Adapter) AnswerApproval(ctx context.Context, sessionID, approvalID stri
 		EffectiveSandbox: frame.effective,
 		Command:          frame.command,
 		State:            sessiondata.ApprovalDecided,
-		Outcome:          outcome,
+		Outcome:          decision.Outcome,
+		Anchor:           sessiondata.ApprovalAnchor(a.approvalAnchorOf(sessionID, approvalID)),
+		Decisions:        a.approvalDecisions(),
 	}, nil
+}
+
+// approvalAnchorOf answers where one approval sits, read from the same fold the
+// listing reads, so an answer's card lands where its question was asked.
+func (a *Adapter) approvalAnchorOf(sessionID, approvalID string) string {
+	recorded, known := a.recordedApprovals(sessionID)
+	if !known {
+		return ""
+	}
+	for _, facts := range recorded {
+		if facts.ID == approvalID {
+			return facts.Anchor
+		}
+	}
+	return ""
 }
 
 // approvalRefusal explains a decision that cannot travel, saying only what the log

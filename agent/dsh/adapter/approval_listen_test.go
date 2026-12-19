@@ -201,7 +201,7 @@ func TestApprovalListenerMakesAnApprovalAnswerable(t *testing.T) {
 	}
 	waitForOpenApproval(t, a, sessionID)
 
-	answered, err := a.AnswerApproval(ctx, sessionID, "approval-1", sessiondata.ApprovalAllowedOnce)
+	answered, err := a.AnswerApproval(ctx, sessionID, "approval-1", sessiondata.ApprovalDecision{Outcome: sessiondata.ApprovalAllowedOnce})
 	if err != nil {
 		t.Fatalf("answer: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestAnswerApprovalRefusesAnApprovalItNeverHeard(t *testing.T) {
 	if err := a.StartApprovalListener(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if _, err := a.AnswerApproval(ctx, sessionID, "approval-unknown", sessiondata.ApprovalRejected); !errors.Is(err, sessiondata.ErrApprovalNotOpen) {
+	if _, err := a.AnswerApproval(ctx, sessionID, "approval-unknown", sessiondata.ApprovalDecision{Outcome: sessiondata.ApprovalRejected}); !errors.Is(err, sessiondata.ErrApprovalNotOpen) {
 		t.Fatalf("error = %v, want ErrApprovalNotOpen", err)
 	}
 }

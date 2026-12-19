@@ -31,6 +31,7 @@ func convertMessage(m dshsessions.Message) sessiondata.Message {
 	out := sessiondata.Message{
 		ID:          rowID(m.Seq, m.Ord),
 		Seq:         m.Seq,
+		Anchor:      string(SeqAnchor(m.Seq)),
 		Time:        m.Time,
 		Kind:        m.Kind,
 		Text:        m.Text,

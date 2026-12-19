@@ -63,6 +63,17 @@ func rowID(seq int64, ord int) sessiondata.RowID {
 	return sessiondata.RowID(strconv.FormatInt(seq, 10) + rowOrdinalSeparator + strconv.Itoa(ord))
 }
 
+// SeqAnchor spells one log sequence as an approval's or a row's position.
+//
+// The spelling lives here because this adapter is the only thing that mints or
+// reads it: a caller compares two anchors from this runner and never parses one.
+func SeqAnchor(seq int64) sessiondata.ApprovalAnchor {
+	if seq <= 0 {
+		return ""
+	}
+	return sessiondata.ApprovalAnchor("seq:" + strconv.FormatInt(seq, 10))
+}
+
 // rowOrdinalSeparator splits a row id into its sequence and ordinal. Digits, `-`
 // and `.` never appear in it, so a bare sequence parses unambiguously.
 const rowOrdinalSeparator = "#"

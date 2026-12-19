@@ -2,6 +2,7 @@ package folds
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	dshsession "github.com/xhd2015/deepseek-harness-go/session"
@@ -38,6 +39,12 @@ type questionLogState struct {
 	// It is deliberately unbounded: the list is what a reload redraws, and a
 	// session that asked a hundred approvals must redraw a hundred cards.
 	Approvals []questionLogApproval `json:"approvals,omitempty"`
+	// ToolCallSeq maps a call id to the sequence its tool call was written at.
+	//
+	// It exists for one join: an approval names the call it blocks, and the call is
+	// the row a card can be drawn beside. The approval's own event sits after the
+	// call, and no transcript row is written for it.
+	ToolCallSeq map[string]int64 `json:"toolCallSeq,omitempty"`
 	// Compaction is the newest attempt, nil when the session never compacted.
 	Compaction *questionLogCompaction `json:"compaction,omitempty"`
 }
@@ -55,6 +62,10 @@ type questionLogApproval struct {
 	// decided outcome once approval/decided was written -- `interrupted` when a
 	// steer ended it.
 	Outcome string `json:"outcome,omitempty"`
+	// Anchor is the sequence of the tool call this approval governs, spelled for a
+	// card to place itself by. It is what makes an answered approval sit beside the
+	// call it blocked instead of at the bottom of a long transcript.
+	Anchor string `json:"anchor,omitempty"`
 }
 
 // questionLogCompaction is the newest compaction attempt.
@@ -77,12 +88,17 @@ type questionLogCompaction struct {
 func QuestionLog() consumers.Consumer {
 	return &consumers.Typed[questionLogState]{
 		Name: QuestionLogID,
-		Ver:  1,
+		// 2 added the approval's anchor: a fold cached at 1 has no position for a
+		// question it recorded, and the anchor is what draws a card where the reader
+		// asks it to be. The version bump is the rebuild.
+		Ver: 2,
 		Watch: []string{
 			dshsession.EventQuestionInterrupted,
 			dshsession.EventApprovalAsked,
 			dshsession.EventApprovalDecided,
 			dshsession.EventCompactionEnd,
+			// A tool call is watched only to date the approval that governs it.
+			dshsession.EventToolCall,
 		},
 		Init: func(state *questionLogState) {
 			state.Interrupted = map[string]string{}
@@ -91,7 +107,7 @@ func QuestionLog() consumers.Consumer {
 	}
 }
 
-func foldQuestionLog(state *questionLogState, ev consumers.Event, _ consumers.Point) error {
+func foldQuestionLog(state *questionLogState, ev consumers.Event, point consumers.Point) error {
 	switch ev.Type {
 	case dshsession.EventQuestionInterrupted:
 		var payload struct {
@@ -111,6 +127,17 @@ func foldQuestionLog(state *questionLogState, ev consumers.Event, _ consumers.Po
 			state.Interrupted = map[string]string{}
 		}
 		state.Interrupted[payload.CallID] = cause
+	case dshsession.EventToolCall:
+		var payload struct {
+			CallID string `json:"callId"`
+		}
+		if json.Unmarshal(ev.Data, &payload) != nil || payload.CallID == "" || point.Seq <= 0 {
+			return nil
+		}
+		if state.ToolCallSeq == nil {
+			state.ToolCallSeq = map[string]int64{}
+		}
+		state.ToolCallSeq[payload.CallID] = point.Seq
 	case dshsession.EventApprovalAsked:
 		var payload struct {
 			ID               string `json:"id"`
@@ -133,6 +160,7 @@ func foldQuestionLog(state *questionLogState, ev consumers.Event, _ consumers.Po
 			ID:               payload.ID,
 			ToolName:         payload.ToolName,
 			CallID:           payload.CallID,
+			Anchor:           approvalAnchorAt(state.ToolCallSeq[payload.CallID]),
 			Reason:           payload.Reason,
 			RequestedSandbox: payload.RequestedSandbox,
 			EffectiveSandbox: payload.EffectiveSandbox,
@@ -188,6 +216,18 @@ func questionLogApprovalAt(approvals []questionLogApproval, id string) int {
 	return -1
 }
 
+// approvalAnchorAt spells one approval's position.
+//
+// The spelling is the runner's own: `seq:<n>` is what this adapter also writes on a
+// transcript row, so a card and the row it belongs to carry the same token and a
+// caller compares them without parsing either.
+func approvalAnchorAt(seq int64) string {
+	if seq <= 0 {
+		return ""
+	}
+	return "seq:" + strconv.FormatInt(seq, 10)
+}
+
 // QuestionLogOf projects the fold's state onto the neutral facts.
 //
 // It answers nil for a session that never asked anything or compacted: an empty
@@ -220,6 +260,7 @@ func QuestionLogOf(snap sessiondata.FoldSnapshot) *sessiondata.QuestionLogFacts 
 				EffectiveSandbox: approval.EffectiveSandbox,
 				Command:          approval.Command,
 				Outcome:          approval.Outcome,
+				Anchor:           approval.Anchor,
 			})
 		}
 	}

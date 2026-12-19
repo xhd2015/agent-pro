@@ -46,11 +46,62 @@ const (
 // decision on record and the other has none. Neither can take one.
 func (s ApprovalState) Answerable() bool { return s == ApprovalOpen }
 
+// ApprovalAnchor locates an approval inside its runner's own record.
+//
+// Opaque on purpose, and deliberately a string. A runner whose questions are log
+// events can say where one sits; a runner whose questions live only on a live
+// connection cannot, and both are ordinary. So the value is a token the producing
+// adapter mints and only that adapter reads -- a caller compares it for equality
+// against another token from the same runner and never parses it. An integer
+// sequence is one runner's spelling of this, not the concept: writing `int64` here
+// would make every future runner's position have to be a number.
+//
+// Empty means "no position known". A card with no anchor is a card with nowhere to
+// sit, and the product draws it where a new event belongs.
+type ApprovalAnchor string
+
+// ApprovalChoice is one decision a runner will accept for one approval.
+//
+// The set belongs to the approval, not to the product: a runner that can offer a
+// standing grant offers it, and a runner that cannot does not have to pretend. A
+// caller that receives none falls back to the two every runner must accept --
+// `allowed-once` and `rejected` -- which is what DSH answers today.
+type ApprovalChoice struct {
+	// Outcome is the decision this choice delivers.
+	Outcome ApprovalOutcome `json:"outcome"`
+	// Label is the runner's own wording for the button, shown verbatim. Empty means
+	// the product's own words for the outcome.
+	Label string `json:"label,omitempty"`
+	// Standing reports that the grant outlives the call it answers.
+	Standing bool `json:"standing,omitempty"`
+}
+
+// ApprovalDecision is one submitted decision.
+//
+// Outcome plus a payload rather than a bare outcome, because a runner's grant is
+// not always a word: Codex approves by amending a policy, and what it amends is a
+// structure. The payload is that structure, passed through unread -- the moment a
+// neutral type understood "this is an exec-policy prefix" it would be speaking one
+// runner's vocabulary.
+type ApprovalDecision struct {
+	// Outcome is the decision, and must be one the approval offered.
+	Outcome ApprovalOutcome `json:"outcome"`
+	// Payload is the runner's own encoding of a grant's terms, opaque to every
+	// caller. Empty for a plain allow or reject.
+	Payload string `json:"payload,omitempty"`
+}
+
 // ApprovalOutcome is one decision on one approval.
 //
-// Deliberately two values: a sandbox escalation is granted for the one call it
-// asks about, and anything wider is a second question. There is no "always allow"
-// here because there is no such question to answer.
+// Four values, because the runners genuinely differ and the difference is not a
+// detail: DSH asks about one call and a standing grant is not a question it can
+// put, while Codex offers "approve for the session" and "approve and amend the
+// policy" on the same prompt. A two-value type would have forced one of them to
+// lie -- either refusing a grant the reader was offered, or recording a standing
+// grant as a one-off.
+//
+// Which of these a given approval accepts is `Approval.Decisions`; a decision
+// outside that set is refused rather than downgraded.
 type ApprovalOutcome string
 
 const (
@@ -60,11 +111,42 @@ const (
 	// because a command written for wider access is not a command that survives a
 	// silent downgrade.
 	ApprovalRejected ApprovalOutcome = "rejected"
+	// ApprovalAllowedForSession grants the same access for the rest of the session.
+	// It carries no payload: the runner's own session-scoped cache is the grant.
+	ApprovalAllowedForSession ApprovalOutcome = "allowed-for-session"
+	// ApprovalAllowedAndRemember grants the access and writes a rule for the
+	// future. Its terms travel in ApprovalDecision.Payload, which only the runner
+	// that offered the choice can read.
+	ApprovalAllowedAndRemember ApprovalOutcome = "allowed-and-remember"
 )
 
-// Valid reports whether a decision is one a runner accepts.
+// Valid reports whether a decision is one this vocabulary names.
+//
+// It answers "is this a word", not "will this runner take it": the second question
+// needs the approval, and asking it here is what let a caller send a standing grant
+// to a runner that had offered no such thing.
 func (o ApprovalOutcome) Valid() bool {
-	return o == ApprovalAllowedOnce || o == ApprovalRejected
+	switch o {
+	case ApprovalAllowedOnce, ApprovalRejected, ApprovalAllowedForSession, ApprovalAllowedAndRemember:
+		return true
+	}
+	return false
+}
+
+// Standing reports whether a grant outlives the call it answers.
+func (o ApprovalOutcome) Standing() bool {
+	return o == ApprovalAllowedForSession || o == ApprovalAllowedAndRemember
+}
+
+// DefaultDecisions is what every runner must accept for every approval it asks.
+//
+// It is the fallback a caller uses when an approval carries no list of its own, and
+// the set DSH always answers with: run this call, or refuse it.
+func DefaultDecisions() []ApprovalChoice {
+	return []ApprovalChoice{
+		{Outcome: ApprovalAllowedOnce},
+		{Outcome: ApprovalRejected},
+	}
 }
 
 // Approval is one sandbox escalation and its state.
@@ -92,6 +174,12 @@ type Approval struct {
 	State ApprovalState `json:"state"`
 	// Outcome is the decision on record, empty while the state is not Decided.
 	Outcome ApprovalOutcome `json:"outcome,omitempty"`
+	// Anchor is where this approval sits in its runner's record, empty when the
+	// runner's approvals are not recorded anywhere. See ApprovalAnchor.
+	Anchor ApprovalAnchor `json:"anchor,omitempty"`
+	// Decisions is the set this approval accepts, empty when the runner offers no
+	// choice beyond the default two. See ApprovalChoice.
+	Decisions []ApprovalChoice `json:"decisions,omitempty"`
 }
 
 // Escalation reports whether this approval carries a complete structured
@@ -107,3 +195,10 @@ func (a Approval) Escalation() bool {
 // one. A page that renders this as an error box would be claiming a failure where
 // the honest answer is "this question is over".
 var ErrApprovalNotOpen = errors.New("this approval is no longer open")
+
+// ErrApprovalUnsupportedDecision reports a decision the runner will not take for
+// this approval.
+//
+// Distinct from ErrApprovalNotOpen on purpose: that one says the question is over,
+// this one says the question is open and the answer is not one of its options.
+var ErrApprovalUnsupportedDecision = errors.New("this runner does not accept that decision for this approval")

@@ -170,7 +170,7 @@ func TestAnswerApprovalRefusesWithoutAFrame(t *testing.T) {
 		consumers.QuestionID: liveValue(t),
 	}, true)
 
-	_, err := a.AnswerApproval(context.Background(), "s-approval", "approval-6", sessiondata.ApprovalAllowedOnce)
+	_, err := a.AnswerApproval(context.Background(), "s-approval", "approval-6", sessiondata.ApprovalDecision{Outcome: sessiondata.ApprovalAllowedOnce})
 	if !errors.Is(err, sessiondata.ErrApprovalNotOpen) {
 		t.Fatalf("error = %v, want ErrApprovalNotOpen", err)
 	}
@@ -182,7 +182,7 @@ func TestAnswerApprovalRefusesAnUnknownOutcome(t *testing.T) {
 		consumers.QuestionID: liveValue(t, "approval-7"),
 	}, true)
 
-	if _, err := a.AnswerApproval(context.Background(), "s-approval", "approval-7", "always"); err == nil {
+	if _, err := a.AnswerApproval(context.Background(), "s-approval", "approval-7", sessiondata.ApprovalDecision{Outcome: "always"}); err == nil {
 		t.Fatal("an unknown outcome was accepted")
 	}
 }
@@ -236,3 +236,50 @@ var (
 	_ sessionadapter.ApprovalReader   = (*Adapter)(nil)
 	_ sessionadapter.ApprovalAnswerer = (*Adapter)(nil)
 )
+
+// A logged approval carries where it sits, and offers exactly the two choices this
+// runner accepts.
+func TestApprovalsCarryTheAnchorAndTheDecisions(t *testing.T) {
+	a := approvalFixture(t, map[string]json.RawMessage{
+		folds.QuestionLogID: questionLogValue(t, map[string]any{
+			"id": "approval-anchor", "anchor": "seq:1533", "outcome": "rejected",
+		}),
+		consumers.QuestionID: liveValue(t, "approval-anchor"),
+	}, true)
+
+	list, err := a.Approvals(context.Background(), "s-approval")
+	if err != nil {
+		t.Fatalf("Approvals: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("approvals = %+v, want one", list)
+	}
+	if list[0].Anchor != "seq:1533" {
+		t.Fatalf("anchor = %q, want seq:1533", list[0].Anchor)
+	}
+	if len(list[0].Decisions) != 2 {
+		t.Fatalf("decisions = %+v, want two", list[0].Decisions)
+	}
+	if list[0].Decisions[0].Outcome != sessiondata.ApprovalAllowedOnce ||
+		list[0].Decisions[1].Outcome != sessiondata.ApprovalRejected {
+		t.Fatalf("decisions = %+v, want allowed-once then rejected", list[0].Decisions)
+	}
+	for _, choice := range list[0].Decisions {
+		if choice.Standing {
+			t.Fatalf("DSH offered a standing grant: %+v", choice)
+		}
+	}
+}
+
+// A standing grant is refused rather than downgraded to one call.
+func TestAnswerApprovalRefusesAStandingGrant(t *testing.T) {
+	a := approvalFixture(t, map[string]json.RawMessage{
+		consumers.QuestionID: liveValue(t, "approval-standing"),
+	}, true)
+
+	_, err := a.AnswerApproval(context.Background(), "s-approval", "approval-standing",
+		sessiondata.ApprovalDecision{Outcome: sessiondata.ApprovalAllowedForSession})
+	if !errors.Is(err, sessiondata.ErrApprovalUnsupportedDecision) {
+		t.Fatalf("error = %v, want ErrApprovalUnsupportedDecision", err)
+	}
+}
