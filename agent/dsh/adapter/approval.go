@@ -323,6 +323,26 @@ func (a *Adapter) unresolvedApprovals(sessionID string) (map[string]bool, bool) 
 	return unresolved, true
 }
 
+// ApprovalIDForEvent answers the approval one waterfall frame carries.
+//
+// A page that learned the waterfall spelling before the approval id existed still
+// answers by it. Translating here rather than there keeps the mapping where the
+// frames are: a caller never sees a waterfall id become a lookup of its own.
+func (a *Adapter) ApprovalIDForEvent(sessionID, eventID string) string {
+	wanted := strings.TrimSpace(eventID)
+	if wanted == "" {
+		return ""
+	}
+	a.approvals.mu.Lock()
+	defer a.approvals.mu.Unlock()
+	for id, frame := range a.approvals.byID {
+		if frame.eventID == wanted && frame.sessionID == sessionID {
+			return id
+		}
+	}
+	return ""
+}
+
 // forgetByEventID drops the frame whose waterfall id is eventID.
 //
 // A cancel names the waterfall, not the approval, so the two ids are matched here
