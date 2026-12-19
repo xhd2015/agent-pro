@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -75,5 +76,11 @@ func TestCompactionSummaryPreservesRPCError(t *testing.T) {
 	var rpcErr *RPCError
 	if !errors.As(err, &rpcErr) || rpcErr.Code != "session/not-found" || rpcErr.Method != "session/compactionSummary" {
 		t.Fatalf("err = %v", err)
+	}
+	if rpcErr.Message != "secret" {
+		t.Fatalf("message = %q, want the server's own sentence kept off Error()", rpcErr.Message)
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Fatalf("Error() leaked the server message: %v", err)
 	}
 }

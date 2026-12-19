@@ -41,6 +41,9 @@ func (a *Adapter) CompactionSummary(ctx context.Context, sessionID string, addre
 	if err != nil {
 		var rpcErr *dshweb.RPCError
 		if errors.As(err, &rpcErr) && strings.TrimSpace(rpcErr.Code) == "session/not-found" {
+			if detail := strings.TrimSpace(rpcErr.Message); detail != "" {
+				return sessiondata.CompactionSummary{}, fmt.Errorf("%w: %s", sessiondata.ErrCompactionSummaryNotFound, detail)
+			}
 			return sessiondata.CompactionSummary{}, fmt.Errorf("%w: %s", sessiondata.ErrCompactionSummaryNotFound, sessionID)
 		}
 		return sessiondata.CompactionSummary{}, err

@@ -51,8 +51,8 @@ func TestDSHCompactionSummaryMapsNoteworthyAnswers(t *testing.T) {
 		if !errors.Is(err, sessiondata.ErrCompactionSummaryNotFound) {
 			t.Fatalf("err = %v, want ErrCompactionSummaryNotFound", err)
 		}
-		if strings.Contains(err.Error(), "secret") {
-			t.Fatalf("the daemon's own message leaked: %v", err)
+		if !strings.Contains(err.Error(), "secret") {
+			t.Fatalf("err = %v, want the recorded reason preserved", err)
 		}
 	})
 	t.Run("other refusal stays an ordinary error", func(t *testing.T) {

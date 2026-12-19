@@ -256,13 +256,17 @@ var injectableKinds = map[string]bool{"user": true, "thinking": true, "assistant
 
 // RPCError is a refusal DSH itself produced, as opposed to a transport failure.
 //
-// Only the code is carried: the server's message can quote request content, and
-// callers log what this renders.
+// Error() renders the code alone: the server's message can quote request content,
+// and callers log what Error() renders. Message keeps the server's sentence for
+// the few callers whose refusal is safe to surface (a compaction summary that
+// names why no text was produced); it is never part of Error().
 type RPCError struct {
 	// Method is the RPC that was refused, e.g. "session/edit".
 	Method string
 	// Code is DSH's own error code, e.g. "session/edit-rejected".
 	Code string
+	// Message is the server's own sentence, when the caller may show it.
+	Message string
 }
 
 func (e *RPCError) Error() string {
@@ -699,7 +703,7 @@ func (c Client) rpcWithCookie(ctx context.Context, method string, args any, resu
 		// failure, without parsing this sentence. The server's own message stays
 		// off the error string: it may echo request content, and callers log this.
 		if envelope.Result.Error != nil {
-			return &RPCError{Method: method, Code: envelope.Result.Error.Code}
+			return &RPCError{Method: method, Code: envelope.Result.Error.Code, Message: envelope.Result.Error.Message}
 		}
 		return fmt.Errorf("DSH RPC %s failed", method)
 	}
