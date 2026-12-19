@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/folds"
+	"github.com/xhd2015/agent-pro/agent/dsh/questions"
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	dshweb "github.com/xhd2015/agent-pro/agent/dsh/web"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
@@ -44,6 +45,18 @@ type Options struct {
 	// returns at once, so "an append wakes the reader" is provable without a
 	// real sleep -- and a runner with no event stream has nothing else to offer.
 	Wait func(ctx context.Context, d time.Duration) error
+	// DialWebSocket opens the websocket the approval stream reads. Nil dials directly.
+	// It is injected for the same reason HTTP is: a process that owns its network
+	// door (eluc's realworld/net, a declared test world) must be able to answer the
+	// dial, and a listener that dials a pinned stub origin would turn a test's one
+	// declared service into a second, unexpected request.
+	DialWebSocket ApprovalDialer
+	// OpenApprovalStream opens this source's approval event stream. Nil dials the
+	// DSH daemon; a test supplies a door that answers the same frames, so "an
+	// approval reaches the adapter and can be answered" is provable without a
+	// daemon. A source with no address at all answers an error, which is why the
+	// listener reports a start failure instead of retrying for ever.
+	OpenApprovalStream func(ctx context.Context, client dshweb.Client) (*questions.ApprovalStream, error)
 }
 
 // wait answers the wait door, defaulting to a timer bounded by ctx.
@@ -66,6 +79,30 @@ func (o Options) now() time.Time {
 		return o.Now()
 	}
 	return time.Now()
+}
+
+// WebsocketConn is the minimal connection a websocket dialer answers.
+//
+// It is declared here rather than imported so the door stays a value the caller
+// supplies: an adapter that named its own concrete dialer could not be handed
+// another one.
+// ApprovalDialer opens one websocket for the approval stream.
+//
+// It is this package's spelling of the door so a consumer injects a value without
+// importing the DSH questions package: the shape is what matters, and the adapter is
+// the only place that hands it on.
+type ApprovalDialer = questions.ApprovalDialer
+
+// ApprovalConn is the connection an approval stream reads, spelled here for the same
+// reason: a consumer supplies a dialer without importing the DSH questions package.
+type ApprovalConn = questions.Conn
+
+// openApprovalStream answers the approval-stream door.
+func (o Options) openApprovalStream(ctx context.Context, client dshweb.Client) (*questions.ApprovalStream, error) {
+	if o.OpenApprovalStream != nil {
+		return o.OpenApprovalStream(ctx, client)
+	}
+	return questions.OpenApprovalStream(ctx, client, o.DialWebSocket)
 }
 
 func (o Options) listLive(root string) ([]dshsessions.LiveSession, error) {

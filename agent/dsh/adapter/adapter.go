@@ -48,6 +48,10 @@ type Adapter struct {
 	questionOnce sync.Once
 	questionSDK  *questionsdk.Client
 	questionErr  error
+
+	// approvals is the answer route for sandbox escalations: the frames this
+	// adapter's own owner stream is holding, plus the stream that can settle them.
+	approvals approvalFrames
 }
 
 // Source returns the agent runner source this adapter was opened for.

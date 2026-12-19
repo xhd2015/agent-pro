@@ -27,6 +27,10 @@ type Options struct {
 	HTTP func() *http.Client
 	// ListDSHLive answers one directory's DSH write leases.
 	ListDSHLive func(root string) ([]dshsessions.LiveSession, error)
+	// DialWebSocket opens the websocket the DSH approval listener reads. Nil dials
+	// directly; a consumer that owns its network door supplies its own, so the dial
+	// goes where the rest of that process' dials go.
+	DialWebSocket dshadapter.ApprovalDialer
 }
 
 // Factories returns the built-in runner adapter factories, with the optional
@@ -41,8 +45,9 @@ func Factories(opts ...Options) []sessionadapter.Factory {
 	}
 	return []sessionadapter.Factory{
 		dshadapter.NewFactory(dshadapter.Options{
-			HTTP:     o.HTTP,
-			ListLive: o.ListDSHLive,
+			HTTP:          o.HTTP,
+			ListLive:      o.ListDSHLive,
+			DialWebSocket: o.DialWebSocket,
 		}),
 		codexadapter.NewFactory(),
 		grokadapter.NewFactory(),
