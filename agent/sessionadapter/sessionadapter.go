@@ -268,6 +268,91 @@ func QuestionCapabilitiesOf(adapter Adapter) QuestionCapabilities {
 	return caps
 }
 
+// ApprovalReader is the escalation-listing capability: the sandbox approvals a
+// session was asked for, and where each stands now.
+//
+// It is a read of live state, not of the transcript. The log's own record of the
+// same approvals is `sessiondata.ApprovalFacts` (inside `SessionFacts.QuestionLog`)
+// and it is what a reload redraws; this answers the different question a card asks
+// a moment later -- can a decision still land -- which is a fact only the runner's
+// live state holds.
+//
+// An approval whose state could not be established is ApprovalUnconfirmed, never
+// "gone" and never "open": a card that guessed either way is worse than one that
+// says it does not know.
+type ApprovalReader interface {
+	Approvals(ctx context.Context, sessionID string) ([]sessiondata.Approval, error)
+}
+
+// ApprovalAnswerer delivers one decision to the approval it names.
+//
+// The answer names the approval, not a transport handle. An adapter that can only
+// answer on the connection that carried the question -- DSH's waterfall, which a
+// reconnect invalidates -- resolves that handle itself, and reports
+// `ErrApprovalNotOpen` when it no longer holds one. A caller never learns a
+// transport identity from this interface, and never passes one back: the day an
+// adapter can answer by a durable route, no caller changes.
+//
+// The returned approval is the state observed after the attempt. A refusal is a
+// neutral error: ErrApprovalNotOpen for a question that can no longer take a
+// decision, and the caller renders a stale card without reading a runner's words.
+type ApprovalAnswerer interface {
+	AnswerApproval(ctx context.Context, sessionID, approvalID string, outcome sessiondata.ApprovalOutcome) (sessiondata.Approval, error)
+}
+
+// ApprovalListener is the startup half of the approval capability.
+//
+// Reading an approval is not enough to answer it. DSH accepts a decision only from
+// the connection that received the question, so an adapter that can list approvals
+// still cannot answer one unless it holds that connection -- and holding it is a
+// long-lived resource, not something a read may open on demand. A caller therefore
+// starts the listener once, for the life of its registry, instead of hoping a read
+// will have opened it.
+//
+// It is a separate interface from ApprovalReader on purpose: an adapter that reads
+// approvals from a durable record and answers them over a request/response route
+// needs no listener, and one that needs a listener should not be forced to claim a
+// read it does not have.
+type ApprovalListener interface {
+	// StartApprovalListener opens whatever the adapter needs in order to answer
+	// approvals, and keeps it open until ctx is cancelled.
+	//
+	// It reports an error only when it could not start at all. A stream that ends
+	// later is reconnected by the adapter itself: a daemon's restart is not the
+	// caller's failure, and a caller that treated it as one would switch approvals
+	// off for the rest of the process.
+	StartApprovalListener(ctx context.Context) error
+}
+
+// ApprovalCapabilities is the static approval capability set of one adapter,
+// derived from the interfaces it implements.
+type ApprovalCapabilities struct {
+	// Read reports ApprovalReader: the approvals of a session can be listed.
+	Read bool
+	// Answer reports ApprovalAnswerer: a decision can be delivered.
+	Answer bool
+	// Listen reports ApprovalListener: the adapter holds or opens a stream of its
+	// own. It is what a caller checks before expecting an Answer it just delivered
+	// to have been delivered *somewhere*: without a listener an adapter can answer
+	// only the frames a read happened to bring it.
+	Listen bool
+}
+
+// ApprovalCapabilitiesOf answers which approval capabilities an adapter
+// implements.
+//
+// The two are separate bits for the same reason the question pair is: an adapter
+// that can read the escalations a runner recorded may still have no route to
+// answer one, and a caller that drew buttons on the read bit alone would offer a
+// control that cannot land.
+func ApprovalCapabilitiesOf(adapter Adapter) ApprovalCapabilities {
+	var caps ApprovalCapabilities
+	_, caps.Read = adapter.(ApprovalReader)
+	_, caps.Answer = adapter.(ApprovalAnswerer)
+	_, caps.Listen = adapter.(ApprovalListener)
+	return caps
+}
+
 // ModelCatalogReader is the model-listing capability: the models this agent
 // runner can drive, in its own providers and effort levels.
 //

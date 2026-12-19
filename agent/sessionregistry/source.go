@@ -145,6 +145,15 @@ type Capabilities struct {
 	// asks QuestionCapabilities on the registry, which reports Read and Answer
 	// apart.
 	Questions bool
+	// Approvals reports whether a sandbox escalation a runner asked for can be
+	// read and answered through the adapter.
+	//
+	// One bit for the same reason Questions is one: a card needs both halves, so a
+	// runner that lists an escalation but cannot deliver a decision draws a card
+	// with a dead button. A caller that needs the halves apart asks
+	// ApprovalCapabilities on the registry, which reports Read and Answer
+	// separately.
+	Approvals bool
 }
 
 // WithPromptCapabilities overlays the prompt capabilities one adapter's
@@ -164,6 +173,16 @@ func (c Capabilities) WithPromptCapabilities(p sessionadapter.PromptCapabilities
 // adapter's own interfaces win when there is one.
 func (c Capabilities) WithQuestionCapabilities(q sessionadapter.QuestionCapabilities) Capabilities {
 	c.Questions = q.Read && q.Answer
+	return c
+}
+
+// WithApprovalCapabilities overlays the approval capabilities one adapter's
+// interface set answers, on the same terms as the overlays above.
+func (c Capabilities) WithApprovalCapabilities(a sessionadapter.ApprovalCapabilities) Capabilities {
+	// All three are required, and the listener is the one that used to be missing:
+	// read and answer were both true on an adapter that had never opened the
+	// stream, so the bits said "can answer" while every decision was refused.
+	c.Approvals = a.Read && a.Answer && a.Listen
 	return c
 }
 

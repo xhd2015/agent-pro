@@ -216,10 +216,20 @@ func (b *Backend) Events(ctx context.Context) (questions.Stream, error) {
 	return stream, nil
 }
 
+// operatorCookieFor is the connect handshake for a caller that holds no Backend
+// (the approval stream does).
+func operatorCookieFor(ctx context.Context, client web.Client, rec web.Listen) string {
+	return operatorCookie(ctx, client, rec)
+}
+
+func (b *Backend) operatorCookie(ctx context.Context, rec web.Listen) string {
+	return operatorCookie(ctx, b.client, rec)
+}
+
 // operatorCookie performs the connect handshake that names this client an answering
 // one. A daemon that refuses it (no token recorded, loopback no-auth) is not an error:
 // the stream itself is the thing being tested, and it reports its own refusal.
-func (b *Backend) operatorCookie(ctx context.Context, rec web.Listen) string {
+func operatorCookie(ctx context.Context, client web.Client, rec web.Listen) string {
 	u, err := url.Parse(strings.TrimSpace(rec.Origin))
 	if err != nil || u.Host == "" {
 		return ""
@@ -238,13 +248,13 @@ func (b *Backend) operatorCookie(ctx context.Context, rec web.Listen) string {
 	req.Header.Set("Accept", "application/json")
 	// The handshake answers with a redirect carrying the cookie. Following it would
 	// fetch the page instead and lose the credential, so the 302 itself is the answer.
-	client := &http.Client{
+	httpClient := &http.Client{
 		Timeout: 10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	res, err := client.Do(req)
+	res, err := httpClient.Do(req)
 	if err != nil {
 		return ""
 	}
