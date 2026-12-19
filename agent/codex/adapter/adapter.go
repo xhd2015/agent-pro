@@ -37,6 +37,14 @@ type Adapter struct {
 	// where that reader left off.
 	follows map[string]*followState
 	opts    Options
+
+	// subMu guards the live event subscriptions and the per-session watchers
+	// that feed them. A watcher owns one app-server connection shared by every
+	// subscription for its session.
+	subMu         sync.Mutex
+	watchers      map[string]*codexWatcher
+	subscriptions map[sessiondata.SubscriptionID]*codexSubscription
+	nextSubID     uint64
 }
 
 // Source returns the agent runner source this adapter was opened for.

@@ -123,6 +123,14 @@ type Capabilities struct {
 	// session's own. It is a capability of the runner's gear, not of eluc: a
 	// runner whose permission is fixed for the session has nothing to lend.
 	PermissionPreset bool
+	// Subscribe reports whether this runner implements EventSubscriber and can
+	// push live session events (Codex only today; DSH and Grok keep their state
+	// in their own logs and have no live event stream).
+	Subscribe bool
+	// CompactionSummary reports whether this runner implements
+	// CompactionSummaryReader: the summary text of a compaction fold can be read
+	// through the adapter (DSH and Codex today).
+	CompactionSummary bool
 	// SessionPage reports whether this runner has its own session page the
 	// preview can embed.
 	//
@@ -195,11 +203,25 @@ func (c Capabilities) WithCommandCapabilities(cmd sessionadapter.CommandCapabili
 	return c
 }
 
+// WithSubscriptionCapabilities overlays the live event subscription capability
+// one adapter's interface set answers, on the same terms as the overlays above.
+func (c Capabilities) WithSubscriptionCapabilities(s sessionadapter.SubscriptionCapabilities) Capabilities {
+	c.Subscribe = s.Subscribe
+	return c
+}
+
+// WithCompactionSummaryCapabilities overlays the compaction summary capability
+// one adapter's interface set answers, on the same terms as the overlays above.
+func (c Capabilities) WithCompactionSummaryCapabilities(s sessionadapter.CompactionSummaryCapabilities) Capabilities {
+	c.CompactionSummary = s.Read
+	return c
+}
+
 // capabilitiesFor is the whole per-runner difference the UI is allowed to see.
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {
 	case sessionactivity.RunnerDSH:
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, SessionPage: true, PermissionPreset: true, Questions: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, SessionPage: true, PermissionPreset: true, Questions: true, CompactionSummary: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a
@@ -209,10 +231,12 @@ func capabilitiesFor(runner string) Capabilities {
 		// (thread/settings/update). The other write capabilities stay off:
 		// swapping and pausing a turn are not wired. Codex has no web application either:
 		// its interface is a terminal, so there is no address for a preview to
-		// frame. Its transcript is a rollout file, so it is read by polling and has
-		// no live feed to subscribe to. Its interface is a native TUI a reader can
-		// attach to through the adapter's TUIAttacher.
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true}
+		// frame. Its transcript is a rollout file, so it is read by polling and
+		// has no live transcript stream; its live session events (compaction
+		// lifecycle) come from the adapter's EventSubscriber instead. Its
+		// interface is a native TUI a reader can attach to through the adapter's
+		// TUIAttacher.
+		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, Subscribe: true, CompactionSummary: true}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table

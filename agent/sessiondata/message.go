@@ -34,6 +34,11 @@ type Message struct {
 	// live reader can replace the pending form with the settled one instead of
 	// showing both. Empty for rows that arrive once and never change.
 	Ref string `json:"ref,omitempty"`
+	// Compaction is the address of the fold a compaction row represents. Nil on
+	// rows that are not a fold, on a pending row before a fold identity exists,
+	// and on rows whose runner recorded no fold identity. Ref stays the
+	// row-merge identity; Compaction is the summary lookup address.
+	Compaction *CompactionAddress `json:"compaction,omitempty"`
 	// Injection is set on a context row: the durable source a non-user
 	// `user/message` carried (a skill's instructions, the catalog, workspace
 	// instructions, a runtime snapshot, a notice, a recall). It is nil for

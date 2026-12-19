@@ -48,6 +48,12 @@ func convertMessage(m dshsessions.Message) sessiondata.Message {
 		DurationMs:  m.DurationMs,
 		FilePath:    m.FilePath,
 	}
+	if m.CompactionID != "" || m.SourceCommandID != "" {
+		out.Compaction = &sessiondata.CompactionAddress{
+			CompactionID:    sessiondata.CompactionID(m.CompactionID),
+			SourceCommandID: sessiondata.SourceCommandID(m.SourceCommandID),
+		}
+	}
 	if m.Injection != nil {
 		out.Injection = &sessiondata.Injection{Source: m.Injection.Source, Form: m.Injection.Form, Label: m.Injection.Label, Summary: m.Injection.Summary}
 	}

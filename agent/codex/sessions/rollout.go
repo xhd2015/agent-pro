@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -560,6 +561,9 @@ func sumTokenCounts(lines []string) (inputTokens, outputTokens int) {
 	return inputTokens, outputTokens
 }
 
+// ErrSessionNotFound reports a session id no rollout in the home answers.
+var ErrSessionNotFound = errors.New("codex session not found")
+
 func sessionNotFoundError(id string) error {
-	return fmt.Errorf("codex session not found: %s", id)
+	return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
 }

@@ -1,0 +1,446 @@
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/xhd2015/agent-pro/agent/codex/appserver"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
+)
+
+var _ sessionadapter.EventSubscriber = (*Adapter)(nil)
+
+// fakeEventServer is a minimal Codex app-server socket: it answers the
+// initialize and thread/resume handshake the subscription opens, keeps the
+// connection, and lets a test push server notifications on it.
+type fakeEventServer struct {
+	home string
+
+	mu       sync.Mutex
+	writeMu  sync.Mutex
+	methods  []string
+	conns    []*websocket.Conn
+	resumes  int
+	listener net.Listener
+	server   *http.Server
+}
+
+func newFakeEventServer(t *testing.T) *fakeEventServer {
+	t.Helper()
+	// A unix socket path is capped at 104 bytes on macOS; keep the fixture home
+	// short (/tmp), like the appserver package's own fake server does.
+	home, err := os.MkdirTemp("/tmp", "cxsub-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	socket := appserver.SocketPath(home)
+	if err := os.MkdirAll(filepath.Dir(socket), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ln, listenErr := net.Listen("unix", socket)
+	if listenErr != nil {
+		t.Fatal(listenErr)
+	}
+	s := &fakeEventServer{home: home, listener: ln}
+	upgrader := websocket.Upgrader{}
+	s.server = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		s.conns = append(s.conns, conn)
+		s.mu.Unlock()
+		defer conn.Close()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     *int   `json:"id"`
+				Method string `json:"method"`
+			}
+			if json.Unmarshal(data, &req) != nil || req.ID == nil {
+				continue
+			}
+			s.mu.Lock()
+			s.methods = append(s.methods, req.Method)
+			if req.Method == "thread/resume" {
+				s.resumes++
+			}
+			s.mu.Unlock()
+			result := map[string]any{}
+			switch req.Method {
+			case "initialize":
+				result = map[string]any{"userAgent": "test"}
+			case "thread/resume":
+				result = map[string]any{"thread": map[string]any{
+					"id":                   "thread-1",
+					"status":               map[string]any{"type": "idle"},
+					"canAcceptDirectInput": true,
+				}}
+			}
+			payload, _ := json.Marshal(map[string]any{"id": *req.ID, "result": result})
+			s.writeMu.Lock()
+			err = conn.WriteMessage(websocket.TextMessage, payload)
+			s.writeMu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	})}
+	go func() { _ = s.server.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = s.server.Close()
+		_ = ln.Close()
+		s.mu.Lock()
+		for _, c := range s.conns {
+			_ = c.Close()
+		}
+		s.mu.Unlock()
+	})
+	return s
+}
+
+func (s *fakeEventServer) methodCount(method string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, m := range s.methods {
+		if m == method {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *fakeEventServer) dialCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.conns)
+}
+
+func (s *fakeEventServer) resumeCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resumes
+}
+
+func (s *fakeEventServer) currentConn() *websocket.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.conns) == 0 {
+		return nil
+	}
+	return s.conns[len(s.conns)-1]
+}
+
+func (s *fakeEventServer) notify(method appserver.NotificationMethod, params any) {
+	conn := s.currentConn()
+	if conn == nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "method": string(method), "params": params,
+	})
+	s.writeMu.Lock()
+	_ = conn.WriteMessage(websocket.TextMessage, payload)
+	s.writeMu.Unlock()
+}
+
+func (s *fakeEventServer) closeCurrent() {
+	conn := s.currentConn()
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
+func newEventAdapter(t *testing.T, srv *fakeEventServer) *Adapter {
+	t.Helper()
+	adapter, err := NewFactory().Open(sessiondata.Source{
+		ID: "codex", Runner: RunnerKind, Home: srv.home,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return adapter.(*Adapter)
+}
+
+func recvEvent(t *testing.T, events <-chan sessiondata.Event) sessiondata.Event {
+	t.Helper()
+	select {
+	case ev, ok := <-events:
+		if !ok {
+			t.Fatal("subscription channel closed before an event arrived")
+		}
+		return ev
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for a subscription event")
+		return nil
+	}
+}
+
+func expectNoEvent(t *testing.T, events <-chan sessiondata.Event) {
+	t.Helper()
+	select {
+	case ev, ok := <-events:
+		if ok {
+			t.Fatalf("unexpected event: %#v", ev)
+		}
+	case <-time.After(80 * time.Millisecond):
+	}
+}
+
+func itemNotification(itemType, itemID, turnID string, atMs int64) map[string]any {
+	return map[string]any{
+		"threadId":    "thread-1",
+		"turnId":      turnID,
+		"startedAtMs": atMs,
+		"item":        map[string]any{"type": itemType, "id": itemID, "startedAtMs": atMs},
+	}
+}
+
+func TestCodexSubscribeMapsCompactionLifecycle(t *testing.T) {
+	srv := newFakeEventServer(t)
+	a := newEventAdapter(t, srv)
+	sub, err := a.Subscribe(context.Background(), "thread-1", sessiondata.SubscribeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Unsubscribe(context.Background(), sub.ID) }()
+	if sub.ID == "" || sub.SessionID != "thread-1" || sub.Events == nil {
+		t.Fatalf("subscription = %+v", sub)
+	}
+	if srv.methodCount("thread/resume") != 1 {
+		t.Fatalf("methods = %d resume calls, want 1", srv.methodCount("thread/resume"))
+	}
+
+	srv.notify(appserver.NotificationItemStarted, itemNotification("contextCompaction", "item-1", "turn-1", 111))
+	started := recvEvent(t, sub.Events)
+	startedEv, ok := started.(sessiondata.CompactionStartedEvent)
+	if !ok {
+		t.Fatalf("event = %#v, want CompactionStartedEvent", started)
+	}
+	if startedEv.SessionID != "thread-1" || startedEv.TurnID != "turn-1" || startedEv.ItemID != "item-1" || startedEv.AtMs != 111 {
+		t.Fatalf("started event = %+v", startedEv)
+	}
+	if started.Kind() != sessiondata.EventKindCompactionStarted || started.Session() != "thread-1" {
+		t.Fatalf("event identity = %q / %q", started.Kind(), started.Session())
+	}
+
+	srv.notify(appserver.NotificationItemCompleted, itemNotification("contextCompaction", "item-1", "turn-1", 111))
+	completed := recvEvent(t, sub.Events)
+	completedEv, ok := completed.(sessiondata.CompactionCompletedEvent)
+	if !ok {
+		t.Fatalf("event = %#v, want CompactionCompletedEvent", completed)
+	}
+	if completedEv.ItemID != "item-1" || completedEv.TurnID != "turn-1" || completedEv.AtMs != 111 {
+		t.Fatalf("completed event = %+v", completedEv)
+	}
+
+	if err := a.Unsubscribe(context.Background(), sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := <-sub.Events; ok {
+		t.Fatal("event channel stayed open after unsubscribe")
+	}
+	if err := a.Unsubscribe(context.Background(), sub.ID); !errors.Is(err, sessiondata.ErrSubscriptionNotFound) {
+		t.Fatalf("second unsubscribe err = %v, want ErrSubscriptionNotFound", err)
+	}
+}
+
+func TestCodexSubscribeReportsFailedCompactionAndIgnoresOrdinaryTurns(t *testing.T) {
+	srv := newFakeEventServer(t)
+	a := newEventAdapter(t, srv)
+	sub, err := a.Subscribe(context.Background(), "thread-1", sessiondata.SubscribeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Unsubscribe(context.Background(), sub.ID) }()
+
+	srv.notify(appserver.NotificationItemStarted, itemNotification("contextCompaction", "item-2", "turn-2", 500))
+	if _, ok := recvEvent(t, sub.Events).(sessiondata.CompactionStartedEvent); !ok {
+		t.Fatal("first event was not compaction.started")
+	}
+	// An error notification is not its own event; the failed turn carries it.
+	srv.notify(appserver.NotificationTurnError, map[string]any{
+		"threadId": "thread-1",
+		"turnId":   "turn-2",
+		"error":    map[string]any{"message": `{"error":{"message":"rate limited","type":"rate_limit"}}`},
+	})
+	srv.notify(appserver.NotificationTurnCompleted, map[string]any{
+		"threadId": "thread-1",
+		"turn": map[string]any{
+			"id":          "turn-2",
+			"status":      "failed",
+			"completedAt": int64(600),
+			"error":       map[string]any{"message": `{"error":{"message":"rate limited","type":"rate_limit"}}`, "codexErrorInfo": "other"},
+		},
+	})
+	failed := recvEvent(t, sub.Events)
+	failedEv, ok := failed.(sessiondata.CompactionFailedEvent)
+	if !ok {
+		t.Fatalf("event = %#v, want CompactionFailedEvent", failed)
+	}
+	if failedEv.SessionID != "thread-1" || failedEv.TurnID != "turn-2" || failedEv.ItemID != "item-2" {
+		t.Fatalf("failed event = %+v", failedEv)
+	}
+	if failedEv.Error != "rate limited" {
+		t.Fatalf("failed error = %q, want the nested provider message", failedEv.Error)
+	}
+	if failedEv.AtMs != 600_000 {
+		t.Fatalf("failed at = %d, want completedAt in ms", failedEv.AtMs)
+	}
+
+	// A normal turn failing is not a compaction failure.
+	srv.notify(appserver.NotificationTurnCompleted, map[string]any{
+		"threadId": "thread-1",
+		"turn": map[string]any{
+			"id":     "turn-normal",
+			"status": "failed",
+			"error":  map[string]any{"message": "ordinary failure"},
+		},
+	})
+	expectNoEvent(t, sub.Events)
+}
+
+func TestCodexSubscribeFiltersKindsAndSharesOneWatcher(t *testing.T) {
+	srv := newFakeEventServer(t)
+	a := newEventAdapter(t, srv)
+	all, err := a.Subscribe(context.Background(), "thread-1", sessiondata.SubscribeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	onlyCompleted, err := a.Subscribe(context.Background(), "thread-1", sessiondata.SubscribeOptions{
+		Kinds: []sessiondata.EventKind{sessiondata.EventKindCompactionCompleted},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.resumeCount() != 1 || srv.dialCount() != 1 {
+		t.Fatalf("dial=%d resume=%d, want one shared watcher connection", srv.dialCount(), srv.resumeCount())
+	}
+
+	srv.notify(appserver.NotificationItemStarted, itemNotification("contextCompaction", "item-3", "turn-3", 700))
+	if _, ok := recvEvent(t, all.Events).(sessiondata.CompactionStartedEvent); !ok {
+		t.Fatal("all subscriber missed compaction.started")
+	}
+	expectNoEvent(t, onlyCompleted.Events)
+
+	srv.notify(appserver.NotificationItemCompleted, itemNotification("contextCompaction", "item-3", "turn-3", 700))
+	if _, ok := recvEvent(t, all.Events).(sessiondata.CompactionCompletedEvent); !ok {
+		t.Fatal("all subscriber missed compaction.completed")
+	}
+	if ev, ok := recvEvent(t, onlyCompleted.Events).(sessiondata.CompactionCompletedEvent); !ok || ev.ItemID != "item-3" {
+		t.Fatalf("filtered subscriber event = %#v", ev)
+	}
+
+	if err := a.Unsubscribe(context.Background(), all.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The watcher survives one subscriber leaving.
+	srv.notify(appserver.NotificationItemCompleted, itemNotification("contextCompaction", "item-4", "turn-4", 800))
+	if ev, ok := recvEvent(t, onlyCompleted.Events).(sessiondata.CompactionCompletedEvent); !ok || ev.ItemID != "item-4" {
+		t.Fatalf("remaining subscriber event = %#v", ev)
+	}
+	if err := a.Unsubscribe(context.Background(), onlyCompleted.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCodexSubscribeEndsOnContextCancellation(t *testing.T) {
+	srv := newFakeEventServer(t)
+	a := newEventAdapter(t, srv)
+	ctx, cancel := context.WithCancel(context.Background())
+	sub, err := a.Subscribe(ctx, "thread-1", sessiondata.SubscribeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case _, ok := <-sub.Events:
+		if ok {
+			t.Fatal("received an event after cancellation")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("event channel stayed open after cancellation")
+	}
+	if err := a.Unsubscribe(context.Background(), sub.ID); !errors.Is(err, sessiondata.ErrSubscriptionNotFound) {
+		t.Fatalf("unsubscribe after cancel = %v, want ErrSubscriptionNotFound", err)
+	}
+}
+
+func TestCodexSubscribeEndsWhenConnectionClosesAndCanReopen(t *testing.T) {
+	srv := newFakeEventServer(t)
+	a := newEventAdapter(t, srv)
+	sub, err := a.Subscribe(context.Background(), "thread-1", sessiondata.SubscribeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.closeCurrent()
+	select {
+	case _, ok := <-sub.Events:
+		if ok {
+			t.Fatal("received an event after the connection closed")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("event channel stayed open after the connection closed")
+	}
+	if err := a.Unsubscribe(context.Background(), sub.ID); !errors.Is(err, sessiondata.ErrSubscriptionNotFound) {
+		t.Fatalf("unsubscribe after disconnect = %v, want ErrSubscriptionNotFound", err)
+	}
+
+	again, err := a.Subscribe(context.Background(), "thread-1", sessiondata.SubscribeOptions{})
+	if err != nil {
+		t.Fatalf("subscribe after disconnect: %v", err)
+	}
+	defer func() { _ = a.Unsubscribe(context.Background(), again.ID) }()
+	if srv.dialCount() != 2 || srv.resumeCount() != 2 {
+		t.Fatalf("dial=%d resume=%d, want a fresh connection after disconnect", srv.dialCount(), srv.resumeCount())
+	}
+	srv.notify(appserver.NotificationItemStarted, itemNotification("contextCompaction", "item-5", "turn-5", 900))
+	if ev, ok := recvEvent(t, again.Events).(sessiondata.CompactionStartedEvent); !ok || ev.ItemID != "item-5" {
+		t.Fatalf("event after reopen = %#v", ev)
+	}
+}
+
+func TestCodexSubscribeClosesASubscriberThatFallsBehind(t *testing.T) {
+	srv := newFakeEventServer(t)
+	a := newEventAdapter(t, srv)
+	sub, err := a.Subscribe(context.Background(), "thread-1", sessiondata.SubscribeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Never read sub.Events while flooding it past the bounded buffer.
+	for i := 0; i < subscriptionBuffer*3; i++ {
+		srv.notify(appserver.NotificationItemStarted, itemNotification("contextCompaction", "item-overflow", "turn-overflow", 1000))
+	}
+	deadline := time.After(3 * time.Second)
+	closed := false
+	for !closed {
+		select {
+		case _, ok := <-sub.Events:
+			if !ok {
+				closed = true
+			}
+		case <-deadline:
+			t.Fatal("overflowed subscription was not closed")
+		}
+	}
+	if err := a.Unsubscribe(context.Background(), sub.ID); !errors.Is(err, sessiondata.ErrSubscriptionNotFound) {
+		t.Fatalf("unsubscribe after overflow = %v, want ErrSubscriptionNotFound", err)
+	}
+}

@@ -65,6 +65,7 @@ func (f *compactionFold) rows(event Event) []Message {
 		}
 		row := commandRunMessage(event)
 		row.Ref = id
+		row.SourceCommandID = id
 		// The run is the pending half: its done replaces it by Ref, and until then
 		// this is the only row, so it is the one that may spin.
 		row.Pending = true
@@ -78,6 +79,7 @@ func (f *compactionFold) rows(event Event) []Message {
 		// command/done does not repeat the name the run carried.
 		row.Tool = compactCommand
 		row.Ref = id
+		row.SourceCommandID = id
 		return []Message{row}
 	case "compaction/summary":
 		f.remember(event)
@@ -88,12 +90,13 @@ func (f *compactionFold) rows(event Event) []Message {
 			return nil
 		}
 		return []Message{{
-			Seq:  event.Seq,
-			Time: event.Time,
-			Kind: TranscriptCommand,
-			Text: f.line(checkpoint.compactionID),
-			Sum:  "success",
-			Ref:  checkpoint.compactionID,
+			Seq:          event.Seq,
+			Time:         event.Time,
+			Kind:         TranscriptCommand,
+			Text:         f.line(checkpoint.compactionID),
+			Sum:          "success",
+			Ref:          checkpoint.compactionID,
+			CompactionID: checkpoint.compactionID,
 		}}
 	}
 	return nil

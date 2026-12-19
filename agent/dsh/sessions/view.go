@@ -36,6 +36,12 @@ type Message struct {
 	// live reader can replace the pending form with the settled one instead of
 	// showing both. Empty for rows that arrive once and never change.
 	Ref string `json:"ref,omitempty"`
+	// CompactionID and SourceCommandID address the fold this row represents, so
+	// a reader can ask for its summary without knowing the runner's vocabulary.
+	// A manual /compact row carries the command id; an automatic checkpoint
+	// carries the fold id; every other row carries neither.
+	CompactionID    string `json:"compactionId,omitempty"`
+	SourceCommandID string `json:"sourceCommandId,omitempty"`
 	// Injection is set on a context row: the durable source a non-user
 	// `user/message` carried (a skill's instructions, the catalog, workspace
 	// instructions, a runtime snapshot, a notice, a recall). It is nil for

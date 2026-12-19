@@ -307,10 +307,26 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 		t.Fatalf("codex lost its model capabilities: %+v", codex)
 	}
 	if codex.StreamTranscript {
-		t.Fatalf("codex advertises a live feed this build cannot serve: %+v", codex)
+		t.Fatalf("codex advertises a live transcript feed this build cannot serve: %+v", codex)
 	}
 	if codex.Command || codex.Swap {
 		t.Fatalf("codex advertises a write this build cannot do: %+v", codex)
+	}
+	// Live session events are the Codex adapter's EventSubscriber; DSH keeps its
+	// state in its own log and has no live event stream.
+	if !codex.Subscribe {
+		t.Fatalf("codex lost its live event subscription capability: %+v", codex)
+	}
+	if dsh.Subscribe {
+		t.Fatalf("dsh advertises a live event subscription it does not implement: %+v", dsh)
+	}
+	// Both runners can answer a compaction fold's summary text through their
+	// adapter: DSH through its daemon RPC, Codex from the rollout it recorded.
+	if !dsh.CompactionSummary || !codex.CompactionSummary {
+		t.Fatalf("a runner lost its compaction summary capability: dsh=%+v codex=%+v", dsh, codex)
+	}
+	if CapsForRunner(sessionactivity.RunnerGrok).CompactionSummary {
+		t.Fatalf("grok advertises a compaction summary read it does not implement: %+v", CapsForRunner(sessionactivity.RunnerGrok))
 	}
 	// Codex can be launched on an llm-proxy model (its adapter states the
 	// protocols it speaks); dsh's list is its own deployment, so the bit is off.
@@ -367,6 +383,30 @@ func TestCapabilitiesOverlayQuestionInterfaces(t *testing.T) {
 // The command bit is the adapter interface, not its runner's name: a source
 // whose adapter cannot run commands loses the bit even though the static table
 // lists one for its kind.
+// The subscription bit is the adapter interface, not its runner's name.
+func TestCapabilitiesOverlaySubscriptionInterfaces(t *testing.T) {
+	caps := Capabilities{List: true}.WithSubscriptionCapabilities(sessionadapter.SubscriptionCapabilities{Subscribe: true})
+	if !caps.List || !caps.Subscribe {
+		t.Fatalf("overlaid caps = %+v", caps)
+	}
+	missing := Capabilities{Subscribe: true}.WithSubscriptionCapabilities(sessionadapter.SubscriptionCapabilities{})
+	if missing.Subscribe {
+		t.Fatalf("an adapter without subscriptions kept the bit: %+v", missing)
+	}
+}
+
+// The compaction summary bit is the adapter interface, not its runner's name.
+func TestCapabilitiesOverlayCompactionSummaryInterfaces(t *testing.T) {
+	caps := Capabilities{List: true}.WithCompactionSummaryCapabilities(sessionadapter.CompactionSummaryCapabilities{Read: true})
+	if !caps.List || !caps.CompactionSummary {
+		t.Fatalf("overlaid caps = %+v", caps)
+	}
+	missing := Capabilities{CompactionSummary: true}.WithCompactionSummaryCapabilities(sessionadapter.CompactionSummaryCapabilities{})
+	if missing.CompactionSummary {
+		t.Fatalf("an adapter without summary reads kept the bit: %+v", missing)
+	}
+}
+
 func TestCapabilitiesOverlayCommandInterfaces(t *testing.T) {
 	executor := Capabilities{List: true}.WithCommandCapabilities(sessionadapter.CommandCapabilities{Execute: true, ModelSelection: true})
 	if !executor.List || !executor.Command {

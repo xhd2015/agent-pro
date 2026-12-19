@@ -195,10 +195,14 @@ func mapThreadItem(row ThreadItemRow) (sessiondata.Message, bool) {
 	case "contextCompaction":
 		// A fold, in the neutral word the Messages tab reads a fold from. The item
 		// carries no summary -- app-server tells the client the history compacted and
-		// nothing more -- so the row states the fact and stops there.
+		// nothing more -- so the row states the fact and stops there. Its address
+		// names the fold, which is what a summary read resolves against the rollout.
 		msg := base
 		msg.Kind = "command"
 		msg.Text = "History compacted"
+		if id := strings.TrimSpace(item.ID); id != "" {
+			msg.Compaction = &sessiondata.CompactionAddress{CompactionID: sessiondata.CompactionID(id)}
+		}
 		return finish(msg), true
 
 	case "plan":

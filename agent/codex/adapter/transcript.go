@@ -249,6 +249,9 @@ func (a *Adapter) rolloutTranscript(ctx context.Context, sessionID string, q ses
 		if row.Kind == "" {
 			continue
 		}
+		if msg.Kind == codexsessions.MessageKindCompaction && strings.TrimSpace(msg.Ref) != "" {
+			row.Compaction = &sessiondata.CompactionAddress{CompactionID: sessiondata.CompactionID(strings.TrimSpace(msg.Ref))}
+		}
 		all = append(all, row)
 	}
 	page := sessiondata.Page{

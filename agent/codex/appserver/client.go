@@ -48,14 +48,44 @@ type response struct {
 	Error  *rpcError
 }
 
+// NotificationMethod names one server notification method this client
+// surfaces. It is a defined type so the adapter branches on these constants
+// rather than on arbitrary strings.
+type NotificationMethod string
+
+// The notification methods the Codex adapter's subscription watcher consumes.
+// Other server notifications exist and are ignored until an event needs them.
+const (
+	NotificationItemStarted   NotificationMethod = "item/started"
+	NotificationItemCompleted NotificationMethod = "item/completed"
+	NotificationTurnStarted   NotificationMethod = "turn/started"
+	NotificationTurnCompleted NotificationMethod = "turn/completed"
+	NotificationTurnError     NotificationMethod = "error"
+	NotificationThreadStatus  NotificationMethod = "thread/status/changed"
+)
+
+// Notification is one server notification frame read from a connection.
+// Params stays raw because each method carries its own payload shape.
+type Notification struct {
+	Method NotificationMethod
+	Params json.RawMessage
+}
+
+// notificationBuffer bounds the notifications one connection may queue for its
+// reader. The read loop never blocks on a slow watcher: a full buffer ends the
+// connection, which ends its subscriptions, instead of stalling every pending
+// RPC on this connection.
+const notificationBuffer = 64
+
 // Client is one initialized connection to a Codex app-server.
 type Client struct {
-	conn    *websocket.Conn
-	mu      sync.Mutex
-	nextID  int
-	pending map[int]chan response
-	closed  chan struct{}
-	once    sync.Once
+	conn          *websocket.Conn
+	mu            sync.Mutex
+	nextID        int
+	pending       map[int]chan response
+	closed        chan struct{}
+	notifications chan Notification
+	once          sync.Once
 }
 
 // Dial connects to the managed app-server under codexHome and initializes a
@@ -81,9 +111,10 @@ func Dial(ctx context.Context, codexHome string) (*Client, error) {
 		return nil, err
 	}
 	client := &Client{
-		conn:    conn,
-		pending: make(map[int]chan response),
-		closed:  make(chan struct{}),
+		conn:          conn,
+		pending:       make(map[int]chan response),
+		closed:        make(chan struct{}),
+		notifications: make(chan Notification, notificationBuffer),
 	}
 	go client.readLoop()
 
@@ -114,6 +145,9 @@ func (c *Client) readLoop() {
 		default:
 			close(c.closed)
 		}
+		if c.notifications != nil {
+			close(c.notifications)
+		}
 	}()
 	for {
 		_, data, err := c.conn.ReadMessage()
@@ -131,7 +165,21 @@ func (c *Client) readLoop() {
 			continue
 		}
 		if msg.ID == nil {
-			continue // notifications are not needed for one-shot joins
+			// A server notification: hand it to this connection's reader.
+			// Nothing consumes them for one-shot calls, but a subscription owns
+			// the stream; a full buffer ends the connection rather than stalling
+			// the read loop (and every pending RPC) behind a slow watcher.
+			if msg.Method != "" && c.notifications != nil {
+				select {
+				case c.notifications <- Notification{Method: NotificationMethod(msg.Method), Params: msg.Params}:
+				case <-c.closed:
+					return
+				default:
+					_ = c.conn.Close()
+					return
+				}
+			}
+			continue
 		}
 		c.mu.Lock()
 		ch := c.pending[*msg.ID]
@@ -141,6 +189,14 @@ func (c *Client) readLoop() {
 			ch <- response{Result: msg.Result, Error: msg.Error}
 		}
 	}
+}
+
+// Notifications exposes this connection's server notification stream. The
+// channel is closed when the connection ends. It is owned by the caller that
+// opened the connection (the Codex adapter's subscription watcher); there is no
+// process-wide notification hook.
+func (c *Client) Notifications() <-chan Notification {
+	return c.notifications
 }
 
 func (c *Client) request(ctx context.Context, method string, params any) (json.RawMessage, error) {

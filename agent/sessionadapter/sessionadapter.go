@@ -437,6 +437,72 @@ func CommandCapabilitiesOf(adapter Adapter) CommandCapabilities {
 	}
 }
 
+// EventSubscriber is the optional capability of a runner that can push live
+// session events. Codex implements it today (its app-server sends
+// notifications); DSH and Grok do not implement it and answer
+// ErrUnsupportedRunner through the Registry.
+//
+// A subscription is live-only: it reports events that happen after it opens and
+// never replays earlier ones. A caller subscribes before triggering the work it
+// watches. Unsubscribe, cancellation of the Subscribe context, the runner
+// connection closing, or a subscriber falling behind its bounded buffer all end
+// a subscription by closing its Events channel.
+type EventSubscriber interface {
+	Subscribe(ctx context.Context, sessionID string, opts sessiondata.SubscribeOptions) (sessiondata.Subscription, error)
+	Unsubscribe(ctx context.Context, subscriptionID sessiondata.SubscriptionID) error
+}
+
+// SubscriptionCapabilities is the static subscription capability set of one
+// adapter, derived from the interfaces it implements.
+type SubscriptionCapabilities struct {
+	// Subscribe reports EventSubscriber: the runner can push live session
+	// events for a session.
+	Subscribe bool
+}
+
+// SubscriptionCapabilitiesOf answers whether an adapter implements live event
+// subscription. A runner with no live event source implements neither method
+// and answers false here.
+func SubscriptionCapabilitiesOf(adapter Adapter) SubscriptionCapabilities {
+	_, ok := adapter.(EventSubscriber)
+	return SubscriptionCapabilities{Subscribe: ok}
+}
+
+// CompactionSummaryReader is the optional capability of a runner that can
+// answer the summary text of one compaction fold.
+//
+// The summary is model-facing text the runner keeps beside its fold record, so
+// only the runner knows where it lives: DSH answers it through
+// session/compactionSummary, Codex reads the fold it recorded in its rollout.
+// A runner that cannot answer implements nothing here and is refused through
+// the Registry, never by a caller branching on runner kind.
+type CompactionSummaryReader interface {
+	CompactionSummary(ctx context.Context, sessionID string, address sessiondata.CompactionAddress) (sessiondata.CompactionSummary, error)
+}
+
+// CompactionSummaryCapabilities is the static capability set of one adapter for
+// reading a compaction fold's summary text.
+type CompactionSummaryCapabilities struct {
+	// Read reports CompactionSummaryReader.
+	Read bool
+}
+
+// ValidateCompactionAddress reports whether an address names at least one
+// fold. A read for an empty address is refused before it reaches an adapter.
+func ValidateCompactionAddress(address sessiondata.CompactionAddress) error {
+	if address.Empty() {
+		return errors.New("a compaction address needs a compaction id or a source command id")
+	}
+	return nil
+}
+
+// CompactionSummaryCapabilitiesOf answers whether an adapter implements
+// compaction summary reads.
+func CompactionSummaryCapabilitiesOf(adapter Adapter) CompactionSummaryCapabilities {
+	_, ok := adapter.(CompactionSummaryReader)
+	return CompactionSummaryCapabilities{Read: ok}
+}
+
 // LinkReader answers where one session is opened in the runner's own
 // application: the page a person opens to read the conversation there.
 //

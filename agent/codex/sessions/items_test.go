@@ -51,6 +51,9 @@ func TestMapThreadItemsReadsTheItemVocabulary(t *testing.T) {
 	if got[5].Kind != "command" {
 		t.Fatalf("compaction row = %+v", got[5])
 	}
+	if got[5].Compaction == nil || got[5].Compaction.CompactionID != "x1" {
+		t.Fatalf("compaction address = %+v, want the item id", got[5].Compaction)
+	}
 }
 
 // A harness block is not a message and a launcher envelope is its question: the

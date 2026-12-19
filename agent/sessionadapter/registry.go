@@ -519,6 +519,56 @@ func (r *Registry) ExecuteCommand(ctx context.Context, sourceID, sessionID strin
 	return executor.ExecuteCommand(ctx, sessionID, cmd)
 }
 
+// CompactionSummary reads one compaction fold's summary text through the
+// adapter that owns the session. A runner without the capability answers
+// ErrUnsupportedRunner; an address naming no fold is refused before the
+// adapter is consulted.
+func (r *Registry) CompactionSummary(ctx context.Context, sourceID, sessionID string, address sessiondata.CompactionAddress) (sessiondata.CompactionSummary, error) {
+	if err := ValidateCompactionAddress(address); err != nil {
+		return sessiondata.CompactionSummary{}, err
+	}
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.CompactionSummary{}, err
+	}
+	reader, ok := adapter.(CompactionSummaryReader)
+	if !ok {
+		return sessiondata.CompactionSummary{}, fmt.Errorf("%w: compaction summary for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return reader.CompactionSummary(ctx, sessionID, address)
+}
+
+// Subscribe opens one live event subscription on a session through the
+// adapter that owns the source. A runner without an EventSubscriber answers
+// ErrUnsupportedRunner; the caller checks the capability instead of a runner
+// name.
+func (r *Registry) Subscribe(ctx context.Context, sourceID, sessionID string, opts sessiondata.SubscribeOptions) (sessiondata.Subscription, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.Subscription{}, err
+	}
+	subscriber, ok := adapter.(EventSubscriber)
+	if !ok {
+		return sessiondata.Subscription{}, fmt.Errorf("%w: subscription for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return subscriber.Subscribe(ctx, sessionID, opts)
+}
+
+// Unsubscribe ends one live subscription through the adapter that owns its
+// source. The subscription id is adapter-owned; an id with no live
+// subscription answers sessiondata.ErrSubscriptionNotFound.
+func (r *Registry) Unsubscribe(ctx context.Context, sourceID string, subscriptionID sessiondata.SubscriptionID) error {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return err
+	}
+	subscriber, ok := adapter.(EventSubscriber)
+	if !ok {
+		return fmt.Errorf("%w: subscription for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return subscriber.Unsubscribe(ctx, subscriptionID)
+}
+
 // Send delivers one prompt through the runner adapter that owns the source.
 //
 // The prompt's own images are the adapter's to encode: a caller hands over the
