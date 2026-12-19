@@ -50,6 +50,7 @@ func NormalizeSource(s sessiondata.Source) sessiondata.Source {
 		},
 	}
 	normalized.LLMProxy = sessiondata.LLMProxyEndpoint{BaseURL: strings.TrimSpace(s.LLMProxy.BaseURL)}
+	normalized.CommandModelSelection = s.CommandModelSelection
 	return normalized
 }
 
@@ -311,6 +312,44 @@ type ModelCatalogRefresher interface {
 // behind it is a normal thing to make.
 type ModelSelector interface {
 	SetModel(ctx context.Context, sessionID string, route sessiondata.ModelSelection, opts sessiondata.ModelOptions) error
+}
+
+// CommandExecutor is the slash-command capability: run one command line in a
+// session and answer what the runner recorded for it.
+//
+// The command vocabulary (`/compact`, `/permission`) is the runner's; Command.Line
+// carries it verbatim. Command.Model is an optional suggestion for a command
+// that runs a model — today `/compact`. The source's
+// Source.CommandModelSelection says whether this backend accepts it, because
+// dsh and dsh-go share one adapter and only dsh-go takes the field: a source
+// that does not support it drops the suggestion and runs the command as before.
+type CommandExecutor interface {
+	ExecuteCommand(ctx context.Context, sessionID string, cmd sessiondata.Command) (sessiondata.CommandResult, error)
+	// SupportsCommandModelSelection reports whether ExecuteCommand honors
+	// Command.Model by sending its backend's command model selection.
+	SupportsCommandModelSelection() bool
+}
+
+// CommandCapabilities is the static command capability set of one adapter,
+// derived from the interfaces it implements.
+type CommandCapabilities struct {
+	// Execute reports CommandExecutor: a slash command can be run in a session.
+	Execute bool
+	// ModelSelection reports whether this source honors Command.Model.
+	ModelSelection bool
+}
+
+// CommandCapabilitiesOf answers which command capabilities an adapter
+// implements. A runner with no commands implements neither bit.
+func CommandCapabilitiesOf(adapter Adapter) CommandCapabilities {
+	executor, ok := adapter.(CommandExecutor)
+	if !ok {
+		return CommandCapabilities{}
+	}
+	return CommandCapabilities{
+		Execute:        true,
+		ModelSelection: executor.SupportsCommandModelSelection(),
+	}
 }
 
 // LinkReader answers where one session is opened in the runner's own

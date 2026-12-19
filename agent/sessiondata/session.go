@@ -20,6 +20,16 @@ type Source struct {
 	// and this runner's capability can drive it. Its zero value is no address,
 	// so a runner that supports no proxy models sees nothing to use.
 	LLMProxy LLMProxyEndpoint
+	// CommandModelSelection reports whether this source's command backend accepts
+	// the optional `modelSelection` field on commands/execute. dsh-go supports it;
+	// Node dsh validates command arguments strictly and rejects the unknown field
+	// before dispatch, so its source leaves this false.
+	//
+	// The caller sets it because only the caller knows which binary a source
+	// points at: dsh and dsh-go share one runner kind and one adapter. A source
+	// that does not set it never receives the field, which is the conservative
+	// default an older host needs.
+	CommandModelSelection bool
 }
 
 // Endpoint is one runner instance's reachable address, as configured by the

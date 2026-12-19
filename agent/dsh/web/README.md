@@ -105,6 +105,16 @@ Host may already have created a blank session; update it and retry with the same
 reserved identity. Incomplete provider/model pairs fail before binding reservation;
 DSH validates live model and effort availability before installing the choice.
 
+## Slash commands
+
+`Client.ExecuteCommand(ctx, sessionID, line, model)` sends one `commands/execute`
+call with DSH's fields (`agentId`, `line`, `submittedAttachments`). The optional
+`model` is sent as `modelSelection`, which dsh-go accepts as the summarization
+suggestion for `/compact`; Node dsh validates its argument descriptor strictly
+and rejects the unknown field before dispatch, so the DSH adapter passes it only
+when the source declares `Source.CommandModelSelection`. An unknown command line
+(a `null` result) is `ErrCommandUnknown`; nothing was dispatched.
+
 ## Ownership and recovery
 
 The application owns business-to-key mapping, runner selection, prompt formatting,

@@ -167,6 +167,15 @@ func (c Capabilities) WithQuestionCapabilities(q sessionadapter.QuestionCapabili
 	return c
 }
 
+// WithCommandCapabilities overlays the command capabilities one adapter's
+// interface set answers, on the same terms as the overlays above: the static
+// table is the fallback for a runner with no adapter in hand, and an adapter's
+// own interfaces win when there is one.
+func (c Capabilities) WithCommandCapabilities(cmd sessionadapter.CommandCapabilities) Capabilities {
+	c.Command = cmd.Execute
+	return c
+}
+
 // capabilitiesFor is the whole per-runner difference the UI is allowed to see.
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {

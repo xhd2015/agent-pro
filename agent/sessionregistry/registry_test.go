@@ -364,6 +364,20 @@ func TestCapabilitiesOverlayQuestionInterfaces(t *testing.T) {
 	}
 }
 
+// The command bit is the adapter interface, not its runner's name: a source
+// whose adapter cannot run commands loses the bit even though the static table
+// lists one for its kind.
+func TestCapabilitiesOverlayCommandInterfaces(t *testing.T) {
+	executor := Capabilities{List: true}.WithCommandCapabilities(sessionadapter.CommandCapabilities{Execute: true, ModelSelection: true})
+	if !executor.List || !executor.Command {
+		t.Fatalf("overlaid caps = %+v", executor)
+	}
+	missing := Capabilities{Command: true}.WithCommandCapabilities(sessionadapter.CommandCapabilities{})
+	if missing.Command {
+		t.Fatalf("an adapter without commands kept the bit: %+v", missing)
+	}
+}
+
 // An interrupted Codex turn is aborted, not idle and not running.
 func TestRegistryReadsAnInterruptedTurnAsAborted(t *testing.T) {
 	home := t.TempDir()

@@ -501,6 +501,24 @@ func (r *Registry) SetModel(ctx context.Context, sourceID, sessionID string, rou
 	return selector.SetModel(ctx, sessionID, route, opts)
 }
 
+// ExecuteCommand runs one slash command in a session through the adapter that
+// owns it.
+//
+// The command's optional Model suggestion is part of the neutral request; the
+// adapter's source decides whether its backend accepts it (dsh-go does, Node dsh
+// does not), so a caller never branches on runner kind to pass one.
+func (r *Registry) ExecuteCommand(ctx context.Context, sourceID, sessionID string, cmd sessiondata.Command) (sessiondata.CommandResult, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.CommandResult{}, err
+	}
+	executor, ok := adapter.(CommandExecutor)
+	if !ok {
+		return sessiondata.CommandResult{}, fmt.Errorf("%w: command for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return executor.ExecuteCommand(ctx, sessionID, cmd)
+}
+
 // Send delivers one prompt through the runner adapter that owns the source.
 //
 // The prompt's own images are the adapter's to encode: a caller hands over the
