@@ -45,6 +45,10 @@ type Adapter struct {
 	watchers      map[string]*codexWatcher
 	subscriptions map[sessiondata.SubscriptionID]*codexSubscription
 	nextSubID     uint64
+	// manual maps a session to the contextCompaction item ids a /compact
+	// command started, so its persisted row can be drawn as the manual card.
+	manual         map[string]map[string]bool
+	compactionBusy map[string]bool
 }
 
 // Source returns the agent runner source this adapter was opened for.

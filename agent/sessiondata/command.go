@@ -16,6 +16,10 @@ type Command struct {
 	// Model is the optional model suggestion for this command. A source whose
 	// backend does not accept a command-level modelSelection drops it.
 	Model *ModelSelection
+	// AllowServiceStart lets a runner that needs its own service for this
+	// command start it (Codex's managed app-server). A runner with no separate
+	// service ignores it.
+	AllowServiceStart bool
 }
 
 // Command result kinds a caller paints or stores. A runner's own wording stays

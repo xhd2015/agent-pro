@@ -309,7 +309,7 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	if codex.StreamTranscript {
 		t.Fatalf("codex advertises a live transcript feed this build cannot serve: %+v", codex)
 	}
-	if codex.Command || codex.Swap {
+	if !codex.Command || codex.Swap {
 		t.Fatalf("codex advertises a write this build cannot do: %+v", codex)
 	}
 	// Live session events are the Codex adapter's EventSubscriber; DSH keeps its

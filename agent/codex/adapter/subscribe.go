@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/codex/appserver"
+	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -70,10 +71,10 @@ func (s *codexSubscription) close() {
 
 // Subscribe opens one live event subscription for a Codex session.
 //
-// It requires the session's managed app-server to be running: Subscribe joins
-// the thread the way the adapter's other app-server reads do (one connection,
-// thread/resume) and never starts a daemon itself. The watcher connection is
-// shared by every subscription for that session and closed when the last one
+// Subscribe joins the thread the way the adapter's other app-server reads do
+// (one connection, thread/resume). It starts the managed app-server only when
+// the caller allows it, and never starts one on its own. The watcher connection
+// is shared by every subscription for that session and closed when the last one
 // ends.
 func (a *Adapter) Subscribe(ctx context.Context, sessionID string, opts sessiondata.SubscribeOptions) (sessiondata.Subscription, error) {
 	if err := ctx.Err(); err != nil {
@@ -88,32 +89,10 @@ func (a *Adapter) Subscribe(ctx context.Context, sessionID string, opts sessiond
 	}
 
 	a.subMu.Lock()
-	watcher := a.watchers[sessionID]
-	if watcher == nil {
-		client, err := appserver.Dial(ctx, a.src.Home)
-		if err != nil {
-			a.subMu.Unlock()
-			return sessiondata.Subscription{}, fmt.Errorf("codex app-server is not available: %w", err)
-		}
-		// Joining the thread is what subscribes this connection to its
-		// notifications; an unloaded thread answers "thread not found".
-		if _, err := client.ResumeThread(ctx, sessionID); err != nil {
-			_ = client.Close()
-			a.subMu.Unlock()
-			return sessiondata.Subscription{}, fmt.Errorf("subscribe codex thread: %w", err)
-		}
-		watcher = &codexWatcher{
-			sessionID:     sessionID,
-			client:        client,
-			subscriptions: map[sessiondata.SubscriptionID]*codexSubscription{},
-			attempts:      map[string]compactionAttempt{},
-			errors:        map[string]string{},
-		}
-		if a.watchers == nil {
-			a.watchers = map[string]*codexWatcher{}
-		}
-		a.watchers[sessionID] = watcher
-		go a.watchSession(watcher)
+	watcher, err := a.ensureWatcherLocked(ctx, sessionID, opts.AllowServiceStart)
+	if err != nil {
+		a.subMu.Unlock()
+		return sessiondata.Subscription{}, err
 	}
 	if a.subscriptions == nil {
 		a.subscriptions = map[sessiondata.SubscriptionID]*codexSubscription{}
@@ -150,6 +129,44 @@ func (a *Adapter) Subscribe(ctx context.Context, sessionID string, opts sessiond
 		SessionID: sessionID,
 		Events:    entry.events,
 	}, nil
+}
+
+// ensureWatcherLocked answers the watcher for one session, opening it when this
+// is the first subscription or command that needs live events. The caller holds
+// subMu, so two callers cannot create two connections for one session.
+func (a *Adapter) ensureWatcherLocked(ctx context.Context, sessionID string, allowStart bool) (*codexWatcher, error) {
+	if watcher := a.watchers[sessionID]; watcher != nil {
+		return watcher, nil
+	}
+	client, err := appserver.Dial(ctx, a.src.Home)
+	if err != nil && allowStart {
+		if !codexsessions.AppServerReady(ctx, a.src.Home, true) {
+			return nil, fmt.Errorf("codex app-server is not available: %w", err)
+		}
+		client, err = appserver.Dial(ctx, a.src.Home)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("codex app-server is not available: %w", err)
+	}
+	// Joining the thread is what subscribes this connection to its
+	// notifications; an unloaded thread answers "thread not found".
+	if _, err := client.ResumeThread(ctx, sessionID); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("subscribe codex thread: %w", err)
+	}
+	watcher := &codexWatcher{
+		sessionID:     sessionID,
+		client:        client,
+		subscriptions: map[sessiondata.SubscriptionID]*codexSubscription{},
+		attempts:      map[string]compactionAttempt{},
+		errors:        map[string]string{},
+	}
+	if a.watchers == nil {
+		a.watchers = map[string]*codexWatcher{}
+	}
+	a.watchers[sessionID] = watcher
+	go a.watchSession(watcher)
+	return watcher, nil
 }
 
 // Unsubscribe ends one live subscription. It closes the subscription's event

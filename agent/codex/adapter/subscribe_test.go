@@ -32,8 +32,12 @@ type fakeEventServer struct {
 	methods  []string
 	conns    []*websocket.Conn
 	resumes  int
+	status   string
 	listener net.Listener
 	server   *http.Server
+	// compactCalled signals the first thread/compact/start, so a command test
+	// can let the fold progress after the call was accepted.
+	compactCalled chan struct{}
 }
 
 func newFakeEventServer(t *testing.T) *fakeEventServer {
@@ -53,7 +57,7 @@ func newFakeEventServer(t *testing.T) *fakeEventServer {
 	if listenErr != nil {
 		t.Fatal(listenErr)
 	}
-	s := &fakeEventServer{home: home, listener: ln}
+	s := &fakeEventServer{home: home, listener: ln, compactCalled: make(chan struct{}, 1)}
 	upgrader := websocket.Upgrader{}
 	s.server = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -86,12 +90,25 @@ func newFakeEventServer(t *testing.T) *fakeEventServer {
 			switch req.Method {
 			case "initialize":
 				result = map[string]any{"userAgent": "test"}
+			case "thread/read":
+				status := s.status
+				if status == "" {
+					status = "idle"
+				}
+				result = map[string]any{"thread": map[string]any{
+					"id": "thread-1", "status": map[string]any{"type": status},
+				}}
 			case "thread/resume":
 				result = map[string]any{"thread": map[string]any{
 					"id":                   "thread-1",
 					"status":               map[string]any{"type": "idle"},
 					"canAcceptDirectInput": true,
 				}}
+			case "thread/compact/start":
+				select {
+				case s.compactCalled <- struct{}{}:
+				default:
+				}
 			}
 			payload, _ := json.Marshal(map[string]any{"id": *req.ID, "result": result})
 			s.writeMu.Lock()

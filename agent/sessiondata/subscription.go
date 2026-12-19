@@ -27,6 +27,10 @@ type SubscriptionID string
 // Empty Kinds means every kind the runner emits.
 type SubscribeOptions struct {
 	Kinds []EventKind
+	// AllowServiceStart lets a runner that needs its own service for live
+	// events start it before dialing (Codex's managed app-server). A runner
+	// whose events come from an always-on store ignores it.
+	AllowServiceStart bool
 }
 
 // Allows reports whether one event kind passes this filter.

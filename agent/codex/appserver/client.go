@@ -27,13 +27,19 @@ func SocketPath(codexHome string) string {
 	return filepath.Join(codexHome, "app-server-control", "app-server-control.sock")
 }
 
-type rpcError struct {
+// RPCError is one refusal the app-server returned, with the server's own code
+// and sentence. Callers that must tell a refusal (a live writer, a thread that
+// is not loaded) from a transport failure take it through errors.As.
+type RPCError struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-func (e *rpcError) Error() string { return fmt.Sprintf("codex app-server: %s", e.Message) }
+func (e *RPCError) Error() string { return fmt.Sprintf("codex app-server: %s", e.Message) }
+
+// rpcError keeps the old unexported spelling for the client's own envelope.
+type rpcError = RPCError
 
 type rpcMessage struct {
 	ID     *int            `json:"id,omitempty"`
@@ -453,6 +459,22 @@ func TextInput(text string) []UserInput {
 // active turn when it can accept same-turn input.
 func (c *Client) TurnStart(ctx context.Context, threadID, text string) (string, error) {
 	return c.TurnStartInputs(ctx, threadID, TextInput(text), "")
+}
+
+// CompactStart asks Codex to compact one thread's history.
+//
+// The answer is only that the request was accepted: compaction runs
+// asynchronously and reports its progress through the thread's notifications
+// (item/started and item/completed for the contextCompaction item, or a failed
+// turn). The caller must already have joined the thread (thread/resume), like
+// every other thread-bound call.
+func (c *Client) CompactStart(ctx context.Context, threadID string) error {
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		return fmt.Errorf("codex thread id is required")
+	}
+	_, err := c.request(ctx, "thread/compact/start", map[string]any{"threadId": threadID})
+	return err
 }
 
 // TurnStartInputs submits one user message: the blocks in the order the caller

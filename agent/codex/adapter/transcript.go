@@ -44,6 +44,7 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 	if state.path != followPathUnknown {
 		state.remember(page.Window)
 	}
+	page = a.applyManualCompactionRows(sessionID, page)
 	return a.applyBoundRoute(sessionID, page), nil
 }
 
