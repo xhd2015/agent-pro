@@ -119,6 +119,9 @@ func dshCommandError(err error) error {
 	if errors.As(err, &rpcErr) {
 		code := strings.TrimSpace(rpcErr.Code)
 		if dshCommandPreDispatchCodes[code] {
+			if message := strings.TrimSpace(rpcErr.Message); message != "" {
+				return fmt.Errorf("%w (%s): %s", sessiondata.ErrCommandRefused, code, message)
+			}
 			return fmt.Errorf("%w (%s)", sessiondata.ErrCommandRefused, code)
 		}
 		return fmt.Errorf("the session refused the command: %s", code)
