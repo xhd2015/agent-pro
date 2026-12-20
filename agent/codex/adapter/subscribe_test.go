@@ -31,6 +31,7 @@ type fakeEventServer struct {
 	mu       sync.Mutex
 	writeMu  sync.Mutex
 	methods  []string
+	params   map[string]map[string]any
 	conns    []*websocket.Conn
 	resumes  int
 	status   string
@@ -75,14 +76,19 @@ func newFakeEventServer(t *testing.T) *fakeEventServer {
 				return
 			}
 			var req struct {
-				ID     *int   `json:"id"`
-				Method string `json:"method"`
+				ID     *int           `json:"id"`
+				Method string         `json:"method"`
+				Params map[string]any `json:"params"`
 			}
 			if json.Unmarshal(data, &req) != nil || req.ID == nil {
 				continue
 			}
 			s.mu.Lock()
 			s.methods = append(s.methods, req.Method)
+			if s.params == nil {
+				s.params = map[string]map[string]any{}
+			}
+			s.params[req.Method] = req.Params
 			if req.Method == "thread/resume" {
 				s.resumes++
 			}
@@ -115,6 +121,10 @@ func newFakeEventServer(t *testing.T) *fakeEventServer {
 					data = append(data, map[string]any{"id": "turn-live", "status": "inProgress"})
 				}
 				result = map[string]any{"data": data, "nextCursor": "", "backwardsCursor": ""}
+			case "thread/start":
+				result = map[string]any{"thread": map[string]any{"id": "thread-new"}}
+			case "turn/start":
+				result = map[string]any{"turn": map[string]any{"id": "turn-1"}}
 			case "thread/compact/start":
 				select {
 				case s.compactCalled <- struct{}{}:
@@ -153,6 +163,14 @@ func (s *fakeEventServer) methodCount(method string) int {
 		}
 	}
 	return n
+}
+
+// lastParams is what the last call of one method carried, so a test states the
+// arguments a method was given instead of inferring them from its answer.
+func (s *fakeEventServer) lastParams(method string) map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.params[method]
 }
 
 func (s *fakeEventServer) dialCount() int {

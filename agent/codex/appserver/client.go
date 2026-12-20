@@ -306,6 +306,52 @@ type ThreadStatus struct {
 	CanAcceptDirectInput bool
 }
 
+// ThreadStartParams is what a new thread is born with. Every field is optional
+// in the protocol: an empty value means "the service's own configuration".
+type ThreadStartParams struct {
+	Cwd            string
+	Model          string
+	ModelProvider  string
+	ApprovalPolicy string
+	Sandbox        string
+}
+
+// StartThread opens a new thread and answers its identity.
+//
+// The thread is the Codex session: there is nothing to resume and nothing to
+// register beforehand, so every option that must hold before the first turn
+// rides this call.
+func (c *Client) StartThread(ctx context.Context, p ThreadStartParams) (string, error) {
+	params := map[string]any{}
+	for key, value := range map[string]string{
+		"cwd":            p.Cwd,
+		"model":          p.Model,
+		"modelProvider":  p.ModelProvider,
+		"approvalPolicy": p.ApprovalPolicy,
+		"sandbox":        p.Sandbox,
+	} {
+		if value = strings.TrimSpace(value); value != "" {
+			params[key] = value
+		}
+	}
+	result, err := c.request(ctx, "thread/start", params)
+	if err != nil {
+		return "", err
+	}
+	var body struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+	}
+	if err := json.Unmarshal(result, &body); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(body.Thread.ID) == "" {
+		return "", fmt.Errorf("codex thread/start returned no thread ID")
+	}
+	return strings.TrimSpace(body.Thread.ID), nil
+}
+
 // ResumeThread joins a running thread, or loads an idle one, from this client
 // connection. It passes no model/cwd overrides: Codex preserves rejoin
 // semantics and ignores overrides while another client is subscribed.

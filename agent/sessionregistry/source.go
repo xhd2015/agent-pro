@@ -113,6 +113,8 @@ type Capabilities struct {
 	Pause bool
 	// Interrupt reports whether the running turn can be cancelled.
 	Interrupt bool
+	// Create reports whether this runner can open a new session.
+	Create bool
 	// Queue reports whether this runner has a queue of pending input of its
 	// own, reported in SessionFacts.Queue: a message sent while the turn runs
 	// waits there and the composer draws it in its queue strip. A runner
@@ -233,11 +235,18 @@ func (c Capabilities) WithSessionControlCapabilities(control sessionadapter.Sess
 	return c
 }
 
+// WithSessionCreationCapabilities overlays the creation capability one adapter's
+// interface set answers.
+func (c Capabilities) WithSessionCreationCapabilities(create sessionadapter.SessionCreationCapabilities) Capabilities {
+	c.Create = create.Create
+	return c
+}
+
 // capabilitiesFor is the whole per-runner difference the UI is allowed to see.
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {
 	case sessionactivity.RunnerDSH:
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, SessionPage: true, PermissionPreset: true, Questions: true, CompactionSummary: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, SessionPage: true, PermissionPreset: true, Questions: true, CompactionSummary: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a
@@ -252,7 +261,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// lifecycle) come from the adapter's EventSubscriber instead. Its
 		// interface is a native TUI a reader can attach to through the adapter's
 		// TUIAttacher.
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, Subscribe: true, CompactionSummary: true, Interrupt: true}
+		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, Subscribe: true, CompactionSummary: true, Interrupt: true, Create: true}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table

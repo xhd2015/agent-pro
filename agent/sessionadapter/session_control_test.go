@@ -68,3 +68,64 @@ func TestRegistryControlSessionRefusesMissingCapability(t *testing.T) {
 		t.Fatalf("adapter without controls reported %+v", caps)
 	}
 }
+
+func TestRegistryCreateSessionPassesTheOptions(t *testing.T) {
+	adapter := &createAdapter{src: sessiondata.Source{ID: "dsh", Runner: "dsh"}}
+	registry, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Factories: []Factory{createFactory{adapter: adapter}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := registry.CreateSession(context.Background(), "dsh", sessiondata.SessionCreateOptions{
+		Dir: "/tmp/x", Prompt: "hello",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.SessionID != "created-1" || created.SourceID != "dsh" {
+		t.Fatalf("created = %+v", created)
+	}
+	if adapter.opts.Prompt != "hello" || adapter.opts.Dir != "/tmp/x" {
+		t.Fatalf("options = %+v", adapter.opts)
+	}
+	if !SessionCreationCapabilitiesOf(adapter).Create {
+		t.Fatal("adapter with CreateSession reported no capability")
+	}
+}
+
+func TestRegistryCreateSessionRefusesMissingCapability(t *testing.T) {
+	registry, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Factories: []Factory{&fakeFactory{kind: "dsh"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.CreateSession(context.Background(), "dsh", sessiondata.SessionCreateOptions{Dir: "/tmp/x"}); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("err = %v, want ErrUnsupportedRunner", err)
+	}
+	if SessionCreationCapabilitiesOf(&fakeAdapter{}).Create {
+		t.Fatal("adapter without CreateSession reported the capability")
+	}
+}
+
+type createAdapter struct {
+	fakeAdapter
+	src  sessiondata.Source
+	opts sessiondata.SessionCreateOptions
+}
+
+func (a *createAdapter) Source() sessiondata.Source { return a.src }
+func (a *createAdapter) CreateSession(_ context.Context, opts sessiondata.SessionCreateOptions) (sessiondata.CreatedSession, error) {
+	a.opts = opts
+	return sessiondata.CreatedSession{SessionID: "created-1", SourceID: a.src.ID}, nil
+}
+
+type createFactory struct{ adapter *createAdapter }
+
+func (f createFactory) Kind() string { return "dsh" }
+func (f createFactory) Open(sessiondata.Source) (Adapter, error) {
+	return f.adapter, nil
+}

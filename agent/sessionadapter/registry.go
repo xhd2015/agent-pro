@@ -584,6 +584,23 @@ func (r *Registry) ControlSession(ctx context.Context, sourceID, sessionID strin
 	return controller.ControlSession(ctx, sessionID, action)
 }
 
+// CreateSession opens a new session through the adapter for one runner row.
+//
+// The row is the address, not the kind: two rows of one runner (two Codex homes)
+// create their own sessions, and a caller that named the row gets that row's
+// answer back in CreatedSession.SourceID.
+func (r *Registry) CreateSession(ctx context.Context, sourceID string, opts sessiondata.SessionCreateOptions) (sessiondata.CreatedSession, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.CreatedSession{}, err
+	}
+	creator, ok := adapter.(SessionCreator)
+	if !ok {
+		return sessiondata.CreatedSession{}, fmt.Errorf("%w: session creation for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return creator.CreateSession(ctx, opts)
+}
+
 // Subscribe opens one live event subscription on a session through the
 // adapter that owns the source. A runner without an EventSubscriber answers
 // ErrUnsupportedRunner; the caller checks the capability instead of a runner

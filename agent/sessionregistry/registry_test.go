@@ -341,6 +341,10 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	if CapsForRunner(sessionactivity.RunnerGrok).Interrupt {
 		t.Fatalf("grok advertises an interrupt it does not implement: %+v", CapsForRunner(sessionactivity.RunnerGrok))
 	}
+	// Session creation: the two DSH kinds and Codex open sessions of their own.
+	if !dsh.Create || !codex.Create || CapsForRunner(sessionactivity.RunnerGrok).Create {
+		t.Fatalf("create caps: dsh=%+v codex=%+v grok=%+v", dsh, codex, CapsForRunner(sessionactivity.RunnerGrok))
+	}
 	// Codex can be launched on an llm-proxy model (its adapter states the
 	// protocols it speaks); dsh's list is its own deployment, so the bit is off.
 	if !codex.LLMProxyModels {
@@ -434,6 +438,16 @@ func TestCapabilitiesOverlaySessionControlInterfaces(t *testing.T) {
 	codex := Capabilities{}.WithSessionControlCapabilities(sessionadapter.SessionControlCapabilities{Cancel: true})
 	if codex.Pause || !codex.Interrupt {
 		t.Fatalf("codex control caps = %+v", codex)
+	}
+}
+
+func TestCapabilitiesOverlaySessionCreationInterfaces(t *testing.T) {
+	with := Capabilities{}.WithSessionCreationCapabilities(sessionadapter.SessionCreationCapabilities{Create: true})
+	if !with.Create {
+		t.Fatalf("create caps = %+v", with)
+	}
+	if (Capabilities{}).WithSessionCreationCapabilities(sessionadapter.SessionCreationCapabilities{}).Create {
+		t.Fatal("an adapter without creation kept the bit")
 	}
 }
 
