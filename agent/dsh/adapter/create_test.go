@@ -159,6 +159,23 @@ func TestDSHCreateSessionLeavesAStagedPromptAsADraft(t *testing.T) {
 	}
 }
 
+// The draft write is also its own verb, for a caller that already holds the
+// session: it is the same composer write a staged creation makes.
+func TestDSHStageSessionDraftWritesTheComposer(t *testing.T) {
+	transport := &createTransport{answers: createAnswers()}
+	a := newCreateAdapter(t, transport)
+	if err := a.StageSessionDraft(context.Background(), "session-1", "later"); err != nil {
+		t.Fatal(err)
+	}
+	at := transport.indexOf("session/setDraft")
+	if at < 0 {
+		t.Fatalf("no draft was written: %v", transport.methods)
+	}
+	if transport.indexOf("session/prompt") >= 0 {
+		t.Fatalf("staging a draft sent a prompt: %v", transport.methods)
+	}
+}
+
 // A caller-reserved identity survives the creation, so a retry reuses that blank
 // session instead of opening a second one.
 func TestDSHCreateSessionReusesTheReservedIdentity(t *testing.T) {

@@ -12,7 +12,10 @@ import (
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
-var _ sessionadapter.SessionCreator = (*Adapter)(nil)
+var (
+	_ sessionadapter.SessionCreator     = (*Adapter)(nil)
+	_ sessionadapter.SessionDraftStager = (*Adapter)(nil)
+)
 
 // CreateSession opens one new DSH session in the caller's directory.
 //
@@ -92,6 +95,17 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 		}
 	}
 	return sessiondata.CreatedSession{SessionID: sessionID, SourceID: a.src.ID}, nil
+}
+
+// StageSessionDraft puts an unsent message in one session's composer. It is the
+// same write a creation with NoSubmit makes, for a caller that has the session
+// already.
+func (a *Adapter) StageSessionDraft(ctx context.Context, sessionID, text string) error {
+	client, err := a.webClient()
+	if err != nil {
+		return fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, err)
+	}
+	return a.setDraft(ctx, client, strings.TrimSpace(sessionID), text)
 }
 
 // setDraft writes one created session's composer draft, through the caller's door

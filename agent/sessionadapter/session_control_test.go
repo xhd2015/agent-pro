@@ -93,7 +93,19 @@ func TestRegistryCreateSessionPassesTheOptions(t *testing.T) {
 	if !SessionCreationCapabilitiesOf(adapter).Create {
 		t.Fatal("adapter with CreateSession reported no capability")
 	}
+	// A runner that only creates (Codex) has no composer to hold a draft.
+	if SessionCreationCapabilitiesOf(adapter).Draft {
+		t.Fatal("adapter without StageSessionDraft reported a draft")
+	}
+	if !SessionCreationCapabilitiesOf(&draftAdapter{createAdapter: adapter}).Draft {
+		t.Fatal("adapter with StageSessionDraft reported no draft")
+	}
 }
+
+// draftAdapter is a creating runner whose composer holds an unsent message.
+type draftAdapter struct{ *createAdapter }
+
+func (a *draftAdapter) StageSessionDraft(context.Context, string, string) error { return nil }
 
 func TestRegistryCreateSessionRefusesMissingCapability(t *testing.T) {
 	registry, err := New(Options{

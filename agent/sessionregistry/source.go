@@ -115,6 +115,10 @@ type Capabilities struct {
 	Interrupt bool
 	// Create reports whether this runner can open a new session.
 	Create bool
+	// Draft reports whether a session's composer holds an unsent message for the
+	// reader to send later. A runner without one is created and then sent the
+	// message, instead of leaving it staged.
+	Draft bool
 	// Queue reports whether this runner has a queue of pending input of its
 	// own, reported in SessionFacts.Queue: a message sent while the turn runs
 	// waits there and the composer draws it in its queue strip. A runner
@@ -239,6 +243,7 @@ func (c Capabilities) WithSessionControlCapabilities(control sessionadapter.Sess
 // interface set answers.
 func (c Capabilities) WithSessionCreationCapabilities(create sessionadapter.SessionCreationCapabilities) Capabilities {
 	c.Create = create.Create
+	c.Draft = create.Draft
 	return c
 }
 
@@ -246,7 +251,7 @@ func (c Capabilities) WithSessionCreationCapabilities(create sessionadapter.Sess
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {
 	case sessionactivity.RunnerDSH:
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, SessionPage: true, PermissionPreset: true, Questions: true, CompactionSummary: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, PermissionPreset: true, Questions: true, CompactionSummary: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a

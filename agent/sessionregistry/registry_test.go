@@ -442,12 +442,15 @@ func TestCapabilitiesOverlaySessionControlInterfaces(t *testing.T) {
 }
 
 func TestCapabilitiesOverlaySessionCreationInterfaces(t *testing.T) {
-	with := Capabilities{}.WithSessionCreationCapabilities(sessionadapter.SessionCreationCapabilities{Create: true})
-	if !with.Create {
+	with := Capabilities{}.WithSessionCreationCapabilities(sessionadapter.SessionCreationCapabilities{Create: true, Draft: true})
+	if !with.Create || !with.Draft {
 		t.Fatalf("create caps = %+v", with)
 	}
 	if (Capabilities{}).WithSessionCreationCapabilities(sessionadapter.SessionCreationCapabilities{}).Create {
 		t.Fatal("an adapter without creation kept the bit")
+	}
+	if (Capabilities{Create: true}).WithSessionCreationCapabilities(sessionadapter.SessionCreationCapabilities{Create: true}).Draft {
+		t.Fatal("an adapter without a draft composer kept the draft bit")
 	}
 }
 

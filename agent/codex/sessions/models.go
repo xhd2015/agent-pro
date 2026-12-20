@@ -45,11 +45,17 @@ func SetModel(ctx context.Context, codexHome, sessionID, model, effort string, a
 		return ErrModelNoService
 	}
 	defer client.Close()
-	if _, err := client.ResumeThread(callCtx, sessionID); err != nil {
-		if codexWriterConflict(err) {
-			return ErrModelBusy
+	// A thread the service is already holding is loaded: resuming it would read
+	// its rollout, and a thread that was just started has none written yet.
+	loaded, loadErr := client.LoadedThreadIDs(callCtx)
+	alreadyLoaded := loadErr == nil && containsString(loaded, sessionID)
+	if !alreadyLoaded {
+		if _, err := client.ResumeThread(callCtx, sessionID); err != nil {
+			if codexWriterConflict(err) {
+				return ErrModelBusy
+			}
+			return fmt.Errorf("load codex thread: %w", err)
 		}
-		return fmt.Errorf("load codex thread: %w", err)
 	}
 	if err := client.ThreadSettingsUpdate(callCtx, sessionID, model, strings.TrimSpace(effort)); err != nil {
 		return fmt.Errorf("set codex thread model: %w", err)
@@ -82,6 +88,16 @@ func ThreadModels(ctx context.Context, codexHome string) ([]appserver.ModelEntry
 // catalog or a settings write is a local call, and a server that cannot answer
 // in this window is treated as one that is not there.
 const appServerCallTimeout = 5 * time.Second
+
+// containsString is the membership check for a list of thread ids.
+func containsString(list []string, want string) bool {
+	for _, got := range list {
+		if got == want {
+			return true
+		}
+	}
+	return false
+}
 
 // codexWriterConflict reports the refusal a thread with a live writer answers.
 // Codex names the conflict in its message rather than in a code, so the text is

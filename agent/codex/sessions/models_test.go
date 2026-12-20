@@ -19,6 +19,13 @@ import (
 // on the same thread answers.
 func modelAppServerFixture(t *testing.T, resumeErr string) (string, *[]map[string]any) {
 	t.Helper()
+	return modelAppServerFixtureLoaded(t, resumeErr, nil)
+}
+
+// modelAppServerFixtureLoaded is the same fixture with a list of threads the
+// service already holds loaded.
+func modelAppServerFixtureLoaded(t *testing.T, resumeErr string, loaded []string) (string, *[]map[string]any) {
+	t.Helper()
 	home, err := os.MkdirTemp("/tmp", "cxds-model-")
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +72,8 @@ func modelAppServerFixture(t *testing.T, resumeErr string) (string, *[]map[strin
 						"id": "thread-1", "status": map[string]any{"type": "idle"},
 					}}
 				}
+			case "thread/loaded/list":
+				payload["result"] = map[string]any{"data": loaded}
 			case "thread/settings/update":
 				var params map[string]any
 				_ = json.Unmarshal(msg.Params, &params)
@@ -101,6 +110,19 @@ func TestSetModelWritesTheThreadSettings(t *testing.T) {
 	update := (*updates)[0]
 	if update["threadId"] != "thread-1" || update["model"] != "gpt-6.2-sol" || update["effort"] != "low" {
 		t.Fatalf("update = %+v", update)
+	}
+}
+
+// A thread the service is already holding needs no resume: it was started a
+// moment ago and has no rollout written yet, so resuming it would fail with
+// "no rollout found" for a thread that is right there.
+func TestSetModelUsesALoadedThreadWithoutResumingIt(t *testing.T) {
+	home, updates := modelAppServerFixtureLoaded(t, "no rollout found for thread id thread-1", []string{"thread-1"})
+	if err := SetModel(context.Background(), home, "thread-1", "gpt-6.2-sol", "high", false); err != nil {
+		t.Fatalf("a loaded thread must not be resumed: %v", err)
+	}
+	if len(*updates) != 1 || (*updates)[0]["model"] != "gpt-6.2-sol" {
+		t.Fatalf("updates = %+v", *updates)
 	}
 }
 
