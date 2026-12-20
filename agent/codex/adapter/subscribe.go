@@ -44,6 +44,19 @@ type codexWatcher struct {
 	errors map[string]string
 }
 
+// threadOf answers which thread a notification is about.
+//
+// One connection can join several threads, and its notifications name the one
+// they concern. A narrow watcher joined exactly one, so the fallback keeps it
+// working even for a runner that omits the field -- the connection itself then
+// says which thread it is.
+func (w *codexWatcher) threadOf(threadID string) string {
+	if id := strings.TrimSpace(threadID); id != "" {
+		return id
+	}
+	return w.sessionID
+}
+
 type compactionAttempt struct {
 	itemID      string
 	startedAtMs int64
@@ -295,7 +308,7 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 			startedAtMs: at,
 		}
 		return a.emitLocked(w, sessiondata.CompactionStartedEvent{
-			SessionID: w.sessionID,
+			SessionID: w.threadOf(p.ThreadID),
 			From:      a.src,
 			TurnID:    strings.TrimSpace(p.TurnID),
 			ItemID:    strings.TrimSpace(p.Item.ID),
@@ -315,7 +328,7 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 			delete(w.attempts, turnID)
 		}
 		return a.emitLocked(w, sessiondata.CompactionCompletedEvent{
-			SessionID: w.sessionID,
+			SessionID: w.threadOf(p.ThreadID),
 			From:      a.src,
 			TurnID:    turnID,
 			ItemID:    strings.TrimSpace(p.Item.ID),
@@ -340,7 +353,7 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 		if !tracked {
 			if at := settledTurnAtMs(p.Turn.CompletedAt); at > 0 {
 				return a.emitLocked(w, sessiondata.TurnSettledEvent{
-					SessionID: w.sessionID,
+					SessionID: w.threadOf(p.ThreadID),
 					From:      a.src,
 					TurnID:    turnID,
 					Outcome:   status,
@@ -352,7 +365,7 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 		switch status {
 		case "completed":
 			return a.emitLocked(w, sessiondata.CompactionCompletedEvent{
-				SessionID: w.sessionID,
+				SessionID: w.threadOf(p.ThreadID),
 				From:      a.src,
 				TurnID:    turnID,
 				ItemID:    attempt.itemID,
@@ -368,7 +381,7 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 			reason := normalizeCodexError(p.Turn.Error, w.errors[turnID])
 			delete(w.errors, turnID)
 			return a.emitLocked(w, sessiondata.CompactionFailedEvent{
-				SessionID: w.sessionID,
+				SessionID: w.threadOf(p.ThreadID),
 				From:      a.src,
 				TurnID:    turnID,
 				ItemID:    attempt.itemID,
