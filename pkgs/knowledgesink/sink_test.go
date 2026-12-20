@@ -465,7 +465,7 @@ func TestRun_PassesCodexConnection(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(hub, "SINK.md"), []byte("# sink\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	conn := &adhoc.Connection{
+	conn := &adhoc.CodexConnection{
 		Version:  1,
 		Provider: "ais-openai",
 		BaseURL:  "http://127.0.0.1:15721/agent/openai/v1",

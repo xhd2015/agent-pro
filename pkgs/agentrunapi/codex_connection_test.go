@@ -14,8 +14,8 @@ import (
 	"github.com/xhd2015/agent-pro/pkgs/agentstorage"
 )
 
-func adhocConnection(port string) *adhoc.Connection {
-	return &adhoc.Connection{Version: 1, Provider: "gateway", BaseURL: "http://127.0.0.1:" + port + "/v1", Model: "exact--upstream", Reasoning: adhoc.ReasoningPolicy{Requested: "default", Effort: "medium", Supported: []string{"medium", "high"}, Origin: "configured"}, Auth: adhoc.Credential{PublicToken: "PROXY_MANAGED"}}
+func adhocConnection(port string) *adhoc.CodexConnection {
+	return &adhoc.CodexConnection{Version: 1, Provider: "gateway", BaseURL: "http://127.0.0.1:" + port + "/v1", Model: "exact--upstream", Reasoning: adhoc.ReasoningPolicy{Requested: "default", Effort: "medium", Supported: []string{"medium", "high"}, Origin: "configured"}, Auth: adhoc.Credential{PublicToken: "PROXY_MANAGED"}}
 }
 
 func TestAdhocTargetIsBoundBeforeReexecAndSurvivesRetrySendAndResume(t *testing.T) {

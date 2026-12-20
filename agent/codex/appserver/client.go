@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 )
 
 // SocketPath is the managed app-server control socket under a Codex home.
@@ -311,9 +313,12 @@ type ThreadStatus struct {
 type ThreadStartParams struct {
 	Cwd            string
 	Model          string
-	ModelProvider  string
+	ModelProvider  adhoc.ProviderID
 	ApprovalPolicy string
 	Sandbox        string
+	// Config is the per-thread provider table a connection-scoped thread runs
+	// on. Nil means the daemon's own configuration, which is the native path.
+	Config *adhoc.CodexThreadConfig
 }
 
 // StartThread opens a new thread and answers its identity.
@@ -326,13 +331,23 @@ func (c *Client) StartThread(ctx context.Context, p ThreadStartParams) (string, 
 	for key, value := range map[string]string{
 		"cwd":            p.Cwd,
 		"model":          p.Model,
-		"modelProvider":  p.ModelProvider,
+		"modelProvider":  p.ModelProvider.String(),
 		"approvalPolicy": p.ApprovalPolicy,
 		"sandbox":        p.Sandbox,
 	} {
 		if value = strings.TrimSpace(value); value != "" {
 			params[key] = value
 		}
+	}
+	if p.Config != nil {
+		// The provider table is the only way a connection-scoped provider is
+		// reachable: the daemon was told nothing about it, so the thread carries
+		// it. Codex rejects a table that names no provider, which is why the value
+		// is validated before it is sent.
+		if err := p.Config.Validate(); err != nil {
+			return "", err
+		}
+		params["config"] = *p.Config
 	}
 	result, err := c.request(ctx, "thread/start", params)
 	if err != nil {
@@ -356,9 +371,50 @@ func (c *Client) StartThread(ctx context.Context, p ThreadStartParams) (string, 
 // connection. It passes no model/cwd overrides: Codex preserves rejoin
 // semantics and ignores overrides while another client is subscribed.
 func (c *Client) ResumeThread(ctx context.Context, threadID string) (ThreadStatus, error) {
-	result, err := c.request(ctx, "thread/resume", map[string]any{
-		"threadId": threadID, "excludeTurns": true,
-	})
+	return c.ResumeThreadWith(ctx, ResumeParams{ThreadID: threadID, ExcludeTurns: true})
+}
+
+// ResumeParams is one thread/resume call.
+//
+// Model, ModelProvider and Config are the launch a connection-scoped thread
+// needs; all three are optional in the protocol. Codex ignores them while another
+// client already hosts the thread, and it refuses a provider change on a thread
+// that recorded a different one -- which is why a caller re-supplies the same
+// table rather than switching providers here.
+type ResumeParams struct {
+	ThreadID      string
+	Model         string
+	ModelProvider adhoc.ProviderID
+	Config        *adhoc.CodexThreadConfig
+	ExcludeTurns  bool
+}
+
+// ResumeThreadWith joins a thread with the connection a process-scoped provider
+// needs.
+//
+// The provider table is not persisted with the thread (its rollout records the
+// provider id and nothing else), so a resume after the daemon restarted has to
+// carry it again or Codex answers "this chat uses model provider X, which is no
+// longer configured".
+func (c *Client) ResumeThreadWith(ctx context.Context, p ResumeParams) (ThreadStatus, error) {
+	threadID := strings.TrimSpace(p.ThreadID)
+	if threadID == "" {
+		return ThreadStatus{}, fmt.Errorf("codex thread id is required")
+	}
+	params := map[string]any{"threadId": threadID, "excludeTurns": p.ExcludeTurns}
+	if model := strings.TrimSpace(p.Model); model != "" {
+		params["model"] = model
+	}
+	if provider := strings.TrimSpace(p.ModelProvider.String()); provider != "" {
+		params["modelProvider"] = provider
+	}
+	if p.Config != nil {
+		if err := p.Config.Validate(); err != nil {
+			return ThreadStatus{}, err
+		}
+		params["config"] = *p.Config
+	}
+	result, err := c.request(ctx, "thread/resume", params)
 	if err != nil {
 		return ThreadStatus{}, err
 	}
@@ -590,18 +646,41 @@ func (c *Client) InterruptTurn(ctx context.Context, threadID, turnID string) err
 	return err
 }
 
+// TurnParams is one turn/start call.
+//
+// Model and Effort override the thread's route for this turn and the ones after
+// it. A connection-scoped thread is switched to another proxy model this way: the
+// provider stays the one it was opened with, so no table has to travel.
+type TurnParams struct {
+	Model               string
+	Effort              string
+	Input               []UserInput
+	ClientUserMessageID string
+}
+
 // TurnStartInputs submits one user message: the blocks in the order the caller
 // drew them, with the identity the caller wants the committed row to carry.
 //
 // clientUserMessageID is the message's identity on both sides: Codex records it
 // on the item (`clientId`), which is what a reader retires its own copy by.
 func (c *Client) TurnStartInputs(ctx context.Context, threadID string, inputs []UserInput, clientUserMessageID string) (string, error) {
+	return c.TurnStartWith(ctx, threadID, TurnParams{Input: inputs, ClientUserMessageID: clientUserMessageID})
+}
+
+// TurnStartWith starts one turn with the route the caller names.
+func (c *Client) TurnStartWith(ctx context.Context, threadID string, p TurnParams) (string, error) {
 	params := map[string]any{
-		"threadId": threadID,
-		"input":    inputBlocks(inputs),
+		"threadId": strings.TrimSpace(threadID),
+		"input":    inputBlocks(p.Input),
 	}
-	if strings.TrimSpace(clientUserMessageID) != "" {
-		params["clientUserMessageId"] = strings.TrimSpace(clientUserMessageID)
+	if strings.TrimSpace(p.ClientUserMessageID) != "" {
+		params["clientUserMessageId"] = strings.TrimSpace(p.ClientUserMessageID)
+	}
+	if model := strings.TrimSpace(p.Model); model != "" {
+		params["model"] = model
+	}
+	if effort := strings.TrimSpace(p.Effort); effort != "" {
+		params["effort"] = effort
 	}
 	result, err := c.request(ctx, "turn/start", params)
 	if err != nil {

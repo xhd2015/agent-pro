@@ -8,7 +8,7 @@ import (
 // ValidatePersistedEnv prevents callers from accidentally sending the provider
 // secret through the legacy persisted Env / env-file transport. File/JSON refs
 // or a value inherited by the final wrapper are the supported private sources.
-func (c Connection) ValidatePersistedEnv(entries []string) error {
+func (c CodexConnection) ValidatePersistedEnv(entries []string) error {
 	for _, entry := range entries {
 		key, _, ok := strings.Cut(entry, "=")
 		if !ok {

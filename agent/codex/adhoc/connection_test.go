@@ -11,8 +11,8 @@ import (
 	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 )
 
-func target() adhoc.Connection {
-	return adhoc.Connection{Version: 1, Provider: "example", BaseURL: "http://127.0.0.1:9999/agent/openai/v1", Model: "route--gpt-model", Reasoning: adhoc.ReasoningPolicy{Requested: "high", Effort: "high", Supported: []string{"low", "high"}, Origin: "api"}, Auth: adhoc.Credential{EnvKey: "EXAMPLE_PROVIDER_KEY"}}
+func target() adhoc.CodexConnection {
+	return adhoc.CodexConnection{Version: 1, Provider: "example", BaseURL: "http://127.0.0.1:9999/agent/openai/v1", Model: "route--gpt-model", Reasoning: adhoc.ReasoningPolicy{Requested: "high", Effort: "high", Supported: []string{"low", "high"}, Origin: "api"}, Auth: adhoc.Credential{EnvKey: "EXAMPLE_PROVIDER_KEY"}}
 }
 
 func TestCompileAdhocConnectionPreservesWireIdentityAndIsolatesProvider(t *testing.T) {
@@ -125,15 +125,18 @@ func TestCompileUsesTheBoundProviderKey(t *testing.T) {
 }
 
 func TestCompileRejectsWrongTargetsAndConflictingOverrides(t *testing.T) {
-	for name, modify := range map[string]func(*adhoc.Connection){
-		"version":                  func(c *adhoc.Connection) { c.Version = 99 },
-		"userinfo":                 func(c *adhoc.Connection) { c.BaseURL = "http://user:secret@example.invalid/v1" },
-		"query-secret":             func(c *adhoc.Connection) { c.BaseURL = "http://example.invalid/v1?key=secret" },
-		"empty-model":              func(c *adhoc.Connection) { c.Model = "" },
-		"unadvertised-max":         func(c *adhoc.Connection) { c.Reasoning.Effort = "max" },
-		"ultra-is-not-wire-effort": func(c *adhoc.Connection) { c.Reasoning.Effort = "ultra"; c.Reasoning.Supported = []string{"ultra"} },
-		"not-advertised":           func(c *adhoc.Connection) { c.Reasoning.Effort = "xhigh" },
-		"unresolved":               func(c *adhoc.Connection) { c.Reasoning.Effort = "" },
+	for name, modify := range map[string]func(*adhoc.CodexConnection){
+		"version":          func(c *adhoc.CodexConnection) { c.Version = 99 },
+		"userinfo":         func(c *adhoc.CodexConnection) { c.BaseURL = "http://user:secret@example.invalid/v1" },
+		"query-secret":     func(c *adhoc.CodexConnection) { c.BaseURL = "http://example.invalid/v1?key=secret" },
+		"empty-model":      func(c *adhoc.CodexConnection) { c.Model = "" },
+		"unadvertised-max": func(c *adhoc.CodexConnection) { c.Reasoning.Effort = "max" },
+		"ultra-is-not-wire-effort": func(c *adhoc.CodexConnection) {
+			c.Reasoning.Effort = "ultra"
+			c.Reasoning.Supported = []string{"ultra"}
+		},
+		"not-advertised": func(c *adhoc.CodexConnection) { c.Reasoning.Effort = "xhigh" },
+		"unresolved":     func(c *adhoc.CodexConnection) { c.Reasoning.Effort = "" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := target()

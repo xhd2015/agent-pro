@@ -36,7 +36,7 @@ func (a *Adapter) setLLMProxyModel(sessionID string, route sessiondata.ModelSele
 	if strings.TrimSpace(a.src.LLMProxy.BaseURL) == "" {
 		return fmt.Errorf("%w: llm-proxy is not configured for this codex home", sessiondata.ErrModelUnavailable)
 	}
-	conn := &adhoc.Connection{
+	conn := &adhoc.CodexConnection{
 		Version:  adhoc.Version,
 		Provider: sessiondata.LLMProxyProvider,
 		BaseURL:  strings.TrimSpace(a.src.LLMProxy.BaseURL),

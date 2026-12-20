@@ -35,7 +35,7 @@ type Store interface {
 	// UpdateSessionCodexConnection writes the process-scoped ad hoc connection a
 	// Codex session's next launch runs under; nil clears it so the next launch
 	// runs the native provider again.
-	UpdateSessionCodexConnection(sessionID string, conn *adhoc.Connection) error
+	UpdateSessionCodexConnection(sessionID string, conn *adhoc.CodexConnection) error
 	AppendEvent(sessionID string, ev types.AgentEvent) error
 	ReadEvents(sessionID string, afterOffset int64) ([]types.AgentEvent, int64, error)
 	AppendMessage(sessionID, text string) (Message, error)

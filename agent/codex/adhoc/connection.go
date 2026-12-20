@@ -17,9 +17,9 @@ import (
 const Version = 1
 const TokenEnv = "AGENT_PRO_CODEX_AUTH_TOKEN"
 
-// Connection is safe to persist: Auth contains references or an explicitly
+// CodexConnection is safe to persist: Auth contains references or an explicitly
 // public dummy credential, never a private bearer token.
-type Connection struct {
+type CodexConnection struct {
 	Version   int             `json:"version"`
 	Provider  string          `json:"provider"`
 	BaseURL   string          `json:"base_url"`
@@ -67,7 +67,7 @@ func FilterEfforts(values []string) []string {
 	return out
 }
 
-func (c Connection) Validate() error {
+func (c CodexConnection) Validate() error {
 	if c.Version != Version {
 		return fmt.Errorf("unsupported Codex connection version %d", c.Version)
 	}
@@ -102,7 +102,7 @@ func (c Connection) Validate() error {
 	}
 	return c.Auth.Validate()
 }
-func (c *Connection) Clone() *Connection {
+func (c *CodexConnection) Clone() *CodexConnection {
 	if c == nil {
 		return nil
 	}
@@ -116,7 +116,7 @@ func (c *Connection) Clone() *Connection {
 }
 
 // ProviderID is deterministic across resume and independent of display labels.
-func (c Connection) ProviderID() string {
+func (c CodexConnection) ProviderID() string {
 	b, _ := json.Marshal(struct {
 		Provider, URL string
 		Auth          Credential
@@ -130,7 +130,7 @@ func quoted(s string) string { b, _ := json.Marshal(s); return string(b) }
 // It rejects conflicting caller flags rather than silently routing elsewhere.
 // Call before appending a positional prompt. interactive applies to TUI/resume,
 // not to codex exec (which doesn't accept --no-daemon).
-func (c Connection) Apply(argv []string, interactive bool) ([]string, error) {
+func (c CodexConnection) Apply(argv []string, interactive bool) ([]string, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -164,15 +164,15 @@ func (c Connection) Apply(argv []string, interactive bool) ([]string, error) {
 	if model == "" {
 		args = append(args, "--model", c.Model)
 	}
-	id := c.ProviderID()
-	if key := strings.TrimSpace(c.ProviderKey); key != "" {
-		id = key
+	settings, err := c.ProviderSettings()
+	if err != nil {
+		return nil, err
 	}
-	provider := `{name=` + quoted(c.Provider) + `,base_url=` + quoted(c.BaseURL) + `,wire_api="responses",requires_openai_auth=false,supports_websockets=false`
-	if !c.Auth.Empty() {
-		provider += `,env_key=` + quoted(TokenEnv)
+	provider, err := settings.toml()
+	if err != nil {
+		return nil, err
 	}
-	provider += `}`
+	id := string(c.providerID())
 	// One table value keeps the generated provider id out of the dotted -c key:
 	// Codex splits that key on every '.' and never unquotes quoted segments.
 	providers := tomlval.Table([]tomlval.Entry{{Key: id, Value: provider}})

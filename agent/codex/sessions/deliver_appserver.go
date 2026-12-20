@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	"github.com/xhd2015/agent-pro/agent/codex/appserver"
 )
 
@@ -22,6 +23,17 @@ import (
 // Joining is the Codex-supported takeover: the shared server keeps serving its
 // other sessions, and an attached TUI stays connected if the user still wants it.
 func deliverViaAppServer(ctx context.Context, codexHome, sessionID string, d Delivery, timeout, pollInterval time.Duration) (DeliveryReceipt, bool, error) {
+	return deliverViaAppServerWith(ctx, codexHome, sessionID, d, nil, nil, timeout, pollInterval)
+}
+
+// deliverViaAppServerWith is deliverViaAppServer for a connection-scoped thread.
+//
+// The launch is what makes an ad hoc provider reachable: Codex records only the
+// provider id in the rollout, so a resume has to carry the provider table again
+// or it is refused as "no longer configured" (the app-server restarted, or a
+// second client took over). A native thread passes no launch and joins exactly as
+// before.
+func deliverViaAppServerWith(ctx context.Context, codexHome, sessionID string, d Delivery, conn *adhoc.CodexConnection, launch *adhoc.CodexThreadLaunch, timeout, pollInterval time.Duration) (DeliveryReceipt, bool, error) {
 	if _, err := os.Stat(appserver.SocketPath(codexHome)); err != nil {
 		return DeliveryReceipt{}, false, nil
 	}
@@ -40,9 +52,24 @@ func deliverViaAppServer(ctx context.Context, codexHome, sessionID string, d Del
 	defer client.Close()
 
 	resumeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	_, err = client.ResumeThread(resumeCtx, sessionID)
+	if launch != nil {
+		_, err = client.ResumeThreadWith(resumeCtx, appserver.ResumeParams{
+			ThreadID:      sessionID,
+			Model:         launch.Model,
+			ModelProvider: launch.ProviderID,
+			Config:        &launch.Config,
+			ExcludeTurns:  true,
+		})
+	} else {
+		_, err = client.ResumeThread(resumeCtx, sessionID)
+	}
 	cancel()
 	if err != nil {
+		if launch != nil {
+			if refusal := classifyProviderRefusal(err); refusal != nil {
+				return DeliveryReceipt{}, true, refusal
+			}
+		}
 		return DeliveryReceipt{}, false, nil
 	}
 
@@ -56,8 +83,21 @@ func deliverViaAppServer(ctx context.Context, codexHome, sessionID string, d Del
 	}
 
 	turnCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	turnID, turnErr := client.TurnStartInputs(turnCtx, sessionID, deliveryInputs(d), d.RequestID)
+	turnID, turnErr := client.TurnStartWith(turnCtx, sessionID, appserver.TurnParams{
+		Input:               deliveryInputs(d),
+		ClientUserMessageID: d.RequestID,
+		Model:               launchModel(launch),
+	})
 	cancel()
+	if turnErr != nil && launch != nil && conn != nil && missingTokenVariable(turnErr) {
+		// The daemon answered, but Codex could not resolve the connection's token
+		// variable: this daemon was started by a process that did not have it. One
+		// restart with the credential's environment is the answer, and the retry is
+		// the only one.
+		if RestartAppServerFor(ctx, codexHome, conn) {
+			return deliverViaAppServerRetry(ctx, codexHome, sessionID, d, conn, launch, timeout, pollInterval)
+		}
+	}
 	if turnErr != nil {
 		return DeliveryReceipt{}, true, fmt.Errorf("submit codex prompt: %w", turnErr)
 	}
@@ -89,4 +129,93 @@ func deliveryInputs(d Delivery) []appserver.UserInput {
 		})
 	}
 	return inputs
+}
+
+// deliverViaAppServerRetry is one bounded second attempt after the daemon was
+// restarted with a credential's environment. It never restarts again.
+func deliverViaAppServerRetry(ctx context.Context, codexHome, sessionID string, d Delivery, conn *adhoc.CodexConnection, launch *adhoc.CodexThreadLaunch, timeout, pollInterval time.Duration) (DeliveryReceipt, bool, error) {
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	client, err := appserver.Dial(callCtx, codexHome)
+	cancel()
+	if err != nil {
+		return DeliveryReceipt{}, false, nil
+	}
+	defer client.Close()
+	resumeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	_, err = client.ResumeThreadWith(resumeCtx, appserver.ResumeParams{
+		ThreadID:      sessionID,
+		Model:         launch.Model,
+		ModelProvider: launch.ProviderID,
+		Config:        &launch.Config,
+		ExcludeTurns:  true,
+	})
+	cancel()
+	if err != nil {
+		if refusal := classifyProviderRefusal(err); refusal != nil {
+			return DeliveryReceipt{}, true, refusal
+		}
+		return DeliveryReceipt{}, false, nil
+	}
+	path, err := Find(codexHome, sessionID)
+	if err != nil {
+		return DeliveryReceipt{}, true, fmt.Errorf("%w: %v", ErrDeliverSessionNotFound, err)
+	}
+	baseline, err := codexUserMessageCount(path)
+	if err != nil {
+		return DeliveryReceipt{}, true, fmt.Errorf("read codex rollout baseline: %w", err)
+	}
+	turnCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	turnID, turnErr := client.TurnStartWith(turnCtx, sessionID, appserver.TurnParams{
+		Input:               deliveryInputs(d),
+		ClientUserMessageID: d.RequestID,
+		Model:               launchModel(launch),
+	})
+	cancel()
+	if turnErr != nil {
+		return DeliveryReceipt{}, true, fmt.Errorf("submit codex prompt: %w", turnErr)
+	}
+	if err := waitCodexUserMessage(ctx, codexHome, sessionID, baseline, timeout, pollInterval); err != nil {
+		return DeliveryReceipt{}, true, err
+	}
+	return DeliveryReceipt{RequestID: d.RequestID, TurnID: turnID}, true, nil
+}
+
+// missingTokenVariable reports the sentence Codex answers when its own process
+// environment lacks the variable a provider's `env_key` names.
+func missingTokenVariable(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "missing environment variable")
+}
+
+// launchModel is the model one delivery asks for: the connection's, when the
+// session is bound to one.
+func launchModel(launch *adhoc.CodexThreadLaunch) string {
+	if launch == nil {
+		return ""
+	}
+	return launch.Model
+}
+
+// classifyProviderRefusal turns the two sentences Codex refuses a
+// provider-scoped resume with into the neutral code a caller can branch on.
+// Matching the sentence is the only signal the protocol gives: there is no error
+// code for either.
+//
+//   - "cannot change this thread's model provider" -- the thread recorded a
+//     provider other than the one the launch names, which Codex never allows.
+//   - "no longer configured" / "model provider ... not found" -- this daemon does
+//     not know the provider: its version predates per-thread provider tables, or
+//     the table did not travel.
+func classifyProviderRefusal(err error) error {
+	if err == nil {
+		return nil
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(message, "cannot change this thread's model provider"):
+		return providerRefusal(ProviderRefusalChangeRefused, err)
+	case strings.Contains(message, "which is no longer configured"),
+		strings.Contains(message, "model provider") && strings.Contains(message, "not found"):
+		return providerRefusal(ProviderRefusalNotConfigured, err)
+	}
+	return nil
 }

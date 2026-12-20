@@ -92,7 +92,7 @@ type Opts struct {
 	Model             string
 	// CodexConnection pins a process-scoped Responses target for new codex-tty sessions.
 	// Existing sessions restore their binding; nil remains the native launch path.
-	CodexConnection *adhoc.Connection
+	CodexConnection *adhoc.CodexConnection
 	// ClaudeConnection pins a process-scoped Anthropic-Messages target for new
 	// claude-tty sessions. Existing sessions restore their binding.
 	ClaudeConnection *claudeadhoc.Connection

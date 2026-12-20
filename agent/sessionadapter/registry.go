@@ -73,7 +73,7 @@ type Options struct {
 	// source id. The caller owns it for the same reason it owns SessionLister:
 	// one bus per home, so a subscription and a read cannot disagree about what
 	// happened.
-	EventSource func(sourceID string) *consumers.Bus
+	EventSource func(sourceID string) *EventBus
 	// SessionLister is the directory reader adapters answer Recent through,
 	// addressed by source id. The caller owns it because the same driver serves
 	// its board listing: handing it here keeps one cache per home instead of one

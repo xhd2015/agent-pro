@@ -144,7 +144,7 @@ func pointer(doc any, path string) (string, bool) {
 
 // ChildEnv removes a stale reserved token and injects this credential only into
 // the final Codex child. Never feed the returned slice into persisted RunOptions.Env.
-func (c Connection) ChildEnv(inherited []string) ([]string, error) {
+func (c CodexConnection) ChildEnv(inherited []string) ([]string, error) {
 	token, err := c.Auth.Resolve(inherited)
 	if err != nil {
 		return nil, err

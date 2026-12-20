@@ -303,7 +303,7 @@ func (s *fileStore) UpdateSessionEnvConfig(sessionID string, prependPaths, env [
 // UpdateSessionCodexConnection writes (or clears, with nil) the ad hoc Codex
 // connection a session's next launch runs under. A non-nil connection is
 // validated before it is stored and its model is the session's model.
-func (s *fileStore) UpdateSessionCodexConnection(sessionID string, conn *adhoc.Connection) error {
+func (s *fileStore) UpdateSessionCodexConnection(sessionID string, conn *adhoc.CodexConnection) error {
 	sess, err := s.GetSession(sessionID)
 	if err != nil {
 		return err

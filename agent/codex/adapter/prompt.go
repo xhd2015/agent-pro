@@ -48,7 +48,18 @@ func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prom
 
 // submitRefusal translates the runner's own refusals into the neutral ones a
 // caller can act on.
+//
+// A provider refusal is its own answer: the route this session is bound to is not
+// one the app-server can run (an older Codex without a per-thread provider
+// table), or the thread recorded a provider it may not change. Both leave the
+// message unsent and the draft with the reader, so the caller says why instead
+// of retrying.
 func submitRefusal(sessionID string, err error) error {
+	var refusal *codexsessions.ProviderRefusalError
+	if errors.As(err, &refusal) {
+		return sessiondata.NewRefusal(refusal.Code, "this session's model route is not available to the Codex app-server",
+			fmt.Errorf("%w: %s", sessiondata.ErrModelUnavailable, refusal.Error()))
+	}
 	switch {
 	case errors.Is(err, codexsessions.ErrDeliverServiceUnavailable):
 		return fmt.Errorf("%w: %s", sessiondata.ErrPromptServiceUnavailable, sessionID)

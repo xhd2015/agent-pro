@@ -280,7 +280,7 @@ func TestAttachTUIRepairsAProviderKeyOnTheBinding(t *testing.T) {
 		SessionID:       arid,
 		RunnerSessionID: deliverTestSessionID,
 		Status:          "exited",
-		CodexConnection: &adhoc.Connection{
+		CodexConnection: &adhoc.CodexConnection{
 			Version:  adhoc.Version,
 			Provider: sessiondata.LLMProxyProvider,
 			BaseURL:  "http://127.0.0.1:8890/v1",

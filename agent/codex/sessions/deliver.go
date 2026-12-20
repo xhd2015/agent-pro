@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	"github.com/xhd2015/agent-pro/pkgs/agentdriver"
 	"github.com/xhd2015/agent-pro/pkgs/agentrunapi"
 	"github.com/xhd2015/agent-pro/pkgs/agentstorage"
@@ -39,6 +40,49 @@ var ErrDeliverServiceUnavailable = errors.New("codex app-server is not available
 
 // ErrDeliverSessionNotFound reports a session id no rollout in the home answers.
 var ErrDeliverSessionNotFound = errors.New("codex session not found")
+
+// ErrDeliverProviderUnavailable reports that the managed app-server cannot run
+// the provider a session is bound to. It is a refusal, not a transient failure:
+// the message names which of the two reasons it was, and the caller says so
+// instead of retrying.
+var ErrDeliverProviderUnavailable = errors.New("codex app-server cannot run this session's provider")
+
+// The two refusals a provider-scoped delivery can answer with. They are short
+// codes a caller can branch on and an operator can quote; the message beside
+// them explains what to do.
+const (
+	// ProviderRefusalNotConfigured means the app-server does not know the
+	// connection's provider: its version is too old for a per-thread provider
+	// table, or the thread recorded a provider nobody restores.
+	ProviderRefusalNotConfigured = "provider-not-configured"
+	// ProviderRefusalChangeRefused means the thread was opened on another
+	// provider (a native Codex session, or a different proxy), and Codex refuses
+	// to change a thread's provider.
+	ProviderRefusalChangeRefused = "provider-change-refused"
+)
+
+// ProviderRefusalError is the refusal, with the code beside the neutral error.
+type ProviderRefusalError struct {
+	Code string
+	Err  error
+}
+
+func (e *ProviderRefusalError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err != nil {
+		return e.Code + ": " + e.Err.Error()
+	}
+	return e.Code
+}
+
+// Unwrap exposes ErrDeliverProviderUnavailable, which is what errors.Is matches.
+func (e *ProviderRefusalError) Unwrap() error { return ErrDeliverProviderUnavailable }
+
+func providerRefusal(code string, cause error) error {
+	return &ProviderRefusalError{Code: code, Err: cause}
+}
 
 // DefaultDeliverTimeout bounds the wait for the submitted prompt to appear as a
 // user message in the session's rollout.
@@ -147,21 +191,35 @@ func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery
 	}
 
 	// A session bound to a process-scoped provider/model (an ad hoc llm-proxy
-	// connection) is driven by its own Codex terminal: the shared app-server
-	// runs the home's native provider and cannot carry that route yet, so the
-	// delivery answers neutrally instead of falling back to a terminal.
-	if bound, err := sessionHasProxyConnection(codexHome, sessionID, opts.AgentRunHome); err != nil {
+	// connection) is driven by the same managed app-server, through the provider
+	// table the connection compiles: Codex's daemon was never told about this
+	// route, so every launch of the thread carries it.
+	conn, err := BoundCodexConnection(codexHome, sessionID)
+	if err != nil {
 		return DeliveryReceipt{}, err
-	} else if bound {
-		return DeliveryReceipt{}, fmt.Errorf("%w: session %s is bound to an llm-proxy route the app-server cannot carry", ErrDeliverServiceUnavailable, sessionID)
+	}
+	var launch *adhoc.CodexThreadLaunch
+	if conn != nil {
+		// The launch is derived from the binding, which already adopted the
+		// provider id the thread recorded: Codex refuses to change a thread's
+		// provider, so the id stays and the provider table points wherever this
+		// route lives now. A binding that was never reconciled (a stale key) is
+		// refused by Codex itself on resume, which is classified below.
+		chosen, launchErr := conn.ThreadLaunch(opts.Model)
+		if launchErr != nil {
+			return DeliveryReceipt{}, providerRefusal(ProviderRefusalNotConfigured, launchErr)
+		}
+		launch = &chosen
 	}
 
 	// The managed Codex app-server is this runner's own service: it is the one
-	// driver for a message, and a home with no daemon gets one started here.
-	if !AppServerReady(ctx, codexHome, true) {
+	// driver for a message, and a home with no daemon gets one started here --
+	// with the connection's credential in its environment when the session is
+	// bound to one.
+	if !AppServerReadyWith(ctx, codexHome, conn, true) {
 		return DeliveryReceipt{}, fmt.Errorf("%w: the Codex app-server could not be started for this home", ErrDeliverServiceUnavailable)
 	}
-	used, receipt, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, d)
+	used, receipt, err := joinCodexAppServer(opts, ctx, codexHome, sessionID, d, conn, launch)
 	if err != nil {
 		return receipt, err
 	}
@@ -243,12 +301,15 @@ func stopOwnTerminal(store agentstorage.Store, meta agentstorage.SessionMeta) er
 
 // joinCodexAppServer uses the injected join hook or the production app-server
 // client. A false answer keeps the caller's existing conflict path.
-func joinCodexAppServer(opts *DeliverOpts, ctx context.Context, codexHome, sessionID string, d Delivery) (bool, DeliveryReceipt, error) {
+//
+// A connection-scoped session hands its connection and launch to the production
+// client; the hook is the test seam for one delivery and keeps its shape.
+func joinCodexAppServer(opts *DeliverOpts, ctx context.Context, codexHome, sessionID string, d Delivery, conn *adhoc.CodexConnection, launch *adhoc.CodexThreadLaunch) (bool, DeliveryReceipt, error) {
 	if opts.AppServerJoin != nil {
 		used, err := opts.AppServerJoin(ctx, codexHome, sessionID, d)
 		return used, DeliveryReceipt{RequestID: d.RequestID}, err
 	}
-	receipt, used, err := deliverViaAppServer(ctx, codexHome, sessionID, d, opts.Timeout, opts.PollInterval)
+	receipt, used, err := deliverViaAppServerWith(ctx, codexHome, sessionID, d, conn, launch, opts.Timeout, opts.PollInterval)
 	return used, receipt, err
 }
 

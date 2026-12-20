@@ -122,7 +122,7 @@ func TestRealCodexAdhocResponsesWireAndToolRoundTrip(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	c := adhoc.Connection{Version: 1, Provider: "test gateway", BaseURL: server.URL + "/agent/openai/v1", Model: "gpt-5.5", Reasoning: adhoc.ReasoningPolicy{Requested: "high", Effort: "high", Supported: []string{"low", "high"}, Origin: "api"}, Auth: adhoc.Credential{File: tokenPath}}
+	c := adhoc.CodexConnection{Version: 1, Provider: "test gateway", BaseURL: server.URL + "/agent/openai/v1", Model: "gpt-5.5", Reasoning: adhoc.ReasoningPolicy{Requested: "high", Effort: "high", Supported: []string{"low", "high"}, Origin: "api"}, Auth: adhoc.Credential{File: tokenPath}}
 	argv, err := c.Apply([]string{bin, "exec", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--json", "--cd", workspace}, false)
 	if err != nil {
 		t.Fatal(err)

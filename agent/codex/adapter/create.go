@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	"github.com/xhd2015/agent-pro/agent/codex/appserver"
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
@@ -45,9 +46,30 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 		return sessiondata.CreatedSession{}, fmt.Errorf("%w: codex home is not configured", sessiondata.ErrSessionCreateUnavailable)
 	}
 	params := appserver.ThreadStartParams{Cwd: dir}
+	// A proxy pick is a connection, not a provider name: Codex was never told about
+	// this route, so the thread has to carry the provider table that makes it
+	// reachable. The id, the table and the model all come from the connection, so
+	// no caller can name one without the others.
+	var conn *adhoc.CodexConnection
 	if opts.Model != nil {
-		params.ModelProvider = strings.TrimSpace(opts.Model.Provider)
-		params.Model = strings.TrimSpace(opts.Model.Model)
+		route := *opts.Model
+		if strings.TrimSpace(route.Provider) == sessiondata.LLMProxyProvider {
+			var err error
+			conn, err = a.proxyConnection(route)
+			if err != nil {
+				return sessiondata.CreatedSession{}, err
+			}
+			launch, launchErr := conn.ThreadLaunch("")
+			if launchErr != nil {
+				return sessiondata.CreatedSession{}, fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, launchErr)
+			}
+			params.ModelProvider = launch.ProviderID
+			params.Model = launch.Model
+			params.Config = &launch.Config
+		} else {
+			params.ModelProvider = adhoc.ProviderID(strings.TrimSpace(route.Provider))
+			params.Model = strings.TrimSpace(route.Model)
+		}
 	}
 	if preset := strings.TrimSpace(opts.PermissionPreset); preset != "" {
 		if !codexSandboxPresets[preset] {
@@ -69,14 +91,50 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 	if err != nil {
 		return sessiondata.CreatedSession{}, fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, err)
 	}
+	if conn != nil {
+		// The binding is what the next send reads: the delivery path resolves the
+		// session's connection and re-supplies it on every resume. A thread whose
+		// first turn ran on the proxy and whose next send ran natively would be two
+		// different conversations.
+		if err := codexsessions.BindCodexConnection(home, threadID, conn); err != nil {
+			return sessiondata.CreatedSession{}, fmt.Errorf("thread %s was created, but its proxy route could not be recorded: %w", threadID, err)
+		}
+	}
 	if prompt := strings.TrimSpace(opts.Prompt); prompt != "" {
 		// The first message rides the connection that just opened the thread, not
 		// the delivery path: that path looks the session up in Codex's own store,
 		// which a thread started a moment ago has not been written to yet, and it
 		// would answer "not found" for a thread it is holding open right here.
-		if _, err := client.TurnStart(callCtx, threadID, opts.Prompt); err != nil {
+		if _, err := client.TurnStartWith(callCtx, threadID, appserver.TurnParams{
+			Input: appserver.TextInput(opts.Prompt), Model: params.Model,
+		}); err != nil {
 			return sessiondata.CreatedSession{}, fmt.Errorf("thread %s was created, but its first message failed: %w", threadID, err)
 		}
 	}
 	return sessiondata.CreatedSession{SessionID: threadID, SourceID: a.src.ID}, nil
+}
+
+// proxyConnection compiles one llm-proxy route into the process-scoped connection
+// a Codex thread has to be launched with.
+//
+// It is the same value SetModel binds for a session, so a session created on the
+// proxy and a session switched to it run on one route.
+func (a *Adapter) proxyConnection(route sessiondata.ModelSelection) (*adhoc.CodexConnection, error) {
+	base := strings.TrimSpace(a.src.LLMProxy.BaseURL)
+	if base == "" {
+		return nil, fmt.Errorf("%w: llm-proxy is not configured for this codex home", sessiondata.ErrSessionCreateUnavailable)
+	}
+	conn := &adhoc.CodexConnection{
+		Version:  adhoc.Version,
+		Provider: sessiondata.LLMProxyProvider,
+		BaseURL:  base,
+		Model:    strings.TrimSpace(route.Model),
+		Reasoning: adhoc.ReasoningPolicy{
+			Effort: strings.TrimSpace(route.ReasoningEffort),
+		},
+	}
+	if err := conn.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, err)
+	}
+	return conn, nil
 }

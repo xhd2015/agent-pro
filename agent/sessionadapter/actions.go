@@ -25,6 +25,11 @@ type Consumer = consumers.Consumer
 // is added.
 func DefaultConsumers() []Consumer { return consumers.Defaults() }
 
+// EventBus is the fold bus one source's consumers feed, as a caller hands it to
+// an adapter. It is spelled here so a consumer that wires a registry does not
+// import the runner package the bus type lives in.
+type EventBus = consumers.Bus
+
 // ApprovalConn is the minimal connection an approval stream reads.
 //
 // It is declared here rather than taken from the runner's questions package: the

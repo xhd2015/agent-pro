@@ -38,7 +38,7 @@ type RunOpts struct {
 	WorkspaceDir         string
 	Model                string
 	ModelReasoningEffort string
-	CodexConnection      *adhoc.Connection
+	CodexConnection      *adhoc.CodexConnection
 	ClaudeConnection     *claudeadhoc.Connection
 	ClaudeSessionID      string
 	AgentRunner          string

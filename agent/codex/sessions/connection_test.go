@@ -21,7 +21,7 @@ import (
 func TestBindCodexConnectionUsesTheThreadsProviderKey(t *testing.T) {
 	codexHome, agentRunHome, _ := deliverFixture(t)
 	t.Setenv("AGENT_RUN_HOME", agentRunHome)
-	conn := &adhoc.Connection{
+	conn := &adhoc.CodexConnection{
 		Version:  adhoc.Version,
 		Provider: sessiondata.LLMProxyProvider,
 		BaseURL:  "http://127.0.0.1:8890/v1",
@@ -53,10 +53,14 @@ func TestBindCodexConnectionUsesTheThreadsProviderKey(t *testing.T) {
 // The composer runs through the shared app-server, which cannot carry a
 // process-scoped llm-proxy provider yet: a session bound to one is refused
 // neutrally instead of being typed into a terminal under a different route.
-func TestDeliverRefusesAProxyRouteBoundThroughBindCodexConnection(t *testing.T) {
+// A session switched to the proxy keeps the provider id its rollout recorded:
+// Codex refuses to change a thread's provider, so the binding reuses the id and
+// the provider table points that id at the route. A delivery joins the managed
+// app-server with that launch instead of refusing the route.
+func TestDeliverJoinsWithTheThreadsRecordedProviderID(t *testing.T) {
 	codexHome, agentRunHome, _ := deliverFixture(t)
 	t.Setenv("AGENT_RUN_HOME", agentRunHome)
-	conn := &adhoc.Connection{
+	conn := &adhoc.CodexConnection{
 		Version:  adhoc.Version,
 		Provider: sessiondata.LLMProxyProvider,
 		BaseURL:  "http://127.0.0.1:8890/v1",
@@ -65,16 +69,43 @@ func TestDeliverRefusesAProxyRouteBoundThroughBindCodexConnection(t *testing.T) 
 	if err := BindCodexConnection(codexHome, deliverTestSessionID, conn); err != nil {
 		t.Fatal(err)
 	}
+	bound, err := BoundCodexConnection(codexHome, deliverTestSessionID)
+	if err != nil || bound == nil {
+		t.Fatalf("binding = %+v, %v", bound, err)
+	}
+	launch, err := bound.ThreadLaunch("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := SessionProvider(codexHome, deliverTestSessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(launch.ProviderID) != recorded {
+		t.Fatalf("launch provider = %q, thread recorded %q", launch.ProviderID, recorded)
+	}
+	settings, ok := launch.Config.Provider(launch.ProviderID)
+	if !ok || settings.BaseURL() != "http://127.0.0.1:8890/v1" || settings.WireAPI() != adhoc.WireAPIResponses {
+		t.Fatalf("launch provider settings = %+v", settings)
+	}
+
 	withAppServer(t, true)
-	err := Deliver(context.Background(), codexHome, deliverTestSessionID, "hello proxy", &DeliverOpts{
+	joined := 0
+	receipt, err := DeliverMessage(context.Background(), codexHome, deliverTestSessionID, Delivery{Text: "hello proxy", RequestID: "proxy-1"}, &DeliverOpts{
 		AgentRunHome: agentRunHome,
-		AppServerJoin: func(context.Context, string, string, Delivery) (bool, error) {
-			t.Fatal("proxy route joined the shared app-server")
-			return false, nil
+		AppServerJoin: func(_ context.Context, home, sessionID string, d Delivery) (bool, error) {
+			if home != codexHome || sessionID != deliverTestSessionID || d.Text != "hello proxy" {
+				t.Fatalf("join got home=%q session=%q delivery=%+v", home, sessionID, d)
+			}
+			joined++
+			return true, nil
 		},
 	})
-	if !errors.Is(err, ErrDeliverServiceUnavailable) {
-		t.Fatalf("err = %v, want ErrDeliverServiceUnavailable", err)
+	if err != nil {
+		t.Fatalf("delivery refused a proxy route: %v", err)
+	}
+	if joined != 1 || receipt.RequestID != "proxy-1" {
+		t.Fatalf("joined=%d receipt=%+v", joined, receipt)
 	}
 }
 

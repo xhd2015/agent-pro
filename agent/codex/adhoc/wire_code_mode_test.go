@@ -65,7 +65,7 @@ func TestRealCodexAdhocTextModelAndEffortWire(t *testing.T) {
 				if err := os.WriteFile(path, config, 0600); err != nil {
 					t.Fatal(err)
 				}
-				c := adhoc.Connection{Version: 1, Provider: "mock", BaseURL: server.URL + "/v1", Model: model, Reasoning: adhoc.ReasoningPolicy{Requested: effort, Effort: effort, Supported: adhoc.SupportedEfforts(), Origin: "api"}, Auth: adhoc.Credential{PublicToken: "TEST_MANAGED"}}
+				c := adhoc.CodexConnection{Version: 1, Provider: "mock", BaseURL: server.URL + "/v1", Model: model, Reasoning: adhoc.ReasoningPolicy{Requested: effort, Effort: effort, Supported: adhoc.SupportedEfforts(), Origin: "api"}, Auth: adhoc.Credential{PublicToken: "TEST_MANAGED"}}
 				if effort == "ultra" {
 					if adhoc.SupportsEffort("ultra") {
 						t.Fatal("CLI orchestration effort must not be offered as raw API effort ultra")

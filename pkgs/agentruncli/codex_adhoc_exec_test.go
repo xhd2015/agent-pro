@@ -30,7 +30,7 @@ func TestAdhocExecReceiverLoadsSecretOnlyInFinalChild(t *testing.T) {
 	if err := os.WriteFile(fake, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	c := &adhoc.Connection{Version: 1, Provider: "fixture", BaseURL: "http://127.0.0.1:1/v1", Model: "raw-model", Reasoning: adhoc.ReasoningPolicy{Requested: "high", Effort: "high", Supported: []string{"high"}, Origin: "api"}, Auth: adhoc.Credential{File: token}}
+	c := &adhoc.CodexConnection{Version: 1, Provider: "fixture", BaseURL: "http://127.0.0.1:1/v1", Model: "raw-model", Reasoning: adhoc.ReasoningPolicy{Requested: "high", Effort: "high", Supported: []string{"high"}, Origin: "api"}, Auth: adhoc.Credential{File: token}}
 	store, err := agentstorage.NewFileStore(home)
 	if err != nil {
 		t.Fatal(err)

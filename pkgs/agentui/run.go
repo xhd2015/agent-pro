@@ -37,7 +37,7 @@ type RunOptions struct {
 	Prompt          string
 	Runner          string
 	Model           string
-	CodexConnection *adhoc.Connection
+	CodexConnection *adhoc.CodexConnection
 	// ClaudeConnection / ClaudeSessionID mirror the Codex binding for claude-tty.
 	ClaudeConnection *claudeadhoc.Connection
 	ClaudeSessionID  string
@@ -508,7 +508,7 @@ func resolveTTYSessionID(opts RunOptions, userSessionID string) string {
 
 // streamRunner runs the selected agent. ttySessionID is the custom terminal
 // registry id (from --session / --session-id-from-prompt); empty keeps session-N.
-func streamRunner(ctx context.Context, runner, home, workspace string, env *agentexec.Env, prompt, model, modelReasoningEffort, agentRunnerBinary, agentRunnerConfigHome string, prependPaths, envEntries []string, color, verbose bool, exitOnIdle bool, idleTimeout time.Duration, runnerSessionID, agentSessionID, ttySessionID string, streamPhases, keepTerminalAlive, open, detach, noSubmit, fork bool, forkSessionID string, grokSyncOwnsEvents bool, driver agentdriver.Driver, connection *adhoc.Connection, claudeConnection *claudeadhoc.Connection, claudeSessionID string, onTerminalSessionID, onRunnerSessionID func(string), emit func(types.AgentEvent) error, stderr io.Writer) (string, string, error) {
+func streamRunner(ctx context.Context, runner, home, workspace string, env *agentexec.Env, prompt, model, modelReasoningEffort, agentRunnerBinary, agentRunnerConfigHome string, prependPaths, envEntries []string, color, verbose bool, exitOnIdle bool, idleTimeout time.Duration, runnerSessionID, agentSessionID, ttySessionID string, streamPhases, keepTerminalAlive, open, detach, noSubmit, fork bool, forkSessionID string, grokSyncOwnsEvents bool, driver agentdriver.Driver, connection *adhoc.CodexConnection, claudeConnection *claudeadhoc.Connection, claudeSessionID string, onTerminalSessionID, onRunnerSessionID func(string), emit func(types.AgentEvent) error, stderr io.Writer) (string, string, error) {
 	if agenttty.IsTTYRunner(runner) {
 		terminalSessionID := ""
 		onID := func(id string) {

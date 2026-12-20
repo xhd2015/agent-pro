@@ -26,7 +26,7 @@ type RunOptions struct {
 	Workspace       string
 	Prompt          string
 	Model           string
-	CodexConnection *adhoc.Connection
+	CodexConnection *adhoc.CodexConnection
 	// ClaudeConnection pins a process-scoped Anthropic-Messages gateway for
 	// claude-tty sessions. Mirrors CodexConnection: non-secret, argv-only, and
 	// carried on session metadata so a resume restores the same target.

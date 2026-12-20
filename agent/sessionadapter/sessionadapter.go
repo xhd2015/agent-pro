@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionstats"
 	"github.com/xhd2015/agent-pro/agent/sessionstore"
@@ -749,7 +748,7 @@ type TitleWriterFunc func(ctx context.Context, src sessiondata.Source, sessionID
 // bus is what every read of that home already goes through: a second one would
 // fold the log twice.
 type eventSourceSetter interface {
-	SetEventSource(source *consumers.Bus)
+	SetEventSource(source *EventBus)
 }
 
 // sessionListerSetter is the optional half a concrete adapter implements to list

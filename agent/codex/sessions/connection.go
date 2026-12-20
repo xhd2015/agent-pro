@@ -27,7 +27,7 @@ var ErrConnectionRouteLive = errors.New("the codex session is live; its provider
 //
 // A live Codex process is refused: a running provider cannot be changed in
 // place (Codex's thread settings carry model and effort only).
-func BindCodexConnection(codexHome, sessionID string, conn *adhoc.Connection) error {
+func BindCodexConnection(codexHome, sessionID string, conn *adhoc.CodexConnection) error {
 	codexHome, sessionID, err := connectionTarget(codexHome, sessionID)
 	if err != nil {
 		return err
@@ -126,7 +126,7 @@ func ClearCodexConnection(codexHome, sessionID string) error {
 
 // BoundCodexConnection reports the connection a session's next launch runs
 // under, or nil when the session is native.
-func BoundCodexConnection(codexHome, sessionID string) (*adhoc.Connection, error) {
+func BoundCodexConnection(codexHome, sessionID string) (*adhoc.CodexConnection, error) {
 	_, sessionID, err := connectionTarget(codexHome, sessionID)
 	if err != nil {
 		return nil, err

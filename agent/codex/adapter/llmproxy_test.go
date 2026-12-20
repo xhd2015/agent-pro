@@ -86,7 +86,7 @@ func TestCodexPageReportsTheBoundProxyRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := &adhoc.Connection{
+	conn := &adhoc.CodexConnection{
 		Version:     adhoc.Version,
 		Provider:    sessiondata.LLMProxyProvider,
 		BaseURL:     "http://127.0.0.1:8890/v1",

@@ -74,7 +74,7 @@ type Opts struct {
 	// CodexConnection / ClaudeConnection pin AIS (or other gateway) targets for
 	// new sessions. Callers that already resolved shared prefs should pass the
 	// connection; a bare Model string launches native Codex/Claude.
-	CodexConnection  *adhoc.Connection
+	CodexConnection  *adhoc.CodexConnection
 	ClaudeConnection *claudeadhoc.Connection
 	// DSHModelSelection is the provider/model pin for dsh-web headless.
 	DSHModelSelection *dshweb.ModelSelection

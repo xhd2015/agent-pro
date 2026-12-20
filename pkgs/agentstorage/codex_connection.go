@@ -12,7 +12,7 @@ import (
 
 // LookupCodexConnection distinguishes a missing session from an existing native
 // session. Both are nil connections, but only the former may adopt a new target.
-func LookupCodexConnection(home, id string) (*adhoc.Connection, bool, error) {
+func LookupCodexConnection(home, id string) (*adhoc.CodexConnection, bool, error) {
 	if home == "" || id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\\x00") {
 		return nil, false, errors.New("invalid Codex connection session reference")
 	}
@@ -38,7 +38,7 @@ func LookupCodexConnection(home, id string) (*adhoc.Connection, bool, error) {
 
 // ReadCodexConnection is a read-only final-spawn lookup that fails closed when
 // the binding is missing; it never substitutes the current user preferences.
-func ReadCodexConnection(home, id string) (*adhoc.Connection, error) {
+func ReadCodexConnection(home, id string) (*adhoc.CodexConnection, error) {
 	c, found, err := LookupCodexConnection(home, id)
 	if err != nil {
 		return nil, err

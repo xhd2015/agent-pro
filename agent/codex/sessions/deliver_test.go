@@ -46,7 +46,7 @@ func withAppServer(t *testing.T, ready bool) *int {
 	starts := 0
 	prevPing, prevStart, prevSleep := appServerPing, appServerStart, appServerSleep
 	appServerPing = func(context.Context, string) bool { return ready }
-	appServerStart = func(context.Context, string) error { starts++; return nil }
+	appServerStart = func(context.Context, string, *adhoc.CodexConnection) error { starts++; return nil }
 	appServerSleep = func(time.Duration) {}
 	t.Cleanup(func() { appServerPing, appServerStart, appServerSleep = prevPing, prevStart, prevSleep })
 	return &starts
@@ -60,7 +60,7 @@ func withStartableAppServer(t *testing.T) *int {
 	ready := false
 	prevPing, prevStart, prevSleep := appServerPing, appServerStart, appServerSleep
 	appServerPing = func(context.Context, string) bool { return ready }
-	appServerStart = func(context.Context, string) error { starts++; ready = true; return nil }
+	appServerStart = func(context.Context, string, *adhoc.CodexConnection) error { starts++; ready = true; return nil }
 	appServerSleep = func(time.Duration) {}
 	t.Cleanup(func() { appServerPing, appServerStart, appServerSleep = prevPing, prevStart, prevSleep })
 	return &starts
@@ -157,7 +157,7 @@ func TestDeliverFailsNeutrallyWhenServiceCannotStart(t *testing.T) {
 	codexHome, agentRunHome, _ := deliverFixture(t)
 	prevPing, prevStart, prevSleep := appServerPing, appServerStart, appServerSleep
 	appServerPing = func(context.Context, string) bool { return false }
-	appServerStart = func(context.Context, string) error { return errors.New("daemon start failed") }
+	appServerStart = func(context.Context, string, *adhoc.CodexConnection) error { return errors.New("daemon start failed") }
 	appServerSleep = func(time.Duration) {}
 	t.Cleanup(func() { appServerPing, appServerStart, appServerSleep = prevPing, prevStart, prevSleep })
 	_, err := DeliverMessage(context.Background(), codexHome, deliverTestSessionID, Delivery{Text: "hello"}, &DeliverOpts{
@@ -191,7 +191,10 @@ func TestDeliverFailsNeutrallyWhenAppServerCannotJoin(t *testing.T) {
 // A session bound to a process-scoped llm-proxy connection cannot be carried by
 // the shared app-server yet: the composer refuses neutrally instead of typing
 // into a terminal under a different provider.
-func TestDeliverRefusesAProxyBoundSession(t *testing.T) {
+// A binding written on the agent-run metadata directly is the same route: the
+// rollout's recorded provider id is what the launch keeps, whoever wrote the
+// binding.
+func TestDeliverJoinsAProxyBoundSessionThroughTheAppServer(t *testing.T) {
 	codexHome, agentRunHome, _ := deliverFixture(t)
 	store, err := agentstorage.NewFileStore(agentRunHome)
 	if err != nil {
@@ -202,25 +205,29 @@ func TestDeliverRefusesAProxyBoundSession(t *testing.T) {
 		SessionID:       "codex-" + deliverTestSessionID,
 		RunnerSessionID: deliverTestSessionID,
 		Status:          "exited",
-		CodexConnection: &adhoc.Connection{
-			Version:  adhoc.Version,
-			Provider: sessiondata.LLMProxyProvider,
-			BaseURL:  "http://127.0.0.1:8890/v1",
-			Model:    "gpt-5.6-luna",
+		CodexConnection: &adhoc.CodexConnection{
+			Version:     adhoc.Version,
+			Provider:    sessiondata.LLMProxyProvider,
+			BaseURL:     "http://127.0.0.1:8890/v1",
+			Model:       "gpt-5.6-luna",
+			ProviderKey: "custom",
 		},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	withAppServer(t, true)
-	_, err = DeliverMessage(context.Background(), codexHome, deliverTestSessionID, Delivery{Text: "hello proxy"}, &DeliverOpts{
+	joined := 0
+	if _, err := DeliverMessage(context.Background(), codexHome, deliverTestSessionID, Delivery{Text: "hello proxy"}, &DeliverOpts{
 		AgentRunHome: agentRunHome,
 		AppServerJoin: func(context.Context, string, string, Delivery) (bool, error) {
-			t.Fatal("proxy route joined the shared app-server")
-			return false, nil
+			joined++
+			return true, nil
 		},
-	})
-	if !errors.Is(err, ErrDeliverServiceUnavailable) {
-		t.Fatalf("err = %v, want ErrDeliverServiceUnavailable", err)
+	}); err != nil {
+		t.Fatalf("delivery refused a proxy route: %v", err)
+	}
+	if joined != 1 {
+		t.Fatalf("joined = %d, want 1", joined)
 	}
 }
 
@@ -288,7 +295,7 @@ func TestAppServerReadyStartsOnlyWhenAllowed(t *testing.T) {
 	ready := false
 	starts := 0
 	appServerPing = func(context.Context, string) bool { return ready }
-	appServerStart = func(context.Context, string) error { starts++; ready = true; return nil }
+	appServerStart = func(context.Context, string, *adhoc.CodexConnection) error { starts++; ready = true; return nil }
 
 	if AppServerReady(context.Background(), "/w/codex", false) {
 		t.Fatal("an unstarted service was reported ready without permission")

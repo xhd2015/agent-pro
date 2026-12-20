@@ -37,7 +37,7 @@ type SessionMeta struct {
 	Workspace         string            `json:"workspace,omitempty"`
 	Model             string            `json:"model,omitempty"`
 	// CodexConnection is a non-secret, immutable per-conversation target.
-	CodexConnection *adhoc.Connection `json:"codex_connection,omitempty"`
+	CodexConnection *adhoc.CodexConnection `json:"codex_connection,omitempty"`
 	// ClaudeConnection is the Anthropic-Messages equivalent for claude-tty.
 	ClaudeConnection *claudeadhoc.Connection `json:"claude_connection,omitempty"`
 	// ClaudeSessionID is the pinned conversation id (uuid passed as --session-id).
