@@ -1,13 +1,18 @@
 package sessions
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	"github.com/xhd2015/agent-pro/pkgs/agentstorage"
+	"github.com/xhd2015/agent-pro/pkgs/agenttty"
 )
 
 // ErrConnectionRouteLive reports a provider/model pick for a Codex session a
@@ -160,11 +165,40 @@ func connectionTarget(codexHome, sessionID string) (string, string, error) {
 // new route. A turn in flight is never stopped, and a process this store does
 // not own is refused (the route cannot be changed under it).
 func retireLiveForRoute(codexHome, sessionID string, store agentstorage.Store, metas []agentstorage.SessionMeta) error {
-	live, err := LiveSessionIDs(codexHome, nil)
+	return retireLiveForRouteWith(codexHome, sessionID, store, metas, inspectRouteHolder, tuiViewersAttached)
+}
+
+type routeHolderInspect func(codexHome, sessionID string) (Holder, error)
+type routeViewersProbe func(listenAddr, terminalSessionID string) (bool, error)
+
+func inspectRouteHolder(codexHome, sessionID string) (Holder, error) {
+	return InspectHolder(codexHome, sessionID, nil)
+}
+
+// retireLiveForRouteWith retires this store's own idle terminal before a new
+// provider route is bound, and refuses when something else owns the session.
+//
+// The managed app-server is shared infrastructure, not an interactive writer:
+// a thread it hosts does not block a route change, because the next launch is
+// the terminal that carries the new provider. An external Codex CLI does block
+// it, and so does a reader attached to our own terminal: stopping the PTY under
+// a viewer would end the screen they are using. An unreadable viewer probe is
+// treated as "someone is watching" (fail closed).
+func retireLiveForRouteWith(codexHome, sessionID string, store agentstorage.Store, metas []agentstorage.SessionMeta, inspect routeHolderInspect, viewers routeViewersProbe) error {
+	holder, err := inspect(codexHome, sessionID)
 	if err != nil {
 		return fmt.Errorf("cannot tell whether codex session is live: %w", err)
 	}
-	if !live[sessionID] {
+	if !holder.Live {
+		return nil
+	}
+	if holder.ExternalOwnerPid > 0 {
+		return ErrConnectionRouteLive
+	}
+	if !holder.Managed {
+		// The live holder is the managed app-server service (or another shared
+		// service), not a terminal this process can retire. It is not an
+		// interactive writer, so the next launch may carry the route.
 		return nil
 	}
 	if len(metas) != 1 {
@@ -173,19 +207,67 @@ func retireLiveForRoute(codexHome, sessionID string, store agentstorage.Store, m
 	if path, pathErr := Find(codexHome, sessionID); pathErr == nil && turnInProgress(path) {
 		return ErrConnectionRouteLive
 	}
+	if term, termErr := agenttty.ResolveRunnerTerminal(store, metas[0].Runner, metas[0].SessionID); termErr == nil {
+		attached, probeErr := viewers(term.Registry.ListenAddr, term.TerminalSessionID)
+		if probeErr != nil || attached {
+			return ErrConnectionRouteLive
+		}
+	}
 	if err := stopOwnTerminal(store, metas[0]); err != nil {
 		return err
 	}
-	// Only an idle terminal this store owns went away. A live process still
-	// holding the session belongs to another client: refuse rather than steal.
-	live, err = LiveSessionIDs(codexHome, nil)
+	after, err := inspect(codexHome, sessionID)
 	if err != nil {
 		return fmt.Errorf("cannot tell whether codex session is live: %w", err)
 	}
-	if live[sessionID] {
+	if after.ExternalOwnerPid > 0 || after.Managed {
 		return ErrConnectionRouteLive
 	}
 	return nil
+}
+
+// tuiViewersAttached asks the terminal's ptywrap server whether a reader is
+// attached (a web attach or an attach-mode CLI joins as an attacher; a watcher
+// is an observer). The server is local and answers one page; a failure is
+// reported, not flattened into "nobody is watching".
+func tuiViewersAttached(listenAddr, terminalSessionID string) (bool, error) {
+	addr := strings.TrimSpace(listenAddr)
+	terminalSessionID = strings.TrimSpace(terminalSessionID)
+	if addr == "" || terminalSessionID == "" {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	url := "http://" + addr + "/api/terminal/sessions?page=1&page_size=100"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("terminal session list answered %s", resp.Status)
+	}
+	var out struct {
+		Sessions []struct {
+			ID            string `json:"id"`
+			AttacherCount int    `json:"attacher_count"`
+			ObserverCount int    `json:"observer_count"`
+		} `json:"sessions"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return false, err
+	}
+	for _, session := range out.Sessions {
+		if session.ID != terminalSessionID {
+			continue
+		}
+		return session.AttacherCount > 0 || session.ObserverCount > 0, nil
+	}
+	return false, nil
 }
 
 func openAgentRunStore() (agentstorage.Store, error) {

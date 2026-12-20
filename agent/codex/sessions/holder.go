@@ -72,10 +72,17 @@ type Holder struct {
 	// DaemonHosted marks a session whose thread is loaded in the managed
 	// Codex app-server. Joinable means this process can join it with
 	// thread/resume without killing anything.
-	DaemonHosted bool             `json:"daemonHosted,omitempty"`
-	Joinable     bool             `json:"joinable,omitempty"`
-	Tree         []HolderNode     `json:"tree,omitempty"`
-	Candidates   []FocusCandidate `json:"candidates,omitempty"`
+	DaemonHosted bool `json:"daemonHosted,omitempty"`
+	Joinable     bool `json:"joinable,omitempty"`
+	// Managed marks a live writer that is this process's own agent-run
+	// codex-tty terminal. ExternalOwnerPid names the interactive Codex CLI that
+	// owns the session on the other side of the tree; the app-server service is
+	// never an owner. Both can be set at once when a managed terminal and an
+	// external CLI hold the same session (a conflict the reader resolves).
+	Managed          bool             `json:"managed,omitempty"`
+	ExternalOwnerPid int              `json:"externalOwnerPid,omitempty"`
+	Tree             []HolderNode     `json:"tree,omitempty"`
+	Candidates       []FocusCandidate `json:"candidates,omitempty"`
 }
 
 // HolderKill is what a kill did: the holder after the signal, and the PIDs the
@@ -146,7 +153,7 @@ func InspectHolder(codexHome, sessionID string, opts *HolderOpts) (Holder, error
 	sort.Ints(pids)
 	holder.Live = true
 	holder.PIDs = live
-	holder.OwnerPid, holder.Shared, holder.SharedSessions = holderOwner(procs, live, sessionCounts)
+	holder.OwnerPid, holder.Shared, holder.SharedSessions, holder.Managed, holder.ExternalOwnerPid = holderOwner(procs, live, sessionCounts)
 	loadedThreads := opts.LoadedThreads
 	if loadedThreads == nil {
 		loadedThreads = appServerLoadedThreads
@@ -203,7 +210,7 @@ func KillHolder(codexHome, sessionID string, opts *HolderOpts) (HolderKill, erro
 	if !before.Live || len(before.PIDs) == 0 {
 		return result, nil
 	}
-	if holderManagedByAgentRun(before.Tree) {
+	if before.Managed || holderManagedByAgentRun(before.Tree) {
 		return result, ErrHolderManaged
 	}
 
@@ -215,13 +222,16 @@ func KillHolder(codexHome, sessionID string, opts *HolderOpts) (HolderKill, erro
 	if waitDead == nil {
 		waitDead = waitHolderDead
 	}
-	if before.DaemonHosted {
-		return result, ErrHolderDaemonHosted
+	pid := before.ExternalOwnerPid
+	if pid <= 0 && !before.DaemonHosted && !before.Shared {
+		pid = before.OwnerPid
 	}
-	if before.Shared || before.OwnerPid <= 0 {
+	if pid <= 0 {
+		if before.DaemonHosted {
+			return result, ErrHolderDaemonHosted
+		}
 		return result, ErrHolderShared
 	}
-	pid := before.OwnerPid
 	if err := kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return result, fmt.Errorf("stop codex pid %d: %w", pid, err)
 	}
@@ -327,21 +337,21 @@ func holderProcessTree(procs []FocusProc, holderPIDs []int, ownerPid int, sessio
 	return out
 }
 
-// holderOwner chooses the process the sheet should stop.
-//
-// A Codex session's file lock may be held by the shared app-server daemon, not
-// by the interactive CLI: killing that daemon drops every other session's
-// connection. The CLI on the holder's ancestor chain is the per-session owner,
-// so it wins whenever it exists. Only when no CLI is present is a live holder
-// considered, and then only if it serves this one session.
-func holderOwner(procs []FocusProc, live []LivePID, sessionCounts map[int]int) (ownerPid int, shared bool, sharedSessions int) {
+// holderOwner chooses the process the sheet should stop, and separates the
+// two kinds of interactive owner: this process's agent-run codex-tty terminal
+// (managed) and a Codex CLI started elsewhere (external). The app-server daemon
+// is shared infrastructure and never an owner. When both interactive owners
+// exist, the external CLI is the one the sheet names and the caller treats the
+// pair as a conflict.
+func holderOwner(procs []FocusProc, live []LivePID, sessionCounts map[int]int) (ownerPid int, shared bool, sharedSessions int, managed bool, externalPid int) {
 	byPID := make(map[int]FocusProc, len(procs))
 	for _, p := range procs {
 		byPID[p.PID] = p
 	}
 	type candidate struct {
-		pid int
-		tty string
+		pid     int
+		tty     string
+		managed bool
 	}
 	var candidates []candidate
 	for _, holderPID := range live {
@@ -350,21 +360,44 @@ func holderOwner(procs []FocusProc, live []LivePID, sessionCounts map[int]int) (
 			// The first CLI on the ancestor path is the user-facing codex process,
 			// not a server or an agent-run wrapper below it.
 			if holderRole(p, false) == "agent" {
-				candidates = append(candidates, candidate{pid: p.PID, tty: strings.TrimSpace(p.TTY)})
+				candidates = append(candidates, candidate{
+					pid:     p.PID,
+					tty:     strings.TrimSpace(p.TTY),
+					managed: chainManagedByAgentRun(chain),
+				})
 				break
 			}
 		}
 	}
 	if len(candidates) > 0 {
 		best := candidates[0]
+		pick := func(a, b candidate) bool {
+			aHasTTY := a.tty != "" && a.tty != "??"
+			bHasTTY := b.tty != "" && b.tty != "??"
+			return bHasTTY && !aHasTTY || (bHasTTY == aHasTTY && b.pid < a.pid)
+		}
 		for _, c := range candidates[1:] {
-			bestHasTTY := best.tty != "" && best.tty != "??"
-			cHasTTY := c.tty != "" && c.tty != "??"
-			if cHasTTY && !bestHasTTY || (cHasTTY == bestHasTTY && c.pid < best.pid) {
+			if pick(best, c) {
 				best = c
 			}
 		}
-		return best.pid, false, 0
+		var bestExternal candidate
+		hasExternal := false
+		for _, c := range candidates {
+			if c.managed {
+				managed = true
+				continue
+			}
+			if !hasExternal || pick(bestExternal, c) {
+				bestExternal = c
+				hasExternal = true
+			}
+		}
+		if hasExternal {
+			externalPid = bestExternal.pid
+			return externalPid, false, 0, managed, externalPid
+		}
+		return best.pid, false, 0, managed, 0
 	}
 	// No interactive CLI owns this session. The remaining holders are
 	// app-server processes; they are shared infrastructure, not an owner to
@@ -379,7 +412,23 @@ func holderOwner(procs []FocusProc, live []LivePID, sessionCounts map[int]int) (
 			shared = true
 		}
 	}
-	return 0, shared, sharedSessions
+	return 0, shared, sharedSessions, false, 0
+}
+
+// chainManagedByAgentRun reports whether an ancestor chain runs through the
+// agent-run keep-alive wrapper that owns a managed codex-tty PTY.
+func chainManagedByAgentRun(chain []FocusProc) bool {
+	for _, p := range chain {
+		fields := strings.Fields(p.Cmd)
+		if len(fields) == 0 {
+			continue
+		}
+		base := strings.ToLower(filepath.Base(fields[0]))
+		if base == "agent-run" || base == "agent-run-serve" {
+			return true
+		}
+	}
+	return false
 }
 
 func holderNodeOf(p FocusProc, owner bool, role string) HolderNode {

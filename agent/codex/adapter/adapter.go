@@ -85,6 +85,9 @@ type Options struct {
 	// codex-tty terminal registry the TUI attach capability reads. Empty uses the
 	// environment / default home.
 	AgentRunHome string
+	// TUI carries the declared doors for the TUI ensure launcher (a test
+	// process list, a launch hook). Zero uses production probes.
+	TUI codexsessions.TUIAttachOpts
 }
 
 // wait answers the wait door, defaulting to a timer bounded by ctx.

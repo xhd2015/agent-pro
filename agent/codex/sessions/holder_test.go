@@ -529,3 +529,145 @@ func TestHolderReportsDaemonHostedAndRefusesKill(t *testing.T) {
 		t.Fatalf("err=%v killed=%d", err, killed)
 	}
 }
+
+// The sheet must separate the two interactive owners: this process's own
+// agent-run terminal (managed) and a Codex CLI started elsewhere (external).
+// The managed app-server daemon is never an owner.
+func TestHolderSeparatesManagedFromExternalOwner(t *testing.T) {
+	home := t.TempDir()
+	id := "019d90cc-bc63-7ea0-be7e-9270c519331f"
+	path := holderRollout(t, home, id)
+	procs := []FocusProc{
+		{PID: 1, PPID: 0, TTY: "??", Cmd: "/sbin/launchd"},
+		{PID: 640, PPID: 1, TTY: "??", Cmd: "/Applications/iTerm.app/Contents/MacOS/iTerm2"},
+		{PID: 650, PPID: 640, TTY: "ttys010", Cmd: "-zsh"},
+		{PID: 651, PPID: 650, TTY: "ttys010", Cmd: "codex resume " + id},
+		{PID: 700, PPID: 1, TTY: "ttys004", Cmd: "agent-run serve --session codex-" + id},
+		{PID: 701, PPID: 700, TTY: "ttys004", Cmd: "codex resume " + id},
+	}
+	holder, err := InspectHolder(home, id, &HolderOpts{
+		ListProcs: func() []FocusProc { return procs },
+		Lsof: func(pid int) []string {
+			if pid == 651 || pid == 701 {
+				return []string{path}
+			}
+			return nil
+		},
+		SkipITerm: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !holder.Managed || holder.ExternalOwnerPid != 651 || holder.OwnerPid != 651 {
+		t.Fatalf("holder=%+v", holder)
+	}
+}
+
+func TestHolderReportsManagedOnly(t *testing.T) {
+	home := t.TempDir()
+	id := "019d90cc-bc63-7ea0-be7e-9270c519331f"
+	path := holderRollout(t, home, id)
+	procs := []FocusProc{
+		{PID: 1, PPID: 0, TTY: "??", Cmd: "/sbin/launchd"},
+		{PID: 700, PPID: 1, TTY: "ttys004", Cmd: "agent-run __serve__ --session codex-" + id},
+		{PID: 701, PPID: 700, TTY: "ttys004", Cmd: "codex resume " + id},
+	}
+	holder, err := InspectHolder(home, id, &HolderOpts{
+		ListProcs: func() []FocusProc { return procs },
+		Lsof: func(pid int) []string {
+			if pid == 701 {
+				return []string{path}
+			}
+			return nil
+		},
+		SkipITerm: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !holder.Managed || holder.ExternalOwnerPid != 0 || holder.OwnerPid != 701 {
+		t.Fatalf("holder=%+v", holder)
+	}
+}
+
+func TestHolderAppServerOnlyHasNoOwner(t *testing.T) {
+	home := t.TempDir()
+	id := "019d90cc-bc63-7ea0-be7e-9270c519331f"
+	path := holderRollout(t, home, id)
+	procs := []FocusProc{
+		{PID: 1, PPID: 0, TTY: "??", Cmd: "/sbin/launchd"},
+		{PID: 12461, PPID: 1, TTY: "??", Cmd: "codex app-server --managed-daemon"},
+	}
+	holder, err := InspectHolder(home, id, &HolderOpts{
+		ListProcs: func() []FocusProc { return procs },
+		Lsof: func(pid int) []string {
+			if pid == 12461 {
+				return []string{path}
+			}
+			return nil
+		},
+		SkipITerm: true,
+		LoadedThreads: func(string) ([]string, error) {
+			return []string{id}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holder.Managed || holder.ExternalOwnerPid != 0 || holder.OwnerPid != 0 || !holder.DaemonHosted {
+		t.Fatalf("holder=%+v", holder)
+	}
+}
+
+// An external CLI may be the ancestor of the app-server daemon it talks to.
+// Killing the CLI is the supported takeover even when the thread is also
+// loaded in the app-server; the daemon is never the target.
+func TestKillHolderStopsExternalCLIEvenWhenAppServerHosts(t *testing.T) {
+	home := t.TempDir()
+	id := "019d90cc-bc63-7ea0-be7e-9270c519331f"
+	path := holderRollout(t, home, id)
+	procs := holderAppServerProcs()
+	opts := &HolderOpts{
+		ListProcs: func() []FocusProc { return procs },
+		Lsof: func(pid int) []string {
+			if pid == 12461 {
+				return []string{path}
+			}
+			return nil
+		},
+		SkipITerm: true,
+		LoadedThreads: func(string) ([]string, error) {
+			return []string{id}, nil
+		},
+	}
+	holder, err := InspectHolder(home, id, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !holder.DaemonHosted || holder.ExternalOwnerPid != 69109 || holder.Managed {
+		t.Fatalf("holder=%+v", holder)
+	}
+	var signals []int
+	result, err := KillHolder(home, id, &HolderOpts{
+		ListProcs:     opts.ListProcs,
+		Lsof:          opts.Lsof,
+		SkipITerm:     true,
+		LoadedThreads: opts.LoadedThreads,
+		Kill: func(pid int, sig syscall.Signal) error {
+			signals = append(signals, pid)
+			return nil
+		},
+		WaitDead: func(pid int, timeout time.Duration) bool { return true },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Killed) != 1 || result.Killed[0] != 69109 {
+		t.Fatalf("killed=%v", result.Killed)
+	}
+	for _, pid := range signals {
+		if pid == 12461 {
+			t.Fatalf("the app-server daemon was targeted: %v", signals)
+		}
+	}
+}

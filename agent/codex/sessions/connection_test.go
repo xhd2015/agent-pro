@@ -3,11 +3,16 @@ package sessions
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
+	"github.com/xhd2015/agent-pro/pkgs/agentstorage"
+	"github.com/xhd2015/tty-watch/pkgs/ttywatch"
 )
 
 // A proxy binding for an existing thread carries the thread's own provider id:
@@ -70,5 +75,149 @@ func TestDeliverRefusesAProxyRouteBoundThroughBindCodexConnection(t *testing.T) 
 	})
 	if !errors.Is(err, ErrDeliverServiceUnavailable) {
 		t.Fatalf("err = %v, want ErrDeliverServiceUnavailable", err)
+	}
+}
+
+func routeFakeInspect(holders ...Holder) func(string, string) (Holder, error) {
+	calls := 0
+	return func(string, string) (Holder, error) {
+		if calls >= len(holders) {
+			if len(holders) == 0 {
+				return Holder{}, nil
+			}
+			return holders[len(holders)-1], nil
+		}
+		holder := holders[calls]
+		calls++
+		return holder, nil
+	}
+}
+
+func routeNoViewers(string, string) (bool, error) { return false, nil }
+
+func TestRetireLiveForRouteRefusesExternalOwner(t *testing.T) {
+	codexHome, agentRunHome, _ := deliverFixture(t)
+	store, err := agentstorage.NewFileStore(agentRunHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = retireLiveForRouteWith(codexHome, deliverTestSessionID, store, nil,
+		routeFakeInspect(Holder{SessionID: deliverTestSessionID, Live: true, ExternalOwnerPid: 99}),
+		routeNoViewers)
+	if !errors.Is(err, ErrConnectionRouteLive) {
+		t.Fatalf("err = %v, want ErrConnectionRouteLive", err)
+	}
+}
+
+// A thread loaded in the managed app-server is shared infrastructure, not an
+// interactive writer: it does not block a provider route change.
+func TestRetireLiveForRouteIgnoresAppServerOnlyHost(t *testing.T) {
+	codexHome, agentRunHome, _ := deliverFixture(t)
+	store, err := agentstorage.NewFileStore(agentRunHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := retireLiveForRouteWith(codexHome, deliverTestSessionID, store, nil,
+		routeFakeInspect(Holder{SessionID: deliverTestSessionID, Live: true, DaemonHosted: true}),
+		routeNoViewers); err != nil {
+		t.Fatalf("app-server-only host blocked a route change: %v", err)
+	}
+}
+
+func TestRetireLiveForRouteRefusesAttachedViewer(t *testing.T) {
+	codexHome, agentRunHome, _ := deliverFixture(t)
+	store, err := agentstorage.NewFileStore(agentRunHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arid := "codex-" + deliverTestSessionID
+	if err := store.CreateSession(arid, agentstorage.SessionMeta{
+		Runner: "codex-tty", SessionID: arid, RunnerSessionID: deliverTestSessionID,
+		TerminalSessionID: "term-view", Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := ttywatch.RegistryConfig{Home: agentRunHome, Subdir: "codex-tty-registry"}
+	if err := ttywatch.WriteRegistry(cfg, ttywatch.RegistryEntry{SessionID: "term-view", ListenAddr: "127.0.0.1:45690"}); err != nil {
+		t.Fatal(err)
+	}
+	metas, err := agentstorage.ListByRunnerSessionID(store, deliverTestSessionID, "codex", "codex-tty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached := func(string, string) (bool, error) { return true, nil }
+	err = retireLiveForRouteWith(codexHome, deliverTestSessionID, store, metas,
+		routeFakeInspect(Holder{SessionID: deliverTestSessionID, Live: true, Managed: true, OwnerPid: 701}),
+		attached)
+	if !errors.Is(err, ErrConnectionRouteLive) {
+		t.Fatalf("err = %v, want ErrConnectionRouteLive for an attached viewer", err)
+	}
+	failing := func(string, string) (bool, error) { return false, errors.New("list failed") }
+	err = retireLiveForRouteWith(codexHome, deliverTestSessionID, store, metas,
+		routeFakeInspect(Holder{SessionID: deliverTestSessionID, Live: true, Managed: true, OwnerPid: 701}),
+		failing)
+	if !errors.Is(err, ErrConnectionRouteLive) {
+		t.Fatalf("err = %v, want fail-closed ErrConnectionRouteLive", err)
+	}
+}
+
+func TestRetireLiveForRouteStopsIdleOwnTerminal(t *testing.T) {
+	codexHome, agentRunHome, _ := deliverFixture(t)
+	store, err := agentstorage.NewFileStore(agentRunHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arid := "codex-" + deliverTestSessionID
+	if err := store.CreateSession(arid, agentstorage.SessionMeta{
+		Runner: "codex-tty", SessionID: arid, RunnerSessionID: deliverTestSessionID,
+		TerminalSessionID: "term-idle", Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := ttywatch.RegistryConfig{Home: agentRunHome, Subdir: "codex-tty-registry"}
+	if err := ttywatch.WriteRegistry(cfg, ttywatch.RegistryEntry{SessionID: "term-idle", ListenAddr: "127.0.0.1:45691"}); err != nil {
+		t.Fatal(err)
+	}
+	metas, err := agentstorage.ListByRunnerSessionID(store, deliverTestSessionID, "codex", "codex-tty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	inspect := func(string, string) (Holder, error) {
+		seen++
+		if seen == 1 {
+			return Holder{SessionID: deliverTestSessionID, Live: true, Managed: true, OwnerPid: 701}, nil
+		}
+		return Holder{SessionID: deliverTestSessionID, Live: false}, nil
+	}
+	if err := retireLiveForRouteWith(codexHome, deliverTestSessionID, store, metas, inspect, routeNoViewers); err != nil {
+		t.Fatalf("idle own terminal: %v", err)
+	}
+	if seen != 2 {
+		t.Fatalf("inspect called %d times, want the post-stop check", seen)
+	}
+}
+
+func TestTUIViewersAttachedReadsPTYWrapSessions(t *testing.T) {
+	listen := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/terminal/sessions" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"sessions":[{"id":"term-1","attacher_count":0,"observer_count":0},{"id":"term-2","attacher_count":1,"observer_count":0}]}`)
+	}))
+	defer listen.Close()
+	addr := strings.TrimPrefix(listen.URL, "http://")
+	if attached, err := tuiViewersAttached(addr, "term-1"); err != nil || attached {
+		t.Fatalf("term-1: attached=%v err=%v", attached, err)
+	}
+	if attached, err := tuiViewersAttached(addr, "term-2"); err != nil || !attached {
+		t.Fatalf("term-2: attached=%v err=%v", attached, err)
+	}
+	if attached, err := tuiViewersAttached(addr, "term-missing"); err != nil || attached {
+		t.Fatalf("term-missing: attached=%v err=%v", attached, err)
+	}
+	if attached, err := tuiViewersAttached("", "term-1"); err != nil || attached {
+		t.Fatalf("empty addr: attached=%v err=%v", attached, err)
 	}
 }
