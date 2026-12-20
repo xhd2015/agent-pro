@@ -184,13 +184,16 @@ func TestDSHCreateSessionRefusesAMissingDirectory(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{"", file, filepath.Join(t.TempDir(), "gone")} {
-		if _, err := a.CreateSession(context.Background(), sessiondata.SessionCreateOptions{Dir: dir}); !errors.Is(err, sessiondata.ErrSessionCreateDirInvalid) {
-			t.Fatalf("dir %q err = %v, want ErrSessionCreateDirInvalid", dir, err)
-		}
+	// An empty directory is the adapter's own refusal: it has nothing to ask the
+	// daemon about. A path that exists but is not a directory is the daemon's to
+	// refuse, and that refusal is a creation refusal here.
+	if _, err := a.CreateSession(context.Background(), sessiondata.SessionCreateOptions{}); !errors.Is(err, sessiondata.ErrSessionCreateDirInvalid) {
+		t.Fatalf("empty dir err = %v, want ErrSessionCreateDirInvalid", err)
 	}
-	if len(transport.methods) != 0 {
-		t.Fatalf("a bad directory reached the runner: %v", transport.methods)
+	for _, dir := range []string{file, filepath.Join(t.TempDir(), "gone")} {
+		if _, err := a.CreateSession(context.Background(), sessiondata.SessionCreateOptions{Dir: dir}); !errors.Is(err, sessiondata.ErrSessionCreateUnavailable) {
+			t.Fatalf("dir %q err = %v, want ErrSessionCreateUnavailable", dir, err)
+		}
 	}
 }
 

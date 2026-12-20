@@ -62,11 +62,14 @@ type Options struct {
 	// creates through this source's own client; a caller that owns the creation
 	// door (an embedded backend, a declared test world) supplies it here, so "a
 	// session was created in this directory" is provable without a workspace RPC.
-	CreateSession func(dir string) (string, error)
-	// SetDraft seeds the composer of a session created through CreateSession. It
-	// travels with it: a creation that answered an id without a daemon has no
-	// client to write its draft through either.
-	SetDraft func(sessionID, text string) error
+	//
+	// handled=false means this call is not the door's: the adapter opens the
+	// session through its own client. It is a per-call answer, not a build-time
+	// one, because a caller may install its door after the adapter exists.
+	CreateSession func(dir string) (sessionID string, handled bool, err error)
+	// SetDraft seeds the composer of a session created through CreateSession, on
+	// the same terms.
+	SetDraft func(sessionID, text string) (handled bool, err error)
 }
 
 // wait answers the wait door, defaulting to a timer bounded by ctx.

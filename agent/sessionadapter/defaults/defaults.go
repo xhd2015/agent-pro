@@ -34,9 +34,9 @@ type Options struct {
 	// CreateSession answers a DSH creation with a session id without a daemon. Nil
 	// creates through the client; a consumer that owns the creation door supplies
 	// its own so a declared backend can answer a creation in-process.
-	CreateSession func(dir string) (string, error)
+	CreateSession func(dir string) (sessionID string, handled bool, err error)
 	// SetDraft seeds a created session's composer, beside CreateSession.
-	SetDraft func(sessionID, text string) error
+	SetDraft func(sessionID, text string) (handled bool, err error)
 }
 
 // Factories returns the built-in runner adapter factories, with the optional

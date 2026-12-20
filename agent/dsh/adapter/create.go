@@ -3,7 +3,6 @@ package adapter
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/google/uuid"
@@ -22,6 +21,10 @@ var _ sessionadapter.SessionCreator = (*Adapter)(nil)
 // either send the first message or leave it in the composer as a draft. The
 // order matters -- the model and the gear are pinned before any input exists,
 // and a draft needs the session it belongs to.
+//
+// The directory is the caller's to validate: it is the caller's machine, and a
+// consumer that owns the filesystem declares it. The daemon refuses a path it
+// cannot use, and that refusal is a creation refusal here.
 func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCreateOptions) (sessiondata.CreatedSession, error) {
 	if err := ctx.Err(); err != nil {
 		return sessiondata.CreatedSession{}, err
@@ -29,9 +32,6 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 	dir := strings.TrimSpace(opts.Dir)
 	if dir == "" {
 		return sessiondata.CreatedSession{}, fmt.Errorf("%w: a workspace directory is required", sessiondata.ErrSessionCreateDirInvalid)
-	}
-	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-		return sessiondata.CreatedSession{}, fmt.Errorf("%w: %s", sessiondata.ErrSessionCreateDirInvalid, dir)
 	}
 	client, err := a.webClient()
 	if err != nil {
@@ -41,18 +41,23 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 	if sessionID == "" {
 		sessionID = "session-" + uuid.NewString()
 	}
+	handled := false
 	if a.opts.CreateSession != nil {
-		// The caller owns the creation door: this adapter was handed a way to open
-		// a session, so the identity is that door's answer.
-		sessionID, err = a.opts.CreateSession(dir)
-		if err != nil {
-			return sessiondata.CreatedSession{}, fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, err)
+		// The caller may own the creation door; a door that declines this call
+		// leaves the adapter to open the session itself.
+		id, owned, doorErr := a.opts.CreateSession(dir)
+		if doorErr != nil {
+			return sessiondata.CreatedSession{}, fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, doorErr)
 		}
-		sessionID = strings.TrimSpace(sessionID)
-		if sessionID == "" {
-			return sessiondata.CreatedSession{}, fmt.Errorf("%w: the create door answered no session id", sessiondata.ErrSessionCreateUnavailable)
+		if owned {
+			sessionID = strings.TrimSpace(id)
+			if sessionID == "" {
+				return sessiondata.CreatedSession{}, fmt.Errorf("%w: the create door answered no session id", sessiondata.ErrSessionCreateUnavailable)
+			}
+			handled = true
 		}
-	} else {
+	}
+	if !handled {
 		create := dshweb.CreateOptions{Workspace: dir, SessionID: sessionID}
 		if opts.Model != nil {
 			create.ModelSelection = &dshweb.ModelSelection{
@@ -77,11 +82,7 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 	switch {
 	case prompt == "":
 	case opts.NoSubmit:
-		setDraft := a.opts.SetDraft
-		if setDraft == nil {
-			setDraft = func(id, text string) error { return client.SetDraft(ctx, id, text) }
-		}
-		if err := setDraft(sessionID, opts.Prompt); err != nil {
+		if err := a.setDraft(ctx, client, sessionID, opts.Prompt); err != nil {
 			return sessiondata.CreatedSession{}, fmt.Errorf("%w: session %s was created, but its draft failed: %v",
 				sessiondata.ErrSessionCreateUnavailable, sessionID, err)
 		}
@@ -91,4 +92,15 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 		}
 	}
 	return sessiondata.CreatedSession{SessionID: sessionID, SourceID: a.src.ID}, nil
+}
+
+// setDraft writes one created session's composer draft, through the caller's door
+// when it owns one and through the daemon otherwise.
+func (a *Adapter) setDraft(ctx context.Context, client dshweb.Client, sessionID, text string) error {
+	if a.opts.SetDraft != nil {
+		if handled, err := a.opts.SetDraft(sessionID, text); handled {
+			return err
+		}
+	}
+	return client.SetDraft(ctx, sessionID, text)
 }
