@@ -297,14 +297,16 @@ func capabilitiesFor(runner string) Capabilities {
 		// first. Its model catalog and a session's model route are Codex's own:
 		// the service lists them (model/list) and records a pick on the thread
 		// (thread/settings/update). The other write capabilities stay off:
-		// swapping and pausing a turn are not wired. Codex has no web application either:
+		// swapping, pausing a turn and compacting into a new session are not
+		// wired; a thread can be forked into another checkout and archived in its
+		// own archive set. Codex has no web application either:
 		// its interface is a terminal, so there is no address for a preview to
 		// frame. Its transcript is a rollout file, so it is read by polling and
 		// has no live transcript stream; its live session events (compaction
 		// lifecycle) come from the adapter's EventSubscriber instead. Its
 		// interface is a native TUI a reader can attach to through the adapter's
 		// TUIAttacher.
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, LiveHosting: true, Subscribe: true, CompactionSummary: true, Interrupt: true, Create: true}
+		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, LiveHosting: true, Subscribe: true, CompactionSummary: true, Interrupt: true, Create: true, Archive: true, Fork: true}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table

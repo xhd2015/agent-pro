@@ -51,6 +51,10 @@ var (
 	ErrForkCwdNotHonored = errors.New("fork stayed in the source checkout")
 	// ErrCompactUnavailable means this session cannot be compacted into a new one.
 	ErrCompactUnavailable = errors.New("this session cannot be compacted into a new one")
+	// ErrForkUnavailable means this runner cannot fork this session with the
+	// options asked for: it has no composer to stage a draft in, no page to
+	// open, no sequence to cut at, or its fork service is not answering.
+	ErrForkUnavailable = errors.New("fork unavailable")
 	// ErrSessionModelUnavailable means the session records no model route, or the
 	// runner cannot read one.
 	ErrSessionModelUnavailable = errors.New("this session records no model route")

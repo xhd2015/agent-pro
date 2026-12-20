@@ -317,13 +317,19 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	if grok := CapsForRunner(sessionactivity.RunnerGrok); !grok.LiveHosting {
 		t.Fatalf("grok lost its live hosting capability: %+v", grok)
 	}
-	// The actions on an existing session are DSH's today: archive, fork, edit,
-	// inject, compact and the session's model route. A runner that cannot do them
-	// must not advertise them, so the surface never draws a dead control.
+	// The actions on an existing session: DSH offers all of them -- archive,
+	// fork, edit, inject, compact into a new session, and the session's model
+	// route. Codex forks a thread into another checkout and archives its own
+	// threads, and has no sequence edit, injection, compact-into-new or model
+	// route read. A runner that cannot do an action must not advertise it, so
+	// the surface never draws a dead control.
 	if !dsh.Archive || !dsh.Fork || !dsh.Edit || !dsh.Inject || !dsh.Compact || !dsh.SessionModel {
 		t.Fatalf("dsh lost its session actions: %+v", dsh)
 	}
-	if codex.Archive || codex.Fork || codex.Edit || codex.Inject || codex.Compact || codex.SessionModel {
+	if !codex.Archive || !codex.Fork {
+		t.Fatalf("codex lost the fork and archive it implements: %+v", codex)
+	}
+	if codex.Edit || codex.Inject || codex.Compact || codex.SessionModel {
 		t.Fatalf("codex advertises session actions it does not have: %+v", codex)
 	}
 	if grok := CapsForRunner(sessionactivity.RunnerGrok); grok.Archive || grok.Fork || grok.Edit || grok.Inject || grok.Compact || grok.SessionModel {

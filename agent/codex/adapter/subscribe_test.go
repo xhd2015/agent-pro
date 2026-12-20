@@ -28,15 +28,20 @@ var _ sessionadapter.EventSubscriber = (*Adapter)(nil)
 type fakeEventServer struct {
 	home string
 
-	mu       sync.Mutex
-	writeMu  sync.Mutex
-	methods  []string
-	params   map[string]map[string]any
-	conns    []*websocket.Conn
-	resumes  int
-	status   string
-	listener net.Listener
-	server   *http.Server
+	mu      sync.Mutex
+	writeMu sync.Mutex
+	methods []string
+	params  map[string]map[string]any
+	conns   []*websocket.Conn
+	resumes int
+	status  string
+	// cwd is what thread/read answers when the thread names no checkout in
+	// threadCwds, and forkCwd what thread/fork answers for the child it opened.
+	cwd        string
+	forkCwd    string
+	threadCwds map[string]string
+	listener   net.Listener
+	server     *http.Server
 	// compactCalled signals the first thread/compact/start, so a command test
 	// can let the fold progress after the call was accepted.
 	compactCalled chan struct{}
@@ -102,9 +107,28 @@ func newFakeEventServer(t *testing.T) *fakeEventServer {
 				if status == "" {
 					status = "idle"
 				}
-				result = map[string]any{"thread": map[string]any{
-					"id": "thread-1", "status": map[string]any{"type": status},
-				}}
+				threadID, _ := req.Params["threadId"].(string)
+				cwd := s.cwd
+				if mapped, ok := s.threadCwds[threadID]; ok {
+					cwd = mapped
+				}
+				id := "thread-1"
+				if threadID != "" {
+					id = threadID
+				}
+				thread := map[string]any{
+					"id": id, "status": map[string]any{"type": status},
+				}
+				if cwd != "" {
+					thread["cwd"] = cwd
+				}
+				result = map[string]any{"thread": thread}
+			case "thread/fork":
+				thread := map[string]any{"id": "thread-forked"}
+				if s.forkCwd != "" {
+					thread["cwd"] = s.forkCwd
+				}
+				result = map[string]any{"thread": thread}
 			case "thread/resume":
 				status := s.status
 				if status == "" {

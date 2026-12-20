@@ -381,6 +381,60 @@ func (c *Client) ResumeThread(ctx context.Context, threadID string) (ThreadStatu
 	return status, nil
 }
 
+// ThreadForkParams is what thread/fork is asked for: the source thread, the
+// child's checkout, and optionally the last turn the child inherits through
+// (inclusive; empty keeps every turn).
+type ThreadForkParams struct {
+	ThreadID   string
+	Cwd        string
+	LastTurnID string
+}
+
+// ForkThread opens a child thread seeded from another thread and answers its
+// id. The child is a thread of its own: the source keeps running and its
+// numbering is untouched.
+func (c *Client) ForkThread(ctx context.Context, p ThreadForkParams) (string, error) {
+	params := map[string]any{}
+	for key, value := range map[string]string{
+		"threadId":   p.ThreadID,
+		"cwd":        p.Cwd,
+		"lastTurnId": p.LastTurnID,
+	} {
+		if value = strings.TrimSpace(value); value != "" {
+			params[key] = value
+		}
+	}
+	result, err := c.request(ctx, "thread/fork", params)
+	if err != nil {
+		return "", err
+	}
+	var body struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+	}
+	if err := json.Unmarshal(result, &body); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(body.Thread.ID) == "" {
+		return "", fmt.Errorf("codex thread/fork returned no thread ID")
+	}
+	return strings.TrimSpace(body.Thread.ID), nil
+}
+
+// ThreadArchive moves one thread into Codex's archive set.
+func (c *Client) ThreadArchive(ctx context.Context, threadID string) error {
+	_, err := c.request(ctx, "thread/archive", map[string]any{"threadId": threadID})
+	return err
+}
+
+// ThreadUnarchive restores one thread from Codex's archive set to its working
+// list.
+func (c *Client) ThreadUnarchive(ctx context.Context, threadID string) error {
+	_, err := c.request(ctx, "thread/unarchive", map[string]any{"threadId": threadID})
+	return err
+}
+
 // ThreadName answers the name the thread carries in Codex's own thread store.
 // A thread that was never named answers the empty string: the response omits
 // the field rather than sending a null.
