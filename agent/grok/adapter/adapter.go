@@ -8,19 +8,32 @@ package adapter
 import (
 	"context"
 	"fmt"
-	"github.com/xhd2015/agent-pro/agent/sessiondata"
 
+	groksessions "github.com/xhd2015/agent-pro/agent/grok/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 // RunnerKind is the runner kind this adapter serves.
 const RunnerKind = "grok"
 
+// Options are the machine doors a caller may replace. They exist for tests and
+// for a caller that owns a probe: production leaves every field nil and the
+// live doors are used.
+type Options struct {
+	// LiveHosting answers which sessions an interactive terminal is hosting.
+	// Nil scans this machine's process table and terminal inventory. A test
+	// declares the rows instead, so the Agents listing is provable without a
+	// terminal.
+	LiveHosting func(grokHome string) ([]groksessions.LiveHostingRow, error)
+}
+
 // Adapter is one Grok source bound to the adapter contract.
 type Adapter struct {
 	src      sessiondata.Source
 	activity sessionadapter.ActivityFunc
+	opts     Options
 }
 
 // Source returns the agent runner source this adapter was opened for.
@@ -47,17 +60,23 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivi
 	}, sessionID)
 }
 
-type factory struct{}
+type factory struct{ opts Options }
 
 // NewFactory returns the factory that opens Grok adapters.
-func NewFactory() sessionadapter.Factory { return factory{} }
+func NewFactory(opts ...Options) sessionadapter.Factory {
+	var o Options
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	return factory{opts: o}
+}
 
 func (factory) Kind() string { return RunnerKind }
 
-func (factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
+func (f factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
 	src = sessionadapter.NormalizeSource(src)
 	if src.Runner != RunnerKind {
 		return nil, fmt.Errorf("grok adapter cannot serve runner %q", src.Runner)
 	}
-	return &Adapter{src: src}, nil
+	return &Adapter{src: src, opts: f.opts}, nil
 }

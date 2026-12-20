@@ -56,6 +56,11 @@ type Item struct {
 	// Size is the log's length when the implementation observed it, or 0 when
 	// it does not know.
 	Size int64
+	// Outcome is the last durable turn verdict the runner recorded, in the
+	// runner's own word for it. Empty means the runner has none to report (a
+	// cold header, a runner that keeps no verdict in its listing). A caller
+	// paints it as-is; a fold that carries its own verdict wins over this one.
+	Outcome string
 }
 
 // Source is one runner directory.

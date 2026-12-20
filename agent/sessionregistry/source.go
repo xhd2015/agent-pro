@@ -178,6 +178,24 @@ type Capabilities struct {
 	// ApprovalCapabilities on the registry, which reports Read and Answer
 	// separately.
 	Approvals bool
+	// Archive reports whether a session can be moved in and out of the runner's
+	// archive set through the adapter (DSH today).
+	Archive bool
+	// Fork reports whether a session can be forked into another checkout through
+	// the adapter (DSH today).
+	Fork bool
+	// Edit reports whether messages a session already produced can be rewritten
+	// or removed through the adapter (DSH today).
+	Edit bool
+	// Inject reports whether messages can be appended to a session's history in
+	// one batch through the adapter (DSH today).
+	Inject bool
+	// Compact reports whether a session can be replaced by a new one seeded from
+	// its compacted context (DSH today).
+	Compact bool
+	// SessionModel reports whether the model routes one session carries can be
+	// read through the adapter (DSH today).
+	SessionModel bool
 }
 
 // WithPromptCapabilities overlays the prompt capabilities one adapter's
@@ -242,6 +260,19 @@ func (c Capabilities) WithSessionControlCapabilities(control sessionadapter.Sess
 	return c
 }
 
+// WithActionCapabilities overlays the session actions one adapter's interface set
+// answers, on the same terms as the overlays above: the static table is the
+// fallback for a runner with no adapter in hand.
+func (c Capabilities) WithActionCapabilities(a sessionadapter.ActionCapabilities) Capabilities {
+	c.Archive = a.Archive
+	c.Fork = a.Fork
+	c.Edit = a.Edit
+	c.Inject = a.Inject
+	c.Compact = a.Compact
+	c.SessionModel = a.SessionModel
+	return c
+}
+
 // WithSessionCreationCapabilities overlays the creation capability one adapter's
 // interface set answers.
 func (c Capabilities) WithSessionCreationCapabilities(create sessionadapter.SessionCreationCapabilities) Capabilities {
@@ -256,8 +287,9 @@ func capabilitiesFor(runner string) Capabilities {
 	case sessionactivity.RunnerDSH:
 		// Subscribe is DSH's fold, not a socket: the adapter rides the bus its
 		// own sources already feed, so a subscription answers with no daemon
-		// running.
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, PermissionPreset: true, Questions: true, CompactionSummary: true, Subscribe: true}
+		// running. The session actions are the adapter's interfaces too: archive,
+		// fork, edit, inject, compact and the model route read.
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, PermissionPreset: true, Questions: true, CompactionSummary: true, Subscribe: true, Archive: true, Fork: true, Edit: true, Inject: true, Compact: true, SessionModel: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a
@@ -278,7 +310,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table
 		// the UI trusts must not claim otherwise: buildEntry refuses grok, and a
 		// List that says yes and then answers ErrUnsupported is the table lying.
-		return Capabilities{Live: true, Transcript: true}
+		return Capabilities{Live: true, Transcript: true, LiveHosting: true}
 	default:
 		return Capabilities{}
 	}

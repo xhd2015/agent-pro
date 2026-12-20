@@ -16,6 +16,7 @@ import (
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
+	"github.com/xhd2015/agent-pro/agent/sessionstore"
 )
 
 // codexHome lays one Codex session out where the adapter's Find expects it.
@@ -311,8 +312,22 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	if !codex.LiveHosting || dsh.LiveHosting {
 		t.Fatalf("live hosting capability: codex=%v dsh=%v", codex.LiveHosting, dsh.LiveHosting)
 	}
-	if grok := CapsForRunner(sessionactivity.RunnerGrok); grok.LiveHosting {
-		t.Fatalf("grok advertises live hosting it does not have: %+v", grok)
+	// Grok hosts sessions in an interactive terminal too, and its adapter answers
+	// the list: the Agents section draws it without a process scan of its own.
+	if grok := CapsForRunner(sessionactivity.RunnerGrok); !grok.LiveHosting {
+		t.Fatalf("grok lost its live hosting capability: %+v", grok)
+	}
+	// The actions on an existing session are DSH's today: archive, fork, edit,
+	// inject, compact and the session's model route. A runner that cannot do them
+	// must not advertise them, so the surface never draws a dead control.
+	if !dsh.Archive || !dsh.Fork || !dsh.Edit || !dsh.Inject || !dsh.Compact || !dsh.SessionModel {
+		t.Fatalf("dsh lost its session actions: %+v", dsh)
+	}
+	if codex.Archive || codex.Fork || codex.Edit || codex.Inject || codex.Compact || codex.SessionModel {
+		t.Fatalf("codex advertises session actions it does not have: %+v", codex)
+	}
+	if grok := CapsForRunner(sessionactivity.RunnerGrok); grok.Archive || grok.Fork || grok.Edit || grok.Inject || grok.Compact || grok.SessionModel {
+		t.Fatalf("grok advertises session actions it does not have: %+v", grok)
 	}
 	// Codex's models are its own: the service lists them and records a pick on
 	// the thread, so both the catalog and the selection are advertised.
@@ -1061,9 +1076,9 @@ func TestColdListKeepsRunningSessionsAndSaysWarming(t *testing.T) {
 	registry := New(Options{
 		Sources:   []Source{{ID: "dsh", Runner: sessionactivity.RunnerDSH, Home: home}},
 		CacheRoot: t.TempDir(),
-		DSHRecent: func(string, int) ([]dshsessions.Summary, error) {
+		DSHRecent: func(string, int) ([]sessionstore.Item, error) {
 			<-release // a full scan that is still running
-			return []dshsessions.Summary{{ID: "s-live", UpdatedAt: 5, SizeBytes: 1}}, nil
+			return []sessionstore.Item{{ID: "s-live", UpdatedAt: 5, Size: 1}}, nil
 		},
 		DSHLive: func(string) (map[string]bool, error) {
 			liveCalls.Add(1)

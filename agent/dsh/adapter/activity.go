@@ -70,6 +70,19 @@ type Options struct {
 	// SetDraft seeds the composer of a session created through CreateSession, on
 	// the same terms.
 	SetDraft func(sessionID, text string) (handled bool, err error)
+	// Endpoint resolves this source's address, for a caller whose configuration
+	// can refuse to name one: an embedded backend that is not mounted yet, a row
+	// that points nowhere, a directory that no longer exists. Nil uses the
+	// source's own Endpoint, which is the plain case.
+	//
+	// The door exists because "this backend is not ready" must reach the caller
+	// as a refusal. A nil endpoint resolved by discovery instead would dial a
+	// daemon the configuration did not name.
+	Endpoint func(src sessiondata.Source) (sessiondata.Endpoint, error)
+	// OpenBrowser opens a session's page in a browser. Nil uses the OS opener;
+	// a caller that owns its launch door (a declared test world) supplies its
+	// own so opening a page is answerable without a window.
+	OpenBrowser func(rawURL, browser string) error
 }
 
 // wait answers the wait door, defaulting to a timer bounded by ctx.
@@ -455,11 +468,27 @@ func (a *Adapter) LiveSessions(ctx context.Context, sessionIDs []string) (map[st
 // decided here beyond which client to open.
 func (a *Adapter) webClient() (dshweb.Client, error) {
 	a.clientOnce.Do(func() {
-		client := dshweb.Client{Home: a.src.Home, HTTPClient: a.opts.httpClient()}
-		if !a.src.Endpoint.Empty() {
-			endpoint := a.src.Endpoint
+		endpoint := a.src.Endpoint
+		if a.opts.Endpoint != nil {
+			resolved, err := a.opts.Endpoint(a.src)
+			if err != nil {
+				// The caller's configuration refused to name an address. That is
+				// not "discover one": dialing a daemon the configuration did not
+				// name is how a process talks to the wrong backend.
+				a.clientErr = err
+				return
+			}
+			endpoint = resolved
+		}
+		client := dshweb.Client{
+			Home:        a.src.Home,
+			HTTPClient:  a.opts.httpClient(),
+			OpenBrowser: a.opts.OpenBrowser,
+		}
+		if !endpoint.Empty() {
+			pinned := endpoint
 			client.ReadListen = func() (dshweb.Listen, error) {
-				return dshweb.Listen{Origin: endpoint.Origin, Token: endpoint.Token}, nil
+				return dshweb.Listen{Origin: pinned.Origin, Token: pinned.Token}, nil
 			}
 		}
 		a.client = client

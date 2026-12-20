@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -68,12 +69,13 @@ type Options struct {
 	// Parallelism is the worker count for a multi-session fold. Zero uses the
 	// bus default.
 	Parallelism int
-	// DSHRecent reads one DSH home's newest headers. Empty reads the store
+	// DSHRecent reads one DSH home's newest sessions as listing items. Empty reads
+	// the store
 	// directly, which is what a process with no opinion wants; a caller that
 	// already owns a cheaper header index (eluc has one, with a test seam over
 	// it) passes it here so the pinned home is listed by the same function as
 	// every other directory instead of by a second one beside it.
-	DSHRecent func(home string, limit int) ([]dshsessions.Summary, error)
+	DSHRecent func(home string, limit int) ([]sessionstore.Item, error)
 	// OpenDSH opens one DSH home's store. Empty opens it directly; a caller with
 	// a store factory of its own (eluc reports a boot error through its own
 	// entry point) passes it here so the pinned home is opened the same way it
@@ -118,7 +120,7 @@ type Registry struct {
 	runnerConsumers map[string][]consumers.Consumer
 	runnerLegacy    map[string][]string
 	parallel        int
-	dshRecentFn     func(home string, limit int) ([]dshsessions.Summary, error)
+	dshRecentFn     func(home string, limit int) ([]sessionstore.Item, error)
 	openDSH         func(home string) (*dshsessions.Store, error)
 	dshLive         func(home string) (map[string]bool, error)
 	codexRecent     func(home string, limit int) ([]codexsessions.Rollout, error)
@@ -949,6 +951,7 @@ func (r *Registry) rowsOf(src Source, entry *entry, items []sessionstore.Item, l
 			Title:     item.Title,
 			Workspace: item.Workspace,
 			UpdatedAt: item.UpdatedAt,
+			Outcome:   item.Outcome,
 			Live:      live.has(item.ID),
 		}
 		if snap, ok := snapshots[item.ID]; ok {
@@ -959,7 +962,9 @@ func (r *Registry) rowsOf(src Source, entry *entry, items []sessionstore.Item, l
 					row.Title = title
 				}
 			}
-			row.Outcome = outcomeOf(snap, live.work(item.ID))
+			if verdict := outcomeOf(snap, live.work(item.ID)); verdict != "" {
+				row.Outcome = verdict
+			}
 			// The same phase function the card reads: a row and its detail must
 			// not be able to disagree about the same session.
 			if src.Runner != sessionactivity.RunnerDSH {
@@ -1152,7 +1157,7 @@ func (r *Registry) buildDriver(src Source, cache string) (sessionstore.Source, e
 			Store:    store,
 			Home:     src.Home,
 			CacheDir: cache,
-			List: func(limit int) ([]dshsessions.Summary, error) {
+			ListItems: func(limit int) ([]sessionstore.Item, error) {
 				return r.dshRecent(src.Home, limit)
 			},
 		})
@@ -1219,8 +1224,117 @@ func (r *Registry) buildEntry(src Source) (*entry, error) {
 	return &entry{source: src, caps: caps, driver: driver, log: log, bus: bus, cache: cache}, nil
 }
 
+// RecentSessions answers one configured home's newest sessions as the runner's
+// own listing carries them, without this registry's cache.
+//
+// It is the door for a caller that must read a directory exactly once and in its
+// own goroutine: the driver's build runs behind a request, so a caller inside
+// that build cannot ask the driver for the same rows again -- doing that is how a
+// listing once deadlocked on its own cache.
+func RecentSessions(runner, home string, limit int) ([]sessionstore.Item, error) {
+	switch strings.ToLower(strings.TrimSpace(runner)) {
+	case sessionactivity.RunnerDSH:
+		store, err := dshsessions.NewStore(dshsessions.Options{Home: home})
+		if err != nil {
+			return nil, err
+		}
+		rows, _, err := store.ListRecent(limit)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]sessionstore.Item, 0, len(rows))
+		for _, row := range rows {
+			out = append(out, sessionsource.ItemOf(row))
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("%w: recent sessions for %s", ErrUnsupported, runner)
+}
+
+// HomeReadable reports whether one runner can read this directory at all.
+//
+// It is the question a stream asks before opening: the directory has to be one
+// this runner can resolve, while the session's log may still be a moment away --
+// reporting "no log yet" inside the stream is the answer a reader can act on, and
+// refusing the stream before it opens is not.
+func HomeReadable(runner, home string) error {
+	switch strings.ToLower(strings.TrimSpace(runner)) {
+	case sessionactivity.RunnerDSH:
+		_, err := dshsessions.ResolveRoot(dshsessions.Options{Home: home})
+		return err
+	}
+	return fmt.Errorf("%w: home for %s", ErrUnsupported, runner)
+}
+
+// SessionExists reports whether one runner's directory holds a log for this
+// session id.
+//
+// It is the cheap half of SessionItem: the answer comes from the directory the id
+// would occupy, not from a parsed header, so a log this build cannot summarize is
+// still a log the directory holds. A caller asking "is this session here" must not
+// be told "no" because a header field is unreadable.
+func SessionExists(runner, home, sessionID string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(runner)) {
+	case sessionactivity.RunnerDSH:
+		store, err := dshsessions.NewStore(dshsessions.Options{Home: home})
+		if err != nil {
+			return false, err
+		}
+		return store.Exists(sessionID)
+	}
+	return false, fmt.Errorf("%w: session existence for %s", ErrUnsupported, runner)
+}
+
+// SessionItem answers one session from one runner's directory, with the metadata
+// a row paints.
+//
+// It is the direct door, beside RecentSessions: a caller that must ask "does this
+// directory hold this session" without a configured source -- a directory a
+// settings row turned off, a record written before the row existed -- still gets
+// an answer, because the question is about the directory, not about this
+// process's registry. ok=false means the directory does not hold it.
+func SessionItem(runner, home, sessionID string) (sessionstore.Item, bool, error) {
+	switch strings.ToLower(strings.TrimSpace(runner)) {
+	case sessionactivity.RunnerDSH:
+		store, err := dshsessions.NewStore(dshsessions.Options{Home: home})
+		if err != nil {
+			return sessionstore.Item{}, false, err
+		}
+		sum, err := store.Lookup(sessionID)
+		if errors.Is(err, dshsessions.ErrIndexWarming) {
+			// A cold index is not a miss: the walk that answers it is running
+			// behind this call, so this one asks for the walk instead of
+			// reporting a session that is plainly on disk as absent.
+			if refreshErr := store.Refresh(); refreshErr != nil {
+				return sessionstore.Item{}, false, refreshErr
+			}
+			sum, err = store.Lookup(sessionID)
+		}
+		if errors.Is(err, dshsessions.ErrSessionNotFound) {
+			// The index can predate the file; the one-directory probe is what makes
+			// a miss definitive.
+			exists, probeErr := store.Exists(sessionID)
+			if probeErr != nil {
+				return sessionstore.Item{}, false, probeErr
+			}
+			if !exists {
+				return sessionstore.Item{}, false, nil
+			}
+			sum, err = store.Lookup(sessionID)
+		}
+		if errors.Is(err, dshsessions.ErrSessionNotFound) {
+			return sessionstore.Item{}, false, nil
+		}
+		if err != nil {
+			return sessionstore.Item{}, false, err
+		}
+		return sessionsource.ItemOf(sum), true, nil
+	}
+	return sessionstore.Item{}, false, fmt.Errorf("%w: session item for %s", ErrUnsupported, runner)
+}
+
 // dshRecent is the recent-header read of one DSH home.
-func (r *Registry) dshRecent(home string, limit int) ([]dshsessions.Summary, error) {
+func (r *Registry) dshRecent(home string, limit int) ([]sessionstore.Item, error) {
 	if r.dshRecentFn != nil {
 		return r.dshRecentFn(home, limit)
 	}
@@ -1228,8 +1342,15 @@ func (r *Registry) dshRecent(home string, limit int) ([]dshsessions.Summary, err
 	if err != nil {
 		return nil, err
 	}
-	items, _, err := store.ListRecent(limit)
-	return items, err
+	rows, _, err := store.ListRecent(limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sessionstore.Item, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, sessionsource.ItemOf(row))
+	}
+	return out, nil
 }
 
 // dshLiveIDs reports the sessions of one DSH home that hold a write lease.

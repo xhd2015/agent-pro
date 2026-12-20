@@ -6,6 +6,7 @@
 package defaults
 
 import (
+	"context"
 	"net/http"
 
 	codexadapter "github.com/xhd2015/agent-pro/agent/codex/adapter"
@@ -13,6 +14,7 @@ import (
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	grokadapter "github.com/xhd2015/agent-pro/agent/grok/adapter"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 // Options are the machine doors a consumer owns and the built-in adapters read
@@ -30,13 +32,21 @@ type Options struct {
 	// DialWebSocket opens the websocket the DSH approval listener reads. Nil dials
 	// directly; a consumer that owns its network door supplies its own, so the dial
 	// goes where the rest of that process' dials go.
-	DialWebSocket dshadapter.ApprovalDialer
+	//
+	// It is the neutral dialer shape, so a consumer supplies it without importing
+	// the DSH questions package.
+	DialWebSocket sessionadapter.ApprovalDialer
 	// CreateSession answers a DSH creation with a session id without a daemon. Nil
 	// creates through the client; a consumer that owns the creation door supplies
 	// its own so a declared backend can answer a creation in-process.
 	CreateSession func(dir string) (sessionID string, handled bool, err error)
 	// SetDraft seeds a created session's composer, beside CreateSession.
 	SetDraft func(sessionID, text string) (handled bool, err error)
+	// DSHEndpoint resolves one DSH source's address, for a caller whose
+	// configuration can refuse to name one. Nil uses the source's own Endpoint.
+	DSHEndpoint func(src sessiondata.Source) (sessiondata.Endpoint, error)
+	// OpenBrowser opens a session's page, for a caller that owns its launch door.
+	OpenBrowser func(rawURL, browser string) error
 }
 
 // Factories returns the built-in runner adapter factories, with the optional
@@ -53,11 +63,29 @@ func Factories(opts ...Options) []sessionadapter.Factory {
 		dshadapter.NewFactory(dshadapter.Options{
 			HTTP:          o.HTTP,
 			ListLive:      o.ListDSHLive,
-			DialWebSocket: o.DialWebSocket,
+			DialWebSocket: approvalDialerFor(o.DialWebSocket),
 			CreateSession: o.CreateSession,
 			SetDraft:      o.SetDraft,
+			Endpoint:      o.DSHEndpoint,
+			OpenBrowser:   o.OpenBrowser,
 		}),
 		codexadapter.NewFactory(),
 		grokadapter.NewFactory(),
+	}
+}
+
+// approvalDialerFor narrows the neutral dialer to the shape the DSH adapter's
+// approval listener takes. The two interfaces have the same methods; the
+// conversion exists so a consumer never imports the runner's questions package.
+func approvalDialerFor(dial sessionadapter.ApprovalDialer) dshadapter.ApprovalDialer {
+	if dial == nil {
+		return nil
+	}
+	return func(ctx context.Context, rawURL string, header http.Header) (dshadapter.ApprovalConn, error) {
+		conn, err := dial(ctx, rawURL, header)
+		if err != nil {
+			return nil, err
+		}
+		return conn, nil
 	}
 }
