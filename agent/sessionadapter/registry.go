@@ -487,6 +487,22 @@ func (r *Registry) KillSessionOwner(ctx context.Context, sourceID, sessionID str
 	return owner.KillSessionOwner(ctx, sessionID)
 }
 
+// ListLiveHosting answers the sessions one source currently has hosted in an
+// interactive terminal. A runner with no such capability answers
+// ErrUnsupportedRunner; a runner whose terminal probe fails passes the error
+// through.
+func (r *Registry) ListLiveHosting(ctx context.Context, sourceID string) ([]sessiondata.LiveHostingRow, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return nil, err
+	}
+	hosting, ok := adapter.(LiveHostingReader)
+	if !ok {
+		return nil, fmt.Errorf("%w: live hosting for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return hosting.ListLiveHosting(ctx)
+}
+
 // Models answers the model catalog of one configured source.
 func (r *Registry) Models(ctx context.Context, sourceID string) (sessiondata.ModelCatalog, error) {
 	adapter, err := r.Adapter(sourceID)

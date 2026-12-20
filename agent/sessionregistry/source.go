@@ -157,6 +157,9 @@ type Capabilities struct {
 	// and the kill travel together because the takeover sheet only exists when
 	// both answers are available.
 	SessionOwner bool
+	// LiveHosting reports whether the adapter implements LiveHostingReader: it
+	// can list the sessions it currently hosts in an interactive terminal.
+	LiveHosting bool
 	// Questions reports whether a question a runner asked can be read and
 	// answered through the adapter.
 	//
@@ -266,7 +269,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// lifecycle) come from the adapter's EventSubscriber instead. Its
 		// interface is a native TUI a reader can attach to through the adapter's
 		// TUIAttacher.
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, Subscribe: true, CompactionSummary: true, Interrupt: true, Create: true}
+		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, LiveHosting: true, Subscribe: true, CompactionSummary: true, Interrupt: true, Create: true}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table

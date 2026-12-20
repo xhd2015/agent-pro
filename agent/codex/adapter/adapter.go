@@ -95,6 +95,9 @@ type Options struct {
 	// Owner carries the declared doors for the session-owner probe. Zero uses
 	// production process and terminal probes.
 	Owner codexsessions.HolderOpts
+	// LiveHosting substitutes the terminal hosting probe (a test's fakes); nil
+	// asks codexsessions.ListLive for the source's home.
+	LiveHosting func(codexHome string) ([]codexsessions.LiveHostingRow, error)
 }
 
 // wait answers the wait door, defaulting to a timer bounded by ctx.

@@ -2,6 +2,7 @@ package sessionregistry
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -91,6 +92,11 @@ type Options struct {
 	// seconds, and it lands on the first board load after a restart. The hook
 	// exists for that caller; a process without a driver keeps the catalogue.
 	CodexRecent func(home string, limit int) ([]codexsessions.Rollout, error)
+	// CodexStateOpen opens a Codex state database. Empty uses the sqlite driver
+	// compiled into agent-pro. An embedding process with its own sqlite door (a
+	// test world, a different build) passes its own, so a declared database is
+	// the one answering.
+	CodexStateOpen func(path string, readOnly bool, pragmas []string) (*sql.DB, error)
 	// CodexLive answers which of one Codex home's sessions a live process holds
 	// right now. Empty asks codexsessions.LiveSessionIDs behind a short memo.
 	//
@@ -116,6 +122,7 @@ type Registry struct {
 	openDSH         func(home string) (*dshsessions.Store, error)
 	dshLive         func(home string) (map[string]bool, error)
 	codexRecent     func(home string, limit int) ([]codexsessions.Rollout, error)
+	codexStateOpen  func(path string, readOnly bool, pragmas []string) (*sql.DB, error)
 	codexLive       func(home string) (map[string]bool, error)
 
 	mu      sync.Mutex
@@ -151,6 +158,7 @@ func New(opts Options) *Registry {
 		openDSH:         opts.OpenDSH,
 		dshLive:         opts.DSHLive,
 		codexRecent:     opts.CodexRecent,
+		codexStateOpen:  opts.CodexStateOpen,
 		codexLive:       opts.CodexLive,
 		entries:         map[string]*entry{},
 	}
@@ -1139,7 +1147,7 @@ func (r *Registry) buildDriver(src Source, cache string) (sessionstore.Source, e
 		return codexsessionsource.New(codexsessionsource.Options{
 			Home:     src.Home,
 			CacheDir: cache,
-			Index:    r.codexRecent,
+			Index:    r.codexRecentRows,
 		})
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
@@ -1227,6 +1235,23 @@ func (r *Registry) dshLiveIDs(home string) (map[string]bool, error) {
 		}
 	}
 	return out, nil
+}
+
+// codexRecentRows answers one Codex home's newest rollouts: the caller's test
+// hook when it has one, then Codex's own state index, and the session source
+// drops to the rollout catalogue when the index is missing or unreadable.
+func (r *Registry) codexRecentRows(home string, limit int) ([]codexsessions.Rollout, error) {
+	if r.codexRecent != nil {
+		return r.codexRecent(home, limit)
+	}
+	var opts *codexsessions.StateIndexOptions
+	if r.codexStateOpen != nil {
+		open := r.codexStateOpen
+		opts = &codexsessions.StateIndexOptions{Open: func(openOpts codexsessions.StateDBOpenOptions) (*sql.DB, error) {
+			return open(openOpts.Path, openOpts.ReadOnly, openOpts.Pragmas)
+		}}
+	}
+	return codexsessions.RecentRollouts(home, limit, opts)
 }
 
 // codexLiveIDs answers which sessions of one Codex home a live process holds.

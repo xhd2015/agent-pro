@@ -607,6 +607,17 @@ type SessionOwner interface {
 	KillSessionOwner(ctx context.Context, sessionID string) (sessiondata.OwnerKill, error)
 }
 
+// LiveHostingReader is the optional capability of a runner that can report
+// which of its sessions are currently hosted in an interactive terminal.
+//
+// The answer is a listing, not an owner inspection: it names the sessions that
+// are visibly open right now and where they sit. A runner whose sessions live
+// in its own daemon (DSH) has no such listing; a runner whose sessions are
+// terminal conversations (Codex) does.
+type LiveHostingReader interface {
+	ListLiveHosting(ctx context.Context) ([]sessiondata.LiveHostingRow, error)
+}
+
 // TranscriptRevisioner answers the cheap artifact identity a warm window is
 // validated against without decoding a row.
 type TranscriptRevisioner interface {

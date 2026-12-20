@@ -1,6 +1,7 @@
 package sessionregistry
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -306,6 +307,12 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	}
 	if grok := CapsForRunner(sessionactivity.RunnerGrok); grok.SessionOwner {
 		t.Fatalf("grok advertises owner inspection it does not have: %+v", grok)
+	}
+	if !codex.LiveHosting || dsh.LiveHosting {
+		t.Fatalf("live hosting capability: codex=%v dsh=%v", codex.LiveHosting, dsh.LiveHosting)
+	}
+	if grok := CapsForRunner(sessionactivity.RunnerGrok); grok.LiveHosting {
+		t.Fatalf("grok advertises live hosting it does not have: %+v", grok)
 	}
 	// Codex's models are its own: the service lists them and records a pick on
 	// the thread, so both the catalog and the selection are advertised.
@@ -1409,4 +1416,42 @@ func TestRequestFoldWarmsTheRecord(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("the requested fold never landed a caught-up record")
+}
+
+// Without a caller hook the Codex listing reads Codex's own state index: the
+// index is the default path now, not something eluc has to supply.
+func TestRegistryCodexStateIndexIsTheDefaultListingPath(t *testing.T) {
+	home := t.TempDir()
+	id := "019dce5b-74dd-7e81-9dff-00000000c0de"
+	db, err := sql.Open("sqlite", filepath.Join(home, "state_5.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE threads (
+		id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, cwd TEXT NOT NULL,
+		created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0,
+		created_at_ms INTEGER, updated_at_ms INTEGER
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO threads (id, rollout_path, cwd, created_at, updated_at, archived, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?)`,
+		id, filepath.Join(home, "sessions", "rollout-"+id+".jsonl"), "/tmp/"+id, 1, 1, 0, 1_000, 1_000,
+	); err != nil {
+		t.Fatal(err)
+	}
+	registry := New(Options{
+		Sources:   []Source{{ID: "codex", Runner: sessionactivity.RunnerCodex, Home: home}},
+		CacheRoot: t.TempDir(),
+		CodexLive: codexLiveFake(),
+	})
+	warmRegistry(t, registry)
+	rows, err := registry.List("codex", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != id {
+		t.Fatalf("rows = %+v, want the state index row", rows)
+	}
 }

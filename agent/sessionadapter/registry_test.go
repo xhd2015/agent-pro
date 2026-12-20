@@ -499,3 +499,52 @@ func TestRegistryOwnerGoesThroughTheAdapterCapability(t *testing.T) {
 		t.Fatalf("kill for a runner without the capability: %v", err)
 	}
 }
+
+// hostingAdapter answers ListLiveHosting; the plain fakeAdapter does not.
+type hostingAdapter struct {
+	fakeAdapter
+	rows []sessiondata.LiveHostingRow
+	err  error
+}
+
+func (a *hostingAdapter) ListLiveHosting(context.Context) ([]sessiondata.LiveHostingRow, error) {
+	return a.rows, a.err
+}
+
+type hostingFactory struct {
+	kind string
+	rows []sessiondata.LiveHostingRow
+	err  error
+}
+
+func (f *hostingFactory) Kind() string { return f.kind }
+func (f *hostingFactory) Open(src sessiondata.Source) (Adapter, error) {
+	return &hostingAdapter{fakeAdapter: fakeAdapter{src: src}, rows: f.rows, err: f.err}, nil
+}
+
+func TestRegistryLiveHostingGoesThroughTheAdapterCapability(t *testing.T) {
+	rows := []sessiondata.LiveHostingRow{{SessionID: "c1", ITerm: "w=1 t=2"}}
+	registry, err := New(Options{
+		Sources: []sessiondata.Source{
+			{ID: "codex", Runner: "codex"},
+			{ID: "dsh", Runner: "dsh"},
+		},
+		Factories: []Factory{
+			&hostingFactory{kind: "codex", rows: rows},
+			&fakeFactory{kind: "dsh"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := registry.ListLiveHosting(context.Background(), "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].SessionID != "c1" || got[0].ITerm != "w=1 t=2" {
+		t.Fatalf("rows = %+v", got)
+	}
+	if _, err := registry.ListLiveHosting(context.Background(), "dsh"); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("live hosting for a runner without the capability: %v", err)
+	}
+}
