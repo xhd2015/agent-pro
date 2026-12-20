@@ -261,16 +261,17 @@ func (a *Adapter) readActivity(ctx context.Context, sessionID string) (sessionac
 		Runner: RunnerKind,
 		Home:   a.src.Home,
 	}, sessionID)
-	if err != nil || snap.Unanswered {
+	if err != nil {
 		return snap, err
 	}
-	// The facts this verdict was composed from, published with it so a caller does
-	// not fold the same log a second time to ask what this one already read.
+	// The facts behind this answer, published with it so a caller does not fold
+	// the same log a second time.
 	//
-	// This runs for every answered probe, not only for one whose LastEventAt came
-	// back empty: the fill below is a special case of the same question, and
-	// returning early whenever the answer was already there left Facts nil on
-	// exactly the rows a board scan reads.
+	// This runs whether or not the verdict answered. An unanswered probe is a
+	// missing liveness answer, not a missing record: the fold may well be caught
+	// up, and its record is still the evidence a settlement or a dangling pass
+	// reads. Skipping the fill here left Facts nil on every row whose daemon was
+	// quiet -- which is most of a board.
 	facts, haveFacts := a.activityFactsFor(sessionID)
 	if haveFacts {
 		snap.Facts = &facts
