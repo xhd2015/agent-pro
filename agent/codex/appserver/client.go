@@ -477,6 +477,19 @@ func (c *Client) CompactStart(ctx context.Context, threadID string) error {
 	return err
 }
 
+// InterruptTurn interrupts the one running turn of a thread. Codex has no
+// durable paused state: this is the only control verb it offers, and it needs
+// both identities the server's own turn record carries.
+func (c *Client) InterruptTurn(ctx context.Context, threadID, turnID string) error {
+	threadID = strings.TrimSpace(threadID)
+	turnID = strings.TrimSpace(turnID)
+	if threadID == "" || turnID == "" {
+		return fmt.Errorf("codex thread id and turn id are required")
+	}
+	_, err := c.request(ctx, "turn/interrupt", map[string]any{"threadId": threadID, "turnId": turnID})
+	return err
+}
+
 // TurnStartInputs submits one user message: the blocks in the order the caller
 // drew them, with the identity the caller wants the committed row to carry.
 //

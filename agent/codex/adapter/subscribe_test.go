@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -99,11 +100,21 @@ func newFakeEventServer(t *testing.T) *fakeEventServer {
 					"id": "thread-1", "status": map[string]any{"type": status},
 				}}
 			case "thread/resume":
+				status := s.status
+				if status == "" {
+					status = "idle"
+				}
 				result = map[string]any{"thread": map[string]any{
 					"id":                   "thread-1",
-					"status":               map[string]any{"type": "idle"},
+					"status":               map[string]any{"type": status},
 					"canAcceptDirectInput": true,
 				}}
+			case "thread/turns/list":
+				data := []map[string]any{}
+				if strings.EqualFold(s.status, "active") {
+					data = append(data, map[string]any{"id": "turn-live", "status": "inProgress"})
+				}
+				result = map[string]any{"data": data, "nextCursor": "", "backwardsCursor": ""}
 			case "thread/compact/start":
 				select {
 				case s.compactCalled <- struct{}{}:

@@ -503,6 +503,46 @@ func CompactionSummaryCapabilitiesOf(adapter Adapter) CompactionSummaryCapabilit
 	return CompactionSummaryCapabilities{Read: ok}
 }
 
+// SessionController is the optional capability of a runner that can control a
+// live session: suspend a turn, continue a suspended one, or interrupt it.
+//
+// The three verbs are not interchangeable across runners: DSH has a durably
+// paused turn and resumes from it, while Codex only interrupts the running turn
+// and has no paused state. SupportedControlActions states which verbs this
+// adapter honors, so a caller draws a control only for a verb the runner has.
+type SessionController interface {
+	ControlSession(ctx context.Context, sessionID string, action sessiondata.SessionControlAction) error
+	SupportedControlActions() []sessiondata.SessionControlAction
+}
+
+// SessionControlCapabilities is the static capability set of one adapter's
+// session controls.
+type SessionControlCapabilities struct {
+	Pause    bool
+	Continue bool
+	Cancel   bool
+}
+
+// SessionControlCapabilitiesOf answers which control verbs an adapter declares.
+func SessionControlCapabilitiesOf(adapter Adapter) SessionControlCapabilities {
+	controller, ok := adapter.(SessionController)
+	if !ok {
+		return SessionControlCapabilities{}
+	}
+	var caps SessionControlCapabilities
+	for _, action := range controller.SupportedControlActions() {
+		switch action {
+		case sessiondata.SessionControlPause:
+			caps.Pause = true
+		case sessiondata.SessionControlContinue:
+			caps.Continue = true
+		case sessiondata.SessionControlCancel:
+			caps.Cancel = true
+		}
+	}
+	return caps
+}
+
 // LinkReader answers where one session is opened in the runner's own
 // application: the page a person opens to read the conversation there.
 //

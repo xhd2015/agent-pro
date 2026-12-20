@@ -334,6 +334,13 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	if CapsForRunner(sessionactivity.RunnerGrok).CompactionSummary {
 		t.Fatalf("grok advertises a compaction summary read it does not implement: %+v", CapsForRunner(sessionactivity.RunnerGrok))
 	}
+	// Session controls: DSH pauses/continues and cancels; Codex only interrupts.
+	if !dsh.Pause || !dsh.Interrupt || !codex.Interrupt || codex.Pause {
+		t.Fatalf("session control caps: dsh=%+v codex=%+v", dsh, codex)
+	}
+	if CapsForRunner(sessionactivity.RunnerGrok).Interrupt {
+		t.Fatalf("grok advertises an interrupt it does not implement: %+v", CapsForRunner(sessionactivity.RunnerGrok))
+	}
 	// Codex can be launched on an llm-proxy model (its adapter states the
 	// protocols it speaks); dsh's list is its own deployment, so the bit is off.
 	if !codex.LLMProxyModels {
@@ -410,6 +417,23 @@ func TestCapabilitiesOverlayCompactionSummaryInterfaces(t *testing.T) {
 	missing := Capabilities{CompactionSummary: true}.WithCompactionSummaryCapabilities(sessionadapter.CompactionSummaryCapabilities{})
 	if missing.CompactionSummary {
 		t.Fatalf("an adapter without summary reads kept the bit: %+v", missing)
+	}
+}
+
+func TestCapabilitiesOverlaySessionControlInterfaces(t *testing.T) {
+	dsh := Capabilities{}.WithSessionControlCapabilities(sessionadapter.SessionControlCapabilities{Pause: true, Continue: true, Cancel: true})
+	if !dsh.Pause || !dsh.Interrupt {
+		t.Fatalf("dsh control caps = %+v", dsh)
+	}
+	// Pause without continue is not a usable contract: the row would offer a
+	// suspend the session could never leave.
+	half := Capabilities{}.WithSessionControlCapabilities(sessionadapter.SessionControlCapabilities{Pause: true})
+	if half.Pause {
+		t.Fatalf("pause without continue claimed the pair: %+v", half)
+	}
+	codex := Capabilities{}.WithSessionControlCapabilities(sessionadapter.SessionControlCapabilities{Cancel: true})
+	if codex.Pause || !codex.Interrupt {
+		t.Fatalf("codex control caps = %+v", codex)
 	}
 }
 

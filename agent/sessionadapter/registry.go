@@ -569,6 +569,21 @@ func (r *Registry) CompactionSummary(ctx context.Context, sourceID, sessionID st
 	return reader.CompactionSummary(ctx, sessionID, address)
 }
 
+// ControlSession applies one control verb (pause, continue, cancel) to a live
+// session through the adapter that owns it. A runner that implements no
+// SessionController answers ErrUnsupportedRunner.
+func (r *Registry) ControlSession(ctx context.Context, sourceID, sessionID string, action sessiondata.SessionControlAction) error {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return err
+	}
+	controller, ok := adapter.(SessionController)
+	if !ok {
+		return fmt.Errorf("%w: session control for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return controller.ControlSession(ctx, sessionID, action)
+}
+
 // Subscribe opens one live event subscription on a session through the
 // adapter that owns the source. A runner without an EventSubscriber answers
 // ErrUnsupportedRunner; the caller checks the capability instead of a runner
