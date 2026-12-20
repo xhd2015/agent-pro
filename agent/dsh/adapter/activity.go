@@ -12,6 +12,7 @@ import (
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	dshweb "github.com/xhd2015/agent-pro/agent/dsh/web"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/pkgs/procresolve"
 )
 
@@ -233,6 +234,23 @@ func (a *Adapter) activityProbe() sessionactivity.Probe {
 	}
 }
 
+// activityFactsFor is the folded record readActivity composes from, through the
+// peek-only reader: a board scan must not turn one row into a log read.
+func (a *Adapter) activityFactsFor(sessionID string) (sessiondata.SessionFacts, bool) {
+	reader := a.peekFold
+	if reader == nil {
+		reader = a.fold
+	}
+	if reader == nil {
+		return sessiondata.SessionFacts{}, false
+	}
+	facts := a.factsFrom(reader, sessionID)
+	if !facts.HaveRecord {
+		return sessiondata.SessionFacts{}, false
+	}
+	return facts, true
+}
+
 // readActivity answers one session's snapshot for this source.
 func (a *Adapter) readActivity(ctx context.Context, sessionID string) (sessionactivity.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
@@ -243,8 +261,19 @@ func (a *Adapter) readActivity(ctx context.Context, sessionID string) (sessionac
 		Runner: RunnerKind,
 		Home:   a.src.Home,
 	}, sessionID)
-	if err != nil || snap.Unanswered || snap.LastEventAt != 0 {
+	if err != nil || snap.Unanswered {
 		return snap, err
+	}
+	// The facts this verdict was composed from, published with it so a caller does
+	// not fold the same log a second time to ask what this one already read.
+	//
+	// This runs for every answered probe, not only for one whose LastEventAt came
+	// back empty: the fill below is a special case of the same question, and
+	// returning early whenever the answer was already there left Facts nil on
+	// exactly the rows a board scan reads.
+	facts, haveFacts := a.activityFactsFor(sessionID)
+	if haveFacts {
+		snap.Facts = &facts
 	}
 	// The newest event row's own time is the fold's answer, and a phase decided
 	// from the fold's ending (a settled turn, an interrupted one) does not carry
@@ -252,9 +281,13 @@ func (a *Adapter) readActivity(ctx context.Context, sessionID string) (sessionac
 	// a human decision against "when did anything last happen" must not be told
 	// zero because the phase happened to come from the ending rather than the
 	// tail.
-	if a.fold != nil {
-		if folded, ok := a.fold(a.src, sessionID); ok && folded.LastEventAt > 0 {
-			snap.LastEventAt = folded.LastEventAt
+	if snap.LastEventAt == 0 {
+		if haveFacts && facts.LastEventAt > 0 {
+			snap.LastEventAt = facts.LastEventAt
+		} else if a.fold != nil {
+			if folded, ok := a.fold(a.src, sessionID); ok && folded.LastEventAt > 0 {
+				snap.LastEventAt = folded.LastEventAt
+			}
 		}
 	}
 	return snap, nil

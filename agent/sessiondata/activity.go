@@ -56,4 +56,18 @@ type Snapshot struct {
 	// consumer keeps its fallback, but a caller that can show "not known yet"
 	// must not present this as the session's real state.
 	Unanswered bool `json:"unanswered,omitempty"`
+
+	// Facts is what this probe read to reach the verdict above: the folded
+	// record and the artifact's identity, as they stood at the one read that
+	// produced it.
+	//
+	// It is published because a caller that needs more than the verdict would
+	// otherwise fold a second time, and two folds of one log are two answers with
+	// two ages -- the disagreement this package exists to prevent. Reading the
+	// verdict and its evidence from one probe is what makes them agree.
+	//
+	// Nil means the probe could not reach a record at all (an unanswered source):
+	// a different fact from "read it and found nothing", which reports
+	// HaveRecord false.
+	Facts *SessionFacts `json:"-"`
 }
