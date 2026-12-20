@@ -66,38 +66,46 @@ func NewCache(ttl time.Duration, build func(ctx context.Context) ([]Item, error)
 	return c
 }
 
-// Recent returns at most n items, newest first.
+// Recent returns at most n items, newest first, and whether the cache is still
+// building its first snapshot.
 //
 // A fresh snapshot answers immediately. An aged one answers immediately too and
 // refreshes behind the caller, because a listing is a read a person is waiting
 // on: the one thing it must never do is walk the store inside the request. Only
-// a cache with nothing at all waits for the build.
-func (c *Cache) Recent(ctx context.Context, n int) ([]Item, error) {
+// a cache with nothing at all starts a build and answers nothing.
+//
+// warming is that last case, and it is a return rather than an error because it
+// is not a failure: the rows are being built behind the caller and the next read
+// has them. It used to be ErrWarmingUp, which made every caller match on an
+// error to ask a question the cache had already answered for itself -- the same
+// locked read that found no items also found that a build was starting. Saying
+// so in the return keeps that one observation instead of reconstructing it from
+// the error later.
+func (c *Cache) Recent(ctx context.Context, n int) ([]Item, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	c.mu.Lock()
 	items, hasItems, fresh := c.items, c.items != nil, c.freshLocked()
 	building := c.building
 	c.mu.Unlock()
 	if hasItems && (fresh || building != nil) {
-		return topN(items, n), nil
+		return topN(items, n), false, nil
 	}
 	if hasItems {
 		// Aged but present: answer, refresh behind.
 		c.startBuild(context.WithoutCancel(ctx))
-		return topN(items, n), nil
+		return topN(items, n), false, nil
 	}
 	// Nothing to answer with. The build runs behind the caller: a request must
-	// not wait for a walk over a store whose size it does not control. The
-	// caller reports "warming up" and the next read has the rows.
+	// not wait for a walk over a store whose size it does not control.
 	c.startBuild(context.WithoutCancel(ctx))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.buildErr != nil {
-		return nil, c.buildErr
+		return nil, false, c.buildErr
 	}
-	return nil, ErrWarmingUp
+	return nil, true, nil
 }
 
 // Refresh rebuilds now and waits for it. It is the only call that may spend a

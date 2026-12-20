@@ -3,7 +3,6 @@ package sessionregistry
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -783,6 +782,23 @@ func (r *Registry) List(sourceID string, limit int) ([]Session, error) {
 	return rows, err
 }
 
+// SessionLister answers one source's directory as a listing reads it.
+//
+// It is the driver the registry already built for that source -- the same cache
+// List and the board answer from -- handed out rather than a second construction:
+// two drivers over one home would walk it twice and answer from two snapshots,
+// which is how a listing and a read come to disagree about what exists.
+//
+// A source whose runner has no driver answers false, which is the same fact
+// Capabilities.List states and the reason a caller can check before it paints.
+func (r *Registry) SessionLister(sourceID string) (sessionstore.Source, bool) {
+	entry, err := r.entryFor(sourceID)
+	if err != nil || entry == nil || entry.driver == nil {
+		return nil, false
+	}
+	return entry.driver, true
+}
+
 // ListWarming is List plus whether the source is still building its first
 // snapshot.
 //
@@ -815,9 +831,8 @@ func (r *Registry) ListWarming(sourceID string, limit int) ([]Session, bool, err
 			return nil, false, fmt.Errorf("session source %s: %s is not a directory", src.ID, src.Home)
 		}
 	}
-	items, err := entry.driver.Recent(context.Background(), limit)
-	warming := errors.Is(err, sessionstore.ErrWarmingUp)
-	if err != nil && !warming {
+	items, warming, err := entry.driver.Recent(context.Background(), limit)
+	if err != nil {
 		return nil, false, err
 	}
 	live := r.liveSetOf(src)

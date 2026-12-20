@@ -1,13 +1,17 @@
 package adapter
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter/conformance"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
+	"github.com/xhd2015/agent-pro/agent/sessionstore"
 )
 
 // The paging contract, driven against the real adapter and the real store.
@@ -57,5 +61,27 @@ func appendDSHLogRow(t *testing.T, home, id string, seq int) {
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The directory capability, on the real adapter: a DSH home can be enumerated,
+// and the adapter lists through the driver the caller hands it rather than
+// opening a second one over the same home.
+func TestSessionListerConformance(t *testing.T) {
+	a, err := (factory{}).Open(sessiondata.Source{ID: "dsh", Runner: RunnerKind, Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lister, ok := a.(interface {
+		Recent(ctx context.Context, limit int) ([]sessionstore.Item, bool, error)
+	})
+	if !ok {
+		t.Fatal("the DSH adapter cannot list its directory")
+	}
+	// A home with no driver installed answers unsupported rather than an empty
+	// directory: "I was not given one" and "it holds nothing" are different
+	// answers, and a board that cannot tell them apart shows blank for a bug.
+	if _, _, err := lister.Recent(t.Context(), 5); !errors.Is(err, sessionadapter.ErrUnsupportedRunner) {
+		t.Fatalf("without a lister: %v, want ErrUnsupportedRunner", err)
 	}
 }

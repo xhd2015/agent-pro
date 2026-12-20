@@ -21,6 +21,7 @@ import (
 
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionstats"
+	"github.com/xhd2015/agent-pro/agent/sessionstore"
 	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
@@ -84,6 +85,31 @@ type Adapter interface {
 	// Unanswered when the runner has not caught up yet, which callers must read
 	// as absence of evidence rather than as a phase.
 	Activity(ctx context.Context, sessionID string) (sessiondata.Snapshot, error)
+}
+
+// SessionLister is the optional capability of a runner that can enumerate the
+// sessions one directory holds.
+//
+// It is the directory question, not the content question: which sessions are
+// here, and which moved last. A caller paints a row from this and asks Activity
+// for what that row is doing -- the two answers stay separate, so a listing
+// cannot date a phase and a phase cannot reorder a listing.
+//
+// It is the batch form of a session lookup for a reader that does not yet know
+// any id: opening a picker, building a board, choosing what to follow.
+type SessionLister interface {
+	// Recent answers at most limit sessions, newest first, from the adapter's
+	// cache. A cold cache starts its build behind the caller instead of walking
+	// the store inside the request, because the store's size is not something a
+	// request path controls.
+	//
+	// warming reports that no snapshot existed, so items is empty and a build is
+	// running. It is a state, not a failure: a caller that already has rows keeps
+	// them and asks again, which is what lets a board say "still loading" instead
+	// of showing an empty directory. A running session is not silently absent
+	// either -- a caller that must show one merges its own liveness answer, since
+	// that is a different capability and this one only knows the directory.
+	Recent(ctx context.Context, limit int) (items []sessionstore.Item, warming bool, err error)
 }
 
 // TranscriptReader is the transcript capability a runner adapter implements.
@@ -705,6 +731,13 @@ type TitleWriter interface {
 // protocol (Codex's app-server) installs none and answers the capability
 // itself.
 type TitleWriterFunc func(ctx context.Context, src sessiondata.Source, sessionID, title string) error
+
+// sessionListerSetter is the optional half a concrete adapter implements to list
+// its directory: the registry owns the driver, so it hands it in rather than
+// letting the adapter open a second one over the same home.
+type sessionListerSetter interface {
+	SetSessionLister(lister sessionstore.Source)
+}
 
 // titleWriterSetter is the optional half a concrete adapter implements so a
 // registry can hand it the caller's rename transport.

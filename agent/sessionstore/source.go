@@ -64,7 +64,11 @@ type Source interface {
 	// cache. An implementation whose cache has aged out may refresh inside the
 	// call, but only within a bounded budget: a request-path call must never
 	// enumerate a store of unbounded size.
-	Recent(ctx context.Context, n int) ([]Item, error)
+	//
+	// warming reports that no snapshot existed, so the caller got no rows and a
+	// build is running behind it. It is not an error: a caller that already has
+	// rows keeps them and asks again.
+	Recent(ctx context.Context, n int) (items []Item, warming bool, err error)
 	// Resolve returns one session. A session this directory does not hold is
 	// ErrNotFound -- not a scan that proves it.
 	Resolve(ctx context.Context, id string) (Item, error)

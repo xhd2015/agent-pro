@@ -71,14 +71,17 @@ func TestColdRecentWarmsUpInsteadOfScanning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, err := src.Recent(context.Background(), 100)
-	if !errors.Is(err, sessionstore.ErrWarmingUp) {
-		t.Fatalf("cold Recent = (%d rows, %v), want ErrWarmingUp", len(items), err)
+	items, warming, err := src.Recent(context.Background(), 100)
+	if err != nil {
+		t.Fatalf("cold Recent = (%d rows, %v)", len(items), err)
+	}
+	if !warming {
+		t.Fatalf("cold Recent = (%d rows, not warming), want warming", len(items))
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		rows, err := src.Recent(context.Background(), 100)
-		if err == nil && len(rows) == 20 {
+		rows, warming, err := src.Recent(context.Background(), 100)
+		if err == nil && !warming && len(rows) == 20 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)

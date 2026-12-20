@@ -2,6 +2,7 @@ package sessionstore
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func TestRecentServesFromCacheWithoutRebuilding(t *testing.T) {
 	if got := builds.Load(); got != 1 {
 		t.Fatalf("Refresh built %d times, want 1", got)
 	}
-	got, err := cache.Recent(context.Background(), 2)
+	got, _, err := cache.Recent(context.Background(), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,7 @@ func TestRecentServesStaleWhileRefreshing(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if _, err := cache.Recent(context.Background(), 2); err != nil {
+		if _, _, err := cache.Recent(context.Background(), 2); err != nil {
 			t.Errorf("aged Recent: %v", err)
 		}
 	}()
@@ -106,7 +107,7 @@ func TestPersistenceAnswersBeforeTheFirstBuild(t *testing.T) {
 		builds.Add(1)
 		return items(1), nil
 	}, WithPersistence(path))
-	rows, err := second.Recent(context.Background(), 2)
+	rows, _, err := second.Recent(context.Background(), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,14 +131,23 @@ func TestColdRecentDoesNotWaitForTheBuild(t *testing.T) {
 	})
 	done := make(chan error, 1)
 	go func() {
-		_, err := cache.Recent(context.Background(), 10)
-		done <- err
+		_, warming, err := cache.Recent(context.Background(), 10)
+		if err != nil {
+			done <- err
+			return
+		}
+		if !warming {
+			done <- errors.New("cold Recent did not report warming")
+			return
+		}
+		done <- nil
 	}()
 	select {
 	case err := <-done:
-		// The caller returned before the build could finish.
-		if err != ErrWarmingUp {
-			t.Fatalf("cold Recent error = %v, want ErrWarmingUp", err)
+		// The caller returned before the build could finish, and said so as a
+		// state rather than as an error.
+		if err != nil {
+			t.Fatalf("cold Recent = %v", err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("a cold Recent waited for the build")
@@ -153,7 +163,7 @@ func TestColdRecentDoesNotWaitForTheBuild(t *testing.T) {
 	// Once the build lands, the next read has the rows.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		rows, err := cache.Recent(context.Background(), 10)
+		rows, _, err := cache.Recent(context.Background(), 10)
 		if err == nil && len(rows) == 2 {
 			return
 		}

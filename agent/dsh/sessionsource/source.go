@@ -84,7 +84,7 @@ func New(opts Options) (*Source, error) {
 func (s *Source) Home() string { return s.store.Root }
 
 // Recent returns the newest sessions of this home.
-func (s *Source) Recent(ctx context.Context, n int) ([]sessionstore.Item, error) {
+func (s *Source) Recent(ctx context.Context, n int) ([]sessionstore.Item, bool, error) {
 	return s.cache.Recent(ctx, n)
 }
 

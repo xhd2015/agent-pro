@@ -18,6 +18,7 @@ import (
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
+	"github.com/xhd2015/agent-pro/agent/sessionstore"
 	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
@@ -36,7 +37,10 @@ type Adapter struct {
 	// far the activity scan read, a follow is which reader answered last and
 	// where that reader left off.
 	follows map[string]*followState
-	opts    Options
+	// lister is this source's directory as a listing reads it. The registry owns
+	// it, so a board listing and a session read answer from one cache.
+	lister sessionstore.Source
+	opts   Options
 
 	// subMu guards the live event subscriptions and the per-session watchers
 	// that feed them. A watcher owns one app-server connection shared by every
@@ -117,6 +121,20 @@ func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn 
 
 // SetFold installs the caller's folded-record reader.
 func (a *Adapter) SetFold(fn sessionadapter.FoldFunc) { a.fold = fn }
+
+// SetSessionLister installs the directory this adapter lists from.
+func (a *Adapter) SetSessionLister(lister sessionstore.Source) { a.lister = lister }
+
+// Recent answers this source's newest sessions.
+//
+// The warming flag is passed through: a cold cache's empty answer is not an
+// empty directory.
+func (a *Adapter) Recent(ctx context.Context, limit int) ([]sessionstore.Item, bool, error) {
+	if a.lister == nil {
+		return nil, false, sessionadapter.ErrUnsupportedRunner
+	}
+	return a.lister.Recent(ctx, limit)
+}
 
 // titleRPCTimeout bounds one app-server round trip. The name read and the
 // rename are metadata operations on a local socket; a daemon that cannot answer

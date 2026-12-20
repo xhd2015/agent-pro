@@ -9,6 +9,7 @@ import (
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionpromptqueue"
+	"github.com/xhd2015/agent-pro/agent/sessionstore"
 	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
 )
 
@@ -60,6 +61,12 @@ type Options struct {
 	// already holds. A scan reads through it so no row can turn into a log read.
 	// Empty makes an adapter answer Facts from Fold, which syncs.
 	PeekFold FoldFunc
+	// SessionLister is the directory reader adapters answer Recent through,
+	// addressed by source id. The caller owns it because the same driver serves
+	// its board listing: handing it here keeps one cache per home instead of one
+	// per surface. Empty leaves an adapter unable to list, which is what a caller
+	// with no registry behind it (and a test) wants.
+	SessionLister func(sourceID string) (sessionstore.Source, bool)
 	// SetTitle is the runner-side rename transport for adapters that take one.
 	// It is handed to each adapter that installs a title writer; an adapter that
 	// owns its own transport (Codex's app-server) ignores it.
@@ -92,6 +99,7 @@ type Registry struct {
 	fold      FoldFunc
 	peekFold  FoldFunc
 	setTitle  TitleWriterFunc
+	lister    func(sourceID string) (sessionstore.Source, bool)
 
 	consumerSets    map[string][]consumers.Consumer
 	legacyConsumers map[string][]string
@@ -110,6 +118,7 @@ func New(opts Options) (*Registry, error) {
 		activity:  opts.Activity,
 		fold:      opts.Fold,
 		peekFold:  opts.PeekFold,
+		lister:    opts.SessionLister,
 		setTitle:  opts.SetTitle,
 		warmer:    sessiontranscript.NewWarmer(opts.Warm),
 	}
@@ -221,6 +230,13 @@ func (r *Registry) Adapter(sourceID string) (Adapter, error) {
 	if r.peekFold != nil {
 		if setter, ok := adapter.(peekFoldSetter); ok {
 			setter.SetPeekFold(r.peekFold)
+		}
+	}
+	if r.lister != nil {
+		if setter, ok := adapter.(sessionListerSetter); ok {
+			if lister, ok := r.lister(src.ID); ok {
+				setter.SetSessionLister(lister)
+			}
 		}
 	}
 	if r.setTitle != nil {

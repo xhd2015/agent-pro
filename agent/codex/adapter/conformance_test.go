@@ -1,14 +1,18 @@
 package adapter
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter/conformance"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
+	"github.com/xhd2015/agent-pro/agent/sessionstore"
 )
 
 // The paging contract on the rollout reader: the path a Codex thread with no
@@ -58,5 +62,23 @@ func appendRolloutLine(t *testing.T, home, sid string, n int) {
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The directory capability on the rollout catalogue: a Codex home can be
+// enumerated, and the adapter lists through the driver it was handed.
+func TestSessionListerConformance(t *testing.T) {
+	a, err := (factory{}).Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lister, ok := a.(interface {
+		Recent(ctx context.Context, limit int) ([]sessionstore.Item, bool, error)
+	})
+	if !ok {
+		t.Fatal("the Codex adapter cannot list its directory")
+	}
+	if _, _, err := lister.Recent(t.Context(), 5); !errors.Is(err, sessionadapter.ErrUnsupportedRunner) {
+		t.Fatalf("without a lister: %v, want ErrUnsupportedRunner", err)
 	}
 }

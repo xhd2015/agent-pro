@@ -20,6 +20,7 @@ import (
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
+	"github.com/xhd2015/agent-pro/agent/sessionstore"
 	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
@@ -32,8 +33,12 @@ type Adapter struct {
 	fold        sessionadapter.FoldFunc
 	peekFold    sessionadapter.FoldFunc
 	titleWriter sessionadapter.TitleWriterFunc
-	stores      storeCache
-	facts       factsMemo
+	// lister is this source's directory as a listing reads it. The registry owns
+	// it, because the same driver answers List and the board: one construction,
+	// one cache, and no second walk of a home from here.
+	lister sessionstore.Source
+	stores storeCache
+	facts  factsMemo
 
 	opts Options
 
@@ -79,6 +84,26 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivi
 // composes the activity verdict with. There is deliberately no SetActivity: the
 // registry hands its fallback reader only to adapters that take one.
 func (a *Adapter) SetFold(fn sessionadapter.FoldFunc) { a.fold = fn }
+
+// SetSessionLister installs the directory this adapter lists from.
+//
+// It is a setter rather than an Options field because the registry builds the
+// driver, not the factory: the driver is the thing List and the board share, and
+// opening a second one inside the adapter would walk the home twice and answer
+// from two caches.
+func (a *Adapter) SetSessionLister(lister sessionstore.Source) { a.lister = lister }
+
+// Recent answers this source's newest sessions.
+//
+// The warming flag is passed through rather than smoothed away: an empty answer
+// from a cold cache is not an empty directory, and a caller that cannot tell the
+// two apart shows a blank board while the rows are being built.
+func (a *Adapter) Recent(ctx context.Context, limit int) ([]sessionstore.Item, bool, error) {
+	if a.lister == nil {
+		return nil, false, sessionadapter.ErrUnsupportedRunner
+	}
+	return a.lister.Recent(ctx, limit)
+}
 
 // SetPeekFold installs the peek-only fold reader: the record the fold already
 // holds, with no sync. Facts reads through it so a scan never turns a row into a
