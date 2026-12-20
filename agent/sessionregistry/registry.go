@@ -291,45 +291,7 @@ func (r *Registry) Read(sourceID, sessionID string) (sessionactivity.Snapshot, e
 			snap.LastEventAt = at
 		}
 	}
-	// The record this verdict was composed from, published with it so a caller
-	// with several consumers behind one pass reads it once. The DSH adapter also
-	// publishes facts; this fills the runners that reach Read without one, and it
-	// is the last point before the answer leaves the registry.
-	if snap.Facts == nil {
-		snap.Facts = r.peekFactsOf(src, sessionID)
-	}
 	return snap, nil
-}
-
-// peekFactsOf is what the registry itself knows about one session's record: the
-// identity, freshness and clocks. It is the neutral half of the facts, and it is
-// what a runner that publishes no projection can still answer.
-//
-// The runner-specific half (a DSH tail, a Codex rollout position) is the
-// adapter's to project -- this package cannot read a runner's own state shape
-// without importing it. An adapter that publishes a fuller record wins, because
-// its answer overwrites nothing here: this only fills an empty slot.
-func (r *Registry) peekFactsOf(src Source, sessionID string) *sessiondata.SessionFacts {
-	entry, err := r.entryFor(src.ID)
-	if err != nil {
-		return nil
-	}
-	snap, ok := entry.bus.Peek(sessionID)
-	if !ok {
-		return nil
-	}
-	folded := FoldSnapshotOf(snap)
-	return &sessiondata.SessionFacts{
-		SessionID:    sessionID,
-		Title:        folded.Title,
-		HaveRecord:   true,
-		CaughtUp:     folded.CaughtUp,
-		Fresh:        folded.Fresh,
-		ArtifactSize: folded.Size,
-		LastSeq:      folded.LastSeq,
-		LastEventAt:  folded.LastEventAt,
-		ModifiedAt:   folded.ModifiedAt,
-	}
 }
 
 // foldActivity builds one session's whole activity snapshot from its source's
