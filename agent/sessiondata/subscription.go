@@ -75,6 +75,12 @@ func (o SubscribeOptions) Allows(kind EventKind) bool {
 // Kind reports its EventKind.
 type Event interface {
 	Kind() EventKind
+	// Source names the configured runner instance this event came from.
+	//
+	// A runner id alone is not enough: two DSH homes report sessions of the same
+	// shape, and one of them is not the other. A caller mapping a session back to
+	// its thread needs the instance, because that is what the binding records.
+	Source() Source
 	Session() string
 	event()
 }
@@ -82,9 +88,11 @@ type Event interface {
 // CompactionStartedEvent reports one compaction attempt starting.
 type CompactionStartedEvent struct {
 	SessionID string
-	TurnID    string
-	ItemID    string
-	AtMs      int64
+	// From is the configured runner instance that reported this.
+	From   Source
+	TurnID string
+	ItemID string
+	AtMs   int64
 }
 
 // Kind names the event kind.
@@ -93,14 +101,19 @@ func (e CompactionStartedEvent) Kind() EventKind { return EventKindCompactionSta
 // Session names the session the event is about.
 func (e CompactionStartedEvent) Session() string { return e.SessionID }
 
+// Source names the runner instance that reported this event.
+func (e CompactionStartedEvent) Source() Source { return e.From }
+
 func (CompactionStartedEvent) event() {}
 
 // CompactionCompletedEvent reports one compaction attempt succeeding.
 type CompactionCompletedEvent struct {
 	SessionID string
-	TurnID    string
-	ItemID    string
-	AtMs      int64
+	// From is the configured runner instance that reported this.
+	From   Source
+	TurnID string
+	ItemID string
+	AtMs   int64
 }
 
 // Kind names the event kind.
@@ -109,16 +122,21 @@ func (e CompactionCompletedEvent) Kind() EventKind { return EventKindCompactionC
 // Session names the session the event is about.
 func (e CompactionCompletedEvent) Session() string { return e.SessionID }
 
+// Source names the runner instance that reported this event.
+func (e CompactionCompletedEvent) Source() Source { return e.From }
+
 func (CompactionCompletedEvent) event() {}
 
 // CompactionFailedEvent reports one compaction attempt failing or being
 // interrupted. Error is the runner's normalized human-readable reason.
 type CompactionFailedEvent struct {
 	SessionID string
-	TurnID    string
-	ItemID    string
-	AtMs      int64
-	Error     string
+	// From is the configured runner instance that reported this.
+	From   Source
+	TurnID string
+	ItemID string
+	AtMs   int64
+	Error  string
 }
 
 // Kind names the event kind.
@@ -126,6 +144,9 @@ func (e CompactionFailedEvent) Kind() EventKind { return EventKindCompactionFail
 
 // Session names the session the event is about.
 func (e CompactionFailedEvent) Session() string { return e.SessionID }
+
+// Source names the runner instance that reported this event.
+func (e CompactionFailedEvent) Source() Source { return e.From }
 
 func (CompactionFailedEvent) event() {}
 
@@ -152,7 +173,9 @@ var (
 // TurnSettledEvent reports one closed turn.
 type TurnSettledEvent struct {
 	SessionID string
-	TurnID    string
+	// From is the configured runner instance that reported this.
+	From   Source
+	TurnID string
 	// Outcome is the runner's own ending word: completed, aborted, interrupted,
 	// max-tokens. Empty means the log recorded an end without a cause, which is
 	// not the same as a successful one.
@@ -178,12 +201,17 @@ func (e TurnSettledEvent) Kind() EventKind { return EventKindTurnSettled }
 // Session names the session the event is about.
 func (e TurnSettledEvent) Session() string { return e.SessionID }
 
+// Source names the runner instance that reported this event.
+func (e TurnSettledEvent) Source() Source { return e.From }
+
 func (TurnSettledEvent) event() {}
 
 // TouchMainEvent reports one turn's writes to the session's main checkout.
 type TouchMainEvent struct {
 	SessionID string
-	Turn      int64
+	// From is the configured runner instance that reported this.
+	From Source
+	Turn int64
 	// Writes are the paths the turn wrote, as the runner's own fold recorded
 	// them. They are carried rather than looked up so a caller decides without
 	// re-reading the log.
@@ -197,5 +225,8 @@ func (e TouchMainEvent) Kind() EventKind { return EventKindTouchMain }
 
 // Session names the session the event is about.
 func (e TouchMainEvent) Session() string { return e.SessionID }
+
+// Source names the runner instance that reported this event.
+func (e TouchMainEvent) Source() Source { return e.From }
 
 func (TouchMainEvent) event() {}

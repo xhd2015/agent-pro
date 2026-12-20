@@ -115,6 +115,7 @@ func (a *Adapter) onFoldChange(change consumers.Change) {
 		if change.Settled != nil && sub.wants(sessiondata.EventKindTurnSettled) {
 			sub.deliver(sessiondata.TurnSettledEvent{
 				SessionID: change.SessionID,
+				From:      a.src,
 				TurnID:    change.Settled.TurnID,
 				Outcome:   change.Settled.Outcome,
 				Paused:    change.Settled.Paused,
@@ -124,6 +125,7 @@ func (a *Adapter) onFoldChange(change consumers.Change) {
 		if change.TouchMain != nil && sub.wants(sessiondata.EventKindTouchMain) {
 			sub.deliver(sessiondata.TouchMainEvent{
 				SessionID: change.SessionID,
+				From:      a.src,
 				Turn:      change.TouchMain.Turn,
 				Writes:    change.TouchMain.Writes,
 				AtMs:      change.TouchMain.AtMs,

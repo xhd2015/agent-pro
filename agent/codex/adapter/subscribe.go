@@ -296,6 +296,7 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 		}
 		return a.emitLocked(w, sessiondata.CompactionStartedEvent{
 			SessionID: w.sessionID,
+			From:      a.src,
 			TurnID:    strings.TrimSpace(p.TurnID),
 			ItemID:    strings.TrimSpace(p.Item.ID),
 			AtMs:      at,
@@ -315,6 +316,7 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 		}
 		return a.emitLocked(w, sessiondata.CompactionCompletedEvent{
 			SessionID: w.sessionID,
+			From:      a.src,
 			TurnID:    turnID,
 			ItemID:    strings.TrimSpace(p.Item.ID),
 			AtMs:      at,
@@ -339,6 +341,7 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 			if at := settledTurnAtMs(p.Turn.CompletedAt); at > 0 {
 				return a.emitLocked(w, sessiondata.TurnSettledEvent{
 					SessionID: w.sessionID,
+					From:      a.src,
 					TurnID:    turnID,
 					Outcome:   status,
 					AtMs:      at,
@@ -350,6 +353,7 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 		case "completed":
 			return a.emitLocked(w, sessiondata.CompactionCompletedEvent{
 				SessionID: w.sessionID,
+				From:      a.src,
 				TurnID:    turnID,
 				ItemID:    attempt.itemID,
 				AtMs:      attempt.startedAtMs,
@@ -365,6 +369,7 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 			delete(w.errors, turnID)
 			return a.emitLocked(w, sessiondata.CompactionFailedEvent{
 				SessionID: w.sessionID,
+				From:      a.src,
 				TurnID:    turnID,
 				ItemID:    attempt.itemID,
 				AtMs:      at,
