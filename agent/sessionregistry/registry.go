@@ -790,6 +790,19 @@ func (r *Registry) List(sourceID string, limit int) ([]Session, error) {
 	return rows, err
 }
 
+// FoldBus answers one source's consumer bus.
+//
+// It is the fold every read of that home already goes through, handed out so an
+// adapter's subscription reports from the same one: a second bus would fold the
+// log twice and the two would disagree about what happened.
+func (r *Registry) FoldBus(sourceID string) *consumers.Bus {
+	entry, err := r.entryFor(sourceID)
+	if err != nil || entry == nil {
+		return nil
+	}
+	return entry.bus
+}
+
 // SessionLister answers one source's directory as a listing reads it.
 //
 // It is the driver the registry already built for that source -- the same cache
