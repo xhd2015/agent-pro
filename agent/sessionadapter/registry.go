@@ -440,6 +440,37 @@ func (r *Registry) AttachTUI(ctx context.Context, sourceID, sessionID string) (s
 	return attacher.AttachTUI(ctx, sessionID)
 }
 
+// SessionOwner reads who holds one session through the adapter that owns it. A
+// runner with no owner capability answers ErrUnsupportedRunner; a runner whose
+// probe fails answers sessiondata.ErrOwnerUnavailable. The lookup is
+// session-scoped and never trusts a caller-declared runner name.
+func (r *Registry) SessionOwner(ctx context.Context, sourceID, sessionID string) (sessiondata.SessionOwner, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.SessionOwner{}, err
+	}
+	owner, ok := adapter.(SessionOwner)
+	if !ok {
+		return sessiondata.SessionOwner{}, fmt.Errorf("%w: owner for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return owner.SessionOwner(ctx, sessionID)
+}
+
+// KillSessionOwner stops the external interactive owner of one session through
+// the runner's own capability. The runner decides which process is the owner;
+// the caller names only the session.
+func (r *Registry) KillSessionOwner(ctx context.Context, sourceID, sessionID string) (sessiondata.OwnerKill, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.OwnerKill{}, err
+	}
+	owner, ok := adapter.(SessionOwner)
+	if !ok {
+		return sessiondata.OwnerKill{}, fmt.Errorf("%w: owner for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return owner.KillSessionOwner(ctx, sessionID)
+}
+
 // Models answers the model catalog of one configured source.
 func (r *Registry) Models(ctx context.Context, sourceID string) (sessiondata.ModelCatalog, error) {
 	adapter, err := r.Adapter(sourceID)

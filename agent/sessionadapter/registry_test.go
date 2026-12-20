@@ -441,3 +441,61 @@ func TestRegistryLLMProxySupportIsTheAdaptersAnswer(t *testing.T) {
 		t.Fatalf("proxy endpoint was not normalized onto the source: %+v", srcs[0])
 	}
 }
+
+// ownerAdapter answers the SessionOwner capability; the plain fakeAdapter does
+// not, so the registry refuses a runner without it by capability, not by name.
+type ownerAdapter struct {
+	fakeAdapter
+	owner  sessiondata.SessionOwner
+	kill   sessiondata.OwnerKill
+	called string
+}
+
+func (a *ownerAdapter) SessionOwner(context.Context, string) (sessiondata.SessionOwner, error) {
+	a.called = "owner"
+	return a.owner, nil
+}
+
+func (a *ownerAdapter) KillSessionOwner(context.Context, string) (sessiondata.OwnerKill, error) {
+	a.called = "kill"
+	return a.kill, nil
+}
+
+type ownerFactory struct{ kind string }
+
+func (f *ownerFactory) Kind() string { return f.kind }
+func (f *ownerFactory) Open(src sessiondata.Source) (Adapter, error) {
+	return &ownerAdapter{fakeAdapter: fakeAdapter{src: src}, owner: sessiondata.SessionOwner{SessionID: "s-1", Live: true, ExternalOwnerPid: 42}}, nil
+}
+
+func TestRegistryOwnerGoesThroughTheAdapterCapability(t *testing.T) {
+	registry, err := New(Options{
+		Sources: []sessiondata.Source{
+			{ID: "codex", Runner: "codex"},
+			{ID: "dsh", Runner: "dsh"},
+		},
+		Factories: []Factory{
+			&ownerFactory{kind: "codex"},
+			&fakeFactory{kind: "dsh"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := registry.SessionOwner(context.Background(), "codex", "s-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Live || got.ExternalOwnerPid != 42 {
+		t.Fatalf("owner = %+v", got)
+	}
+	if _, err := registry.KillSessionOwner(context.Background(), "codex", "s-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.SessionOwner(context.Background(), "dsh", "s-1"); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("owner for a runner without the capability: %v", err)
+	}
+	if _, err := registry.KillSessionOwner(context.Background(), "dsh", "s-1"); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("kill for a runner without the capability: %v", err)
+	}
+}

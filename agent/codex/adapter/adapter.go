@@ -88,6 +88,9 @@ type Options struct {
 	// TUI carries the declared doors for the TUI ensure launcher (a test
 	// process list, a launch hook). Zero uses production probes.
 	TUI codexsessions.TUIAttachOpts
+	// Owner carries the declared doors for the session-owner probe. Zero uses
+	// production process and terminal probes.
+	Owner codexsessions.HolderOpts
 }
 
 // wait answers the wait door, defaulting to a timer bounded by ctx.

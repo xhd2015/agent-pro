@@ -301,6 +301,12 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	if grok := CapsForRunner(sessionactivity.RunnerGrok); grok.SessionPage || grok.TUI {
 		t.Fatalf("grok advertises a page or TUI it does not have: %+v", grok)
 	}
+	if !codex.SessionOwner || dsh.SessionOwner {
+		t.Fatalf("owner capability: codex=%v dsh=%v", codex.SessionOwner, dsh.SessionOwner)
+	}
+	if grok := CapsForRunner(sessionactivity.RunnerGrok); grok.SessionOwner {
+		t.Fatalf("grok advertises owner inspection it does not have: %+v", grok)
+	}
 	// Codex's models are its own: the service lists them and records a pick on
 	// the thread, so both the catalog and the selection are advertised.
 	if !codex.Model || !codex.ModelCatalog {

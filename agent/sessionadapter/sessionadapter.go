@@ -528,6 +528,19 @@ type TUIAttacher interface {
 	AttachTUI(ctx context.Context, sessionID string) (sessiondata.TUIAttach, error)
 }
 
+// SessionOwner is the optional capability of a runner that can say who holds
+// one of its sessions and can stop the external interactive owner.
+//
+// It is one interface because the sheet only offers a takeover when both halves
+// exist: reading the owner without stopping it would draw a dead button, and a
+// kill without an owner sheet would be a blind destructive action. The runner
+// separates its own managed terminal from an external CLI and never returns the
+// shared runner service as a kill target.
+type SessionOwner interface {
+	SessionOwner(ctx context.Context, sessionID string) (sessiondata.SessionOwner, error)
+	KillSessionOwner(ctx context.Context, sessionID string) (sessiondata.OwnerKill, error)
+}
+
 // TranscriptRevisioner answers the cheap artifact identity a warm window is
 // validated against without decoding a row.
 type TranscriptRevisioner interface {

@@ -16,7 +16,8 @@ type TUIAttach struct {
 // held by another writer.
 var ErrTUIUnavailable = errors.New("no live terminal for this session")
 
-// ErrTUIOwnerElsewhere reports that an interactive Codex CLI outside this
-// process owns the session: the TUI view shows that owner and offers a
-// confirmed takeover instead of starting a second terminal.
-var ErrTUIOwnerElsewhere = errors.New("the session is held by another terminal")
+// ErrTUIOwnerElsewhere reports that an interactive CLI outside this process
+// owns the session: the TUI view shows that owner and offers a confirmed
+// takeover instead of starting a second terminal. It is the owner refusal's
+// name at the TUI boundary.
+var ErrTUIOwnerElsewhere = ErrOwnerElsewhere
