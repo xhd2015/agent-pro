@@ -41,19 +41,32 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 	if sessionID == "" {
 		sessionID = "session-" + uuid.NewString()
 	}
-	create := dshweb.CreateOptions{Workspace: dir, SessionID: sessionID}
-	if opts.Model != nil {
-		create.ModelSelection = &dshweb.ModelSelection{
-			Provider:        strings.TrimSpace(opts.Model.Provider),
-			Model:           strings.TrimSpace(opts.Model.Model),
-			ReasoningEffort: strings.TrimSpace(opts.Model.ReasoningEffort),
+	if a.opts.CreateSession != nil {
+		// The caller owns the creation door: this adapter was handed a way to open
+		// a session, so the identity is that door's answer.
+		sessionID, err = a.opts.CreateSession(dir)
+		if err != nil {
+			return sessiondata.CreatedSession{}, fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, err)
 		}
+		sessionID = strings.TrimSpace(sessionID)
+		if sessionID == "" {
+			return sessiondata.CreatedSession{}, fmt.Errorf("%w: the create door answered no session id", sessiondata.ErrSessionCreateUnavailable)
+		}
+	} else {
+		create := dshweb.CreateOptions{Workspace: dir, SessionID: sessionID}
+		if opts.Model != nil {
+			create.ModelSelection = &dshweb.ModelSelection{
+				Provider:        strings.TrimSpace(opts.Model.Provider),
+				Model:           strings.TrimSpace(opts.Model.Model),
+				ReasoningEffort: strings.TrimSpace(opts.Model.ReasoningEffort),
+			}
+		}
+		created, err := client.CreateWithOptions(ctx, create)
+		if err != nil {
+			return sessiondata.CreatedSession{}, fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, err)
+		}
+		sessionID = strings.TrimSpace(created.SessionID)
 	}
-	created, err := client.CreateWithOptions(ctx, create)
-	if err != nil {
-		return sessiondata.CreatedSession{}, fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, err)
-	}
-	sessionID = strings.TrimSpace(created.SessionID)
 	if preset := strings.TrimSpace(opts.PermissionPreset); preset != "" {
 		if _, err := client.PermissionPresetSet(ctx, sessionID, preset); err != nil {
 			return sessiondata.CreatedSession{}, fmt.Errorf("%w: session %s was created, but its permission failed: %v",
@@ -64,7 +77,11 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 	switch {
 	case prompt == "":
 	case opts.NoSubmit:
-		if err := client.SetDraft(ctx, sessionID, opts.Prompt); err != nil {
+		setDraft := a.opts.SetDraft
+		if setDraft == nil {
+			setDraft = func(id, text string) error { return client.SetDraft(ctx, id, text) }
+		}
+		if err := setDraft(sessionID, opts.Prompt); err != nil {
 			return sessiondata.CreatedSession{}, fmt.Errorf("%w: session %s was created, but its draft failed: %v",
 				sessiondata.ErrSessionCreateUnavailable, sessionID, err)
 		}

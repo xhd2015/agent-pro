@@ -31,6 +31,12 @@ type Options struct {
 	// directly; a consumer that owns its network door supplies its own, so the dial
 	// goes where the rest of that process' dials go.
 	DialWebSocket dshadapter.ApprovalDialer
+	// CreateSession answers a DSH creation with a session id without a daemon. Nil
+	// creates through the client; a consumer that owns the creation door supplies
+	// its own so a declared backend can answer a creation in-process.
+	CreateSession func(dir string) (string, error)
+	// SetDraft seeds a created session's composer, beside CreateSession.
+	SetDraft func(sessionID, text string) error
 }
 
 // Factories returns the built-in runner adapter factories, with the optional
@@ -48,6 +54,8 @@ func Factories(opts ...Options) []sessionadapter.Factory {
 			HTTP:          o.HTTP,
 			ListLive:      o.ListDSHLive,
 			DialWebSocket: o.DialWebSocket,
+			CreateSession: o.CreateSession,
+			SetDraft:      o.SetDraft,
 		}),
 		codexadapter.NewFactory(),
 		grokadapter.NewFactory(),

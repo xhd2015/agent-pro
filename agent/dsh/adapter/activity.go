@@ -58,6 +58,15 @@ type Options struct {
 	// daemon. A source with no address at all answers an error, which is why the
 	// listener reports a start failure instead of retrying for ever.
 	OpenApprovalStream func(ctx context.Context, client dshweb.Client) (*questions.ApprovalStream, error)
+	// CreateSession answers a creation with a session id without the daemon. Nil
+	// creates through this source's own client; a caller that owns the creation
+	// door (an embedded backend, a declared test world) supplies it here, so "a
+	// session was created in this directory" is provable without a workspace RPC.
+	CreateSession func(dir string) (string, error)
+	// SetDraft seeds the composer of a session created through CreateSession. It
+	// travels with it: a creation that answered an id without a daemon has no
+	// client to write its draft through either.
+	SetDraft func(sessionID, text string) error
 }
 
 // wait answers the wait door, defaulting to a timer bounded by ctx.
