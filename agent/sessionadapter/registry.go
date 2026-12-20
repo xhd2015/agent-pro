@@ -653,11 +653,14 @@ func (r *Registry) CreateSession(ctx context.Context, sourceID string, opts sess
 	return creator.CreateSession(ctx, opts)
 }
 
-// Subscribe opens one live event subscription on a session through the
+// SubscribeSession opens one live event subscription on a session through the
 // adapter that owns the source. A runner without an EventSubscriber answers
 // ErrUnsupportedRunner; the caller checks the capability instead of a runner
 // name.
-func (r *Registry) Subscribe(ctx context.Context, sourceID, sessionID string, opts sessiondata.SubscribeOptions) (sessiondata.Subscription, error) {
+//
+// It is the narrow door: a reader that already knows which session it is
+// watching. Registry.Subscribe is the wide one, for a caller that does not.
+func (r *Registry) SubscribeSession(ctx context.Context, sourceID, sessionID string, opts sessiondata.SubscribeOptions) (sessiondata.Subscription, error) {
 	adapter, err := r.Adapter(sourceID)
 	if err != nil {
 		return sessiondata.Subscription{}, err
@@ -669,10 +672,10 @@ func (r *Registry) Subscribe(ctx context.Context, sourceID, sessionID string, op
 	return subscriber.Subscribe(ctx, sessionID, opts)
 }
 
-// Unsubscribe ends one live subscription through the adapter that owns its
-// source. The subscription id is adapter-owned; an id with no live
+// UnsubscribeSession ends one live subscription through the adapter that owns
+// its source. The subscription id is adapter-owned; an id with no live
 // subscription answers sessiondata.ErrSubscriptionNotFound.
-func (r *Registry) Unsubscribe(ctx context.Context, sourceID string, subscriptionID sessiondata.SubscriptionID) error {
+func (r *Registry) UnsubscribeSession(ctx context.Context, sourceID string, subscriptionID sessiondata.SubscriptionID) error {
 	adapter, err := r.Adapter(sourceID)
 	if err != nil {
 		return err

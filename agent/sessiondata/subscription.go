@@ -230,3 +230,18 @@ func (e TouchMainEvent) Session() string { return e.SessionID }
 func (e TouchMainEvent) Source() Source { return e.From }
 
 func (TouchMainEvent) event() {}
+
+// EventStream is one source-wide subscription: the channel it reads and the
+// identity that ends it.
+//
+// One stream covers every runner. Each event names its own Source and session, so
+// a caller narrows by what it cares about instead of by which subscription it
+// opened -- the alternative is one subscription per session, which a caller that
+// does not know the next session cannot do at all.
+type EventStream struct {
+	ID SubscriptionID
+	// Events closes when the stream ends: a cancelled context, or a source that
+	// stopped pumping. A caller that must not miss an event reads its current
+	// state again before it resubscribes.
+	Events <-chan Event
+}

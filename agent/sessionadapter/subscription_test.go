@@ -47,7 +47,7 @@ func TestRegistrySubscribePassesOptionsAndUnsubscribePassesID(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := sessiondata.SubscribeOptions{Kinds: []sessiondata.EventKind{sessiondata.EventKindCompactionStarted}}
-	sub, err := registry.Subscribe(context.Background(), "codex", "s-1", opts)
+	sub, err := registry.SubscribeSession(context.Background(), "codex", "s-1", opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestRegistrySubscribePassesOptionsAndUnsubscribePassesID(t *testing.T) {
 	if sub.ID != "codex-sub-1" || sub.SessionID != "s-1" || sub.Events != adapter.sub.Events {
 		t.Fatalf("subscription = %+v", sub)
 	}
-	if err := registry.Unsubscribe(context.Background(), "codex", sub.ID); err != nil {
+	if err := registry.UnsubscribeSession(context.Background(), "codex", sub.ID); err != nil {
 		t.Fatal(err)
 	}
 	if adapter.unsubbed != "codex-sub-1" {
@@ -73,10 +73,10 @@ func TestRegistrySubscribeRefusesUnsupportedRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.Subscribe(context.Background(), "dsh", "s-1", sessiondata.SubscribeOptions{}); !errors.Is(err, ErrUnsupportedRunner) {
+	if _, err := registry.SubscribeSession(context.Background(), "dsh", "s-1", sessiondata.SubscribeOptions{}); !errors.Is(err, ErrUnsupportedRunner) {
 		t.Fatalf("subscribe err = %v, want ErrUnsupportedRunner", err)
 	}
-	if err := registry.Unsubscribe(context.Background(), "dsh", "sub-1"); !errors.Is(err, ErrUnsupportedRunner) {
+	if err := registry.UnsubscribeSession(context.Background(), "dsh", "sub-1"); !errors.Is(err, ErrUnsupportedRunner) {
 		t.Fatalf("unsubscribe err = %v, want ErrUnsupportedRunner", err)
 	}
 }
