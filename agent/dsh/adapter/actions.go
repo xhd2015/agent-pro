@@ -170,6 +170,18 @@ func (a *Adapter) InjectMessages(ctx context.Context, sessionID, requestID strin
 // CompactIntoNew asks the daemon to compact a session and seed a new one from
 // the result.
 func (a *Adapter) CompactIntoNew(ctx context.Context, sessionID string) (sessiondata.CompactedSession, error) {
+	if a.opts.CompactIntoNew != nil {
+		id, handled, doorErr := a.opts.CompactIntoNew(strings.TrimSpace(sessionID))
+		if handled {
+			if doorErr != nil {
+				return sessiondata.CompactedSession{}, doorErr
+			}
+			if strings.TrimSpace(id) == "" {
+				return sessiondata.CompactedSession{}, fmt.Errorf("%w: the door reported no session id", sessiondata.ErrCompactUnavailable)
+			}
+			return sessiondata.CompactedSession{SessionID: id}, nil
+		}
+	}
 	client, err := a.webClient()
 	if err != nil {
 		return sessiondata.CompactedSession{}, err

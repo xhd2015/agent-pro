@@ -42,6 +42,9 @@ type Options struct {
 	CreateSession func(dir string) (sessionID string, handled bool, err error)
 	// SetDraft seeds a created session's composer, beside CreateSession.
 	SetDraft func(sessionID, text string) (handled bool, err error)
+	// CompactIntoNew answers a DSH compacted reset with a new session id
+	// without a daemon, on the same per-call terms as CreateSession.
+	CompactIntoNew func(sessionID string) (newSessionID string, handled bool, err error)
 	// DSHEndpoint resolves one DSH source's address, for a caller whose
 	// configuration can refuse to name one. Nil uses the source's own Endpoint.
 	DSHEndpoint func(src sessiondata.Source) (sessiondata.Endpoint, error)
@@ -61,13 +64,14 @@ func Factories(opts ...Options) []sessionadapter.Factory {
 	}
 	return []sessionadapter.Factory{
 		dshadapter.NewFactory(dshadapter.Options{
-			HTTP:          o.HTTP,
-			ListLive:      o.ListDSHLive,
-			DialWebSocket: approvalDialerFor(o.DialWebSocket),
-			CreateSession: o.CreateSession,
-			SetDraft:      o.SetDraft,
-			Endpoint:      o.DSHEndpoint,
-			OpenBrowser:   o.OpenBrowser,
+			HTTP:           o.HTTP,
+			ListLive:       o.ListDSHLive,
+			DialWebSocket:  approvalDialerFor(o.DialWebSocket),
+			CreateSession:  o.CreateSession,
+			SetDraft:       o.SetDraft,
+			CompactIntoNew: o.CompactIntoNew,
+			Endpoint:       o.DSHEndpoint,
+			OpenBrowser:    o.OpenBrowser,
 		}),
 		codexadapter.NewFactory(),
 		grokadapter.NewFactory(),

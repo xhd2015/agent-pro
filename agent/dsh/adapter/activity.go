@@ -70,6 +70,11 @@ type Options struct {
 	// SetDraft seeds the composer of a session created through CreateSession, on
 	// the same terms.
 	SetDraft func(sessionID, text string) (handled bool, err error)
+	// CompactIntoNew answers a compacted reset with a new session id without
+	// the daemon. Nil compacts through this source's own client; a caller that
+	// owns the door (a declared test world) supplies it here on the same
+	// per-call terms as CreateSession.
+	CompactIntoNew func(sessionID string) (newSessionID string, handled bool, err error)
 	// Endpoint resolves this source's address, for a caller whose configuration
 	// can refuse to name one: an embedded backend that is not mounted yet, a row
 	// that points nowhere, a directory that no longer exists. Nil uses the
