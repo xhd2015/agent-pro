@@ -159,6 +159,32 @@ func TestDSHCreateSessionLeavesAStagedPromptAsADraft(t *testing.T) {
 	}
 }
 
+// A caller-owned door opens the session, so the model never reaches
+// session/create: the adapter writes the route itself, and a creation that names
+// a model ends with it in force.
+func TestDSHCreateSessionPinsTheModelAfterACallerOwnedCreation(t *testing.T) {
+	transport := &createTransport{answers: createAnswers()}
+	a := newCreateAdapter(t, transport)
+	a.opts.CreateSession = func(string) (string, bool, error) { return "session-door", true, nil }
+	created, err := a.CreateSession(context.Background(), sessiondata.SessionCreateOptions{
+		Dir: t.TempDir(), Model: &sessiondata.ModelSelection{Provider: "p", Model: "m"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.SessionID != "session-door" {
+		t.Fatalf("created = %+v", created)
+	}
+	at := transport.indexOf("session/selectModel")
+	if at < 0 {
+		t.Fatalf("the route was not written: %v", transport.methods)
+	}
+	request, _ := transport.args[at]["request"].(map[string]any)
+	if request["provider"] != "p" || request["model"] != "m" || request["sessionId"] != "session-door" {
+		t.Fatalf("selectModel args = %+v", transport.args[at])
+	}
+}
+
 // The draft write is also its own verb, for a caller that already holds the
 // session: it is the same composer write a staged creation makes.
 func TestDSHStageSessionDraftWritesTheComposer(t *testing.T) {

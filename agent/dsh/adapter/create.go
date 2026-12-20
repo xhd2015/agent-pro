@@ -75,6 +75,15 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 		}
 		sessionID = strings.TrimSpace(created.SessionID)
 	}
+	if handled && opts.Model != nil {
+		// A caller-owned door opened the session, so the selection never reached
+		// the create call: the route is written here instead. A creation that
+		// names a model ends with that route in force, whichever door ran.
+		if err := a.SetModel(ctx, sessionID, *opts.Model, sessiondata.ModelOptions{}); err != nil {
+			return sessiondata.CreatedSession{}, fmt.Errorf("%w: session %s was created, but its model failed: %v",
+				sessiondata.ErrSessionCreateUnavailable, sessionID, err)
+		}
+	}
 	if preset := strings.TrimSpace(opts.PermissionPreset); preset != "" {
 		if _, err := client.PermissionPresetSet(ctx, sessionID, preset); err != nil {
 			return sessiondata.CreatedSession{}, fmt.Errorf("%w: session %s was created, but its permission failed: %v",
