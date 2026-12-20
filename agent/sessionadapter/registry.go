@@ -13,6 +13,14 @@ import (
 	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
 )
 
+// eventsOf answers one source's fold, for an adapter that subscribes to it.
+func (r *Registry) eventsOf(sourceID string) *consumers.Bus {
+	if r.events == nil {
+		return nil
+	}
+	return r.events(sourceID)
+}
+
 // ConsumerProvider is the optional half a runner factory implements to hand the
 // registry the folds that runner's sources need. The set is owned by the runner
 // package, never by a caller: eluc registers no runner-specific fold.
@@ -61,6 +69,11 @@ type Options struct {
 	// already holds. A scan reads through it so no row can turn into a log read.
 	// Empty makes an adapter answer Facts from Fold, which syncs.
 	PeekFold FoldFunc
+	// EventSource is the fold an adapter's subscriptions report from, addressed by
+	// source id. The caller owns it for the same reason it owns SessionLister:
+	// one bus per home, so a subscription and a read cannot disagree about what
+	// happened.
+	EventSource func(sourceID string) *consumers.Bus
 	// SessionLister is the directory reader adapters answer Recent through,
 	// addressed by source id. The caller owns it because the same driver serves
 	// its board listing: handing it here keeps one cache per home instead of one
@@ -100,6 +113,7 @@ type Registry struct {
 	peekFold  FoldFunc
 	setTitle  TitleWriterFunc
 	lister    func(sourceID string) (sessionstore.Source, bool)
+	events    func(sourceID string) *consumers.Bus
 
 	consumerSets    map[string][]consumers.Consumer
 	legacyConsumers map[string][]string
@@ -119,6 +133,7 @@ func New(opts Options) (*Registry, error) {
 		fold:      opts.Fold,
 		peekFold:  opts.PeekFold,
 		lister:    opts.SessionLister,
+		events:    opts.EventSource,
 		setTitle:  opts.SetTitle,
 		warmer:    sessiontranscript.NewWarmer(opts.Warm),
 	}
@@ -230,6 +245,11 @@ func (r *Registry) Adapter(sourceID string) (Adapter, error) {
 	if r.peekFold != nil {
 		if setter, ok := adapter.(peekFoldSetter); ok {
 			setter.SetPeekFold(r.peekFold)
+		}
+	}
+	if setter, ok := adapter.(eventSourceSetter); ok {
+		if bus := r.eventsOf(src.ID); bus != nil {
+			setter.SetEventSource(bus)
 		}
 	}
 	if r.lister != nil {

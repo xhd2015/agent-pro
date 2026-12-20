@@ -109,6 +109,9 @@ func Defaults() []Consumer {
 		Model(),
 		SessionStats(),
 		Inbox(),
+		// The published watermark. It folds nothing; it is the state that keeps a
+		// rebuild from republishing every turn ending in a log.
+		settleWatch{},
 	}
 }
 

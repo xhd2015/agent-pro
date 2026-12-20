@@ -325,13 +325,15 @@ func TestCapabilitiesArePerRunner(t *testing.T) {
 	if !codex.Command || codex.Swap {
 		t.Fatalf("codex advertises a write this build cannot do: %+v", codex)
 	}
-	// Live session events are the Codex adapter's EventSubscriber; DSH keeps its
-	// state in its own log and has no live event stream.
+	// Live session events: Codex's app-server notifications, and DSH's own fold.
+	// The two share the capability because they answer the same question; the
+	// difference is where the change comes from, which is the adapter's business
+	// and not the table's.
 	if !codex.Subscribe {
 		t.Fatalf("codex lost its live event subscription capability: %+v", codex)
 	}
-	if dsh.Subscribe {
-		t.Fatalf("dsh advertises a live event subscription it does not implement: %+v", dsh)
+	if !dsh.Subscribe {
+		t.Fatalf("dsh lost its live event subscription capability: %+v", dsh)
 	}
 	// Both runners can answer a compaction fold's summary text through their
 	// adapter: DSH through its daemon RPC, Codex from the rollout it recorded.

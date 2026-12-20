@@ -677,7 +677,9 @@ func TestNewValidatesConsumers(t *testing.T) {
 	if _, err := New(nil, Options{}); err == nil {
 		t.Fatalf("nil store accepted")
 	}
-	if got := Defaults(); len(got) != 7 {
+	// Eight: the seven that fold a runner's facts, plus settleWatch, whose state
+	// is the published-turn-ending watermark rather than a fact.
+	if got := Defaults(); len(got) != 8 {
 		t.Fatalf("defaults = %d consumers", len(got))
 	}
 }

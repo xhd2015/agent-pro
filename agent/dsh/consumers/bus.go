@@ -224,6 +224,8 @@ type Bus struct {
 	locks sync.Map // session ID -> *sync.Mutex
 	sem   chan struct{}
 
+	watchMu  sync.Mutex
+	watch    func(Change)
 	counters counters
 }
 
@@ -534,7 +536,9 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 		if rec != nil {
 			b.counters.resets.Add(1)
 		}
-		rec = newRecord(id, ref, b.consumers)
+		next := newRecord(id, ref, b.consumers)
+		carrySettleWatermark(rec, next)
+		rec = next
 	}
 	if rec.ensure(b.consumers) {
 		b.counters.resets.Add(1)
@@ -584,7 +588,9 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 			reset = true
 			// A different artifact now occupies the path: its rows are a
 			// different stream, so every consumer restarts.
-			rec = newRecord(id, batch.Ref, b.consumers)
+			next := newRecord(id, batch.Ref, b.consumers)
+			carrySettleWatermark(rec, next)
+			rec = next
 			b.counters.resets.Add(1)
 			continue
 		}
@@ -601,7 +607,9 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 						fmt.Errorf("consumers: session %s: event %d where %d was expected", id, got, want)
 				}
 				resynced, reset = true, true
-				rec = newRecord(id, batch.Ref, b.consumers)
+				next := newRecord(id, batch.Ref, b.consumers)
+				carrySettleWatermark(rec, next)
+				rec = next
 				b.counters.resets.Add(1)
 				continue
 			}
@@ -646,6 +654,9 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 		// memory and the next process pays for a re-read.
 		_ = b.cache.save(rec)
 	}
+	// Reported after the save: the watermark that keeps this ending from being
+	// reported twice has to be on disk before the event leaves.
+	b.publishSettled(rec, reset || resynced)
 	b.remember(id, rec)
 	b.counters.bytesRead.Add(readBytes)
 	b.counters.events.Add(folded + skipped)

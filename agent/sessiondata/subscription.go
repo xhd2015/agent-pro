@@ -18,6 +18,27 @@ const (
 	// EventKindCompactionFailed reports that a compaction attempt failed or was
 	// interrupted before producing its replacement.
 	EventKindCompactionFailed EventKind = "compaction.failed"
+
+	// EventKindTurnSettled reports that a session's turn closed.
+	//
+	// It is the session's own fact, not the board's. A board decides a session
+	// settled by its bucket moving, which is the reader's attention; a turn
+	// ending is what happened. A trigger decides on this one, so it needs no
+	// card, no title and no liveness mark beside it -- which is what lets it be
+	// pushed instead of derived from a scan.
+	//
+	// A compaction turn does not produce one: compaction closes an item inside a
+	// turn the session keeps running, so reporting it as settled would start a
+	// decision for a round that has not finished.
+	EventKindTurnSettled EventKind = "turn.settled"
+
+	// EventKindTouchMain reports that a session wrote to its main checkout.
+	//
+	// It is the fact the touch guard protects: a turn that wrote to the main
+	// worktree rather than a session checkout is one a reader may want to stop
+	// and look at. The event carries the writes so a caller decides without
+	// re-reading the log.
+	EventKindTouchMain EventKind = "touch.main"
 )
 
 // SubscriptionID names one live subscription, used by Unsubscribe.
@@ -127,3 +148,54 @@ var (
 	// never belonged to this runner.
 	ErrSubscriptionNotFound = errors.New("sessiondata: subscription not found")
 )
+
+// TurnSettledEvent reports one closed turn.
+type TurnSettledEvent struct {
+	SessionID string
+	TurnID    string
+	// Outcome is the runner's own ending word: completed, aborted, interrupted,
+	// max-tokens. Empty means the log recorded an end without a cause, which is
+	// not the same as a successful one.
+	Outcome string
+	// Paused says the turn was suspended rather than stopped. It is separate
+	// from Outcome because the ending really was aborted -- what aborted it is a
+	// different fact, and folding the two into one word would make every reader
+	// that switches on Outcome grow a case.
+	Paused bool
+	// AtMs is the time on the row that closed the turn, in Unix milliseconds --
+	// never the time this process noticed it.
+	//
+	// A subscriber compares it against its own start to reject a replay, and
+	// comparing a receive time against a start time would let every replay
+	// through. Zero means the row carried no time, which a subscriber must treat
+	// as unknown rather than as the epoch.
+	AtMs int64
+}
+
+// Kind names the event kind.
+func (e TurnSettledEvent) Kind() EventKind { return EventKindTurnSettled }
+
+// Session names the session the event is about.
+func (e TurnSettledEvent) Session() string { return e.SessionID }
+
+func (TurnSettledEvent) event() {}
+
+// TouchMainEvent reports one turn's writes to the session's main checkout.
+type TouchMainEvent struct {
+	SessionID string
+	Turn      int64
+	// Writes are the paths the turn wrote, as the runner's own fold recorded
+	// them. They are carried rather than looked up so a caller decides without
+	// re-reading the log.
+	Writes []string
+	// AtMs is the time on the row that recorded the write, in Unix milliseconds.
+	AtMs int64
+}
+
+// Kind names the event kind.
+func (e TouchMainEvent) Kind() EventKind { return EventKindTouchMain }
+
+// Session names the session the event is about.
+func (e TouchMainEvent) Session() string { return e.SessionID }
+
+func (TouchMainEvent) event() {}

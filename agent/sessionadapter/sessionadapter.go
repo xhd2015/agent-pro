@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionstats"
 	"github.com/xhd2015/agent-pro/agent/sessionstore"
@@ -742,6 +743,14 @@ type TitleWriter interface {
 // protocol (Codex's app-server) installs none and answers the capability
 // itself.
 type TitleWriterFunc func(ctx context.Context, src sessiondata.Source, sessionID, title string) error
+
+// eventSourceSetter is the optional half an adapter implements to read the fold
+// its subscriptions report from. The source is the registry's, because the same
+// bus is what every read of that home already goes through: a second one would
+// fold the log twice.
+type eventSourceSetter interface {
+	SetEventSource(source *consumers.Bus)
+}
 
 // sessionListerSetter is the optional half a concrete adapter implements to list
 // its directory: the registry owns the driver, so it hands it in rather than

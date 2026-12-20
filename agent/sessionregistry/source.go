@@ -254,7 +254,10 @@ func (c Capabilities) WithSessionCreationCapabilities(create sessionadapter.Sess
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {
 	case sessionactivity.RunnerDSH:
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, PermissionPreset: true, Questions: true, CompactionSummary: true}
+		// Subscribe is DSH's fold, not a socket: the adapter rides the bus its
+		// own sources already feed, so a subscription answers with no daemon
+		// running.
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, PermissionPreset: true, Questions: true, CompactionSummary: true, Subscribe: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a

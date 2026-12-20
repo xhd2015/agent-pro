@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/dsh/folds"
@@ -37,8 +38,16 @@ type Adapter struct {
 	// it, because the same driver answers List and the board: one construction,
 	// one cache, and no second walk of a home from here.
 	lister sessionstore.Source
-	stores storeCache
-	facts  factsMemo
+	// events is the fold subscriptions read from, and the fields below are the
+	// subscriptions it feeds. One bus listener serves all of them.
+	events               *consumers.Bus
+	subMu                sync.Mutex
+	subscriptions        map[sessiondata.SubscriptionID]*dshSubscription
+	nextSubID            int64
+	subscriptionsStarted atomic.Bool
+	stopWatch            func()
+	stores               storeCache
+	facts                factsMemo
 
 	opts Options
 

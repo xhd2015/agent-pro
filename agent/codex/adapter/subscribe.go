@@ -261,6 +261,19 @@ type codexErrorNotification struct {
 	Error     codexTurnError `json:"error"`
 }
 
+// settledTurnAtMs is when a turn ended, in Unix milliseconds.
+//
+// The app-server reports completion in seconds; a row's own time is what a
+// subscription compares against its start, so this converts rather than stamping
+// the receive time. Zero means the notification carried none, and an event
+// without a time cannot be placed against a subscription.
+func settledTurnAtMs(completedAt *int64) int64 {
+	if completedAt != nil && *completedAt > 0 {
+		return *completedAt * 1000
+	}
+	return 0
+}
+
 // handleNotification translates one app-server notification into neutral
 // events. It reports whether the watcher should stop because no subscriber is
 // left to receive anything.
@@ -316,10 +329,23 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 		a.subMu.Lock()
 		defer a.subMu.Unlock()
 		attempt, tracked := w.attempts[turnID]
+		delete(w.attempts, turnID)
+		// A turn ending is a fact on its own, whether or not this turn was a
+		// compaction. A compaction is not one for a trigger: it closes an item
+		// inside a turn the session keeps running, so reporting it as settled
+		// would start a decision for a round that has not finished. That is why
+		// the settled event and the compaction events are exclusive here.
 		if !tracked {
+			if at := settledTurnAtMs(p.Turn.CompletedAt); at > 0 {
+				return a.emitLocked(w, sessiondata.TurnSettledEvent{
+					SessionID: w.sessionID,
+					TurnID:    turnID,
+					Outcome:   status,
+					AtMs:      at,
+				})
+			}
 			return false
 		}
-		delete(w.attempts, turnID)
 		switch status {
 		case "completed":
 			return a.emitLocked(w, sessiondata.CompactionCompletedEvent{
