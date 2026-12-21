@@ -16,6 +16,21 @@ type Runner struct {
 	// ConfigHome is the runner's own data directory (the Codex home), which the
 	// liveness scan needs to recognise session paths outside the standard one.
 	ConfigHome string
-	// Match reports whether a command line is this runner's interactive CLI.
+	// Match reports whether a command line is this runner's interactive CLI. It
+	// is both the liveness scan's filter and the "agent" role in an owner tree.
 	Match func(cmd string) bool
+	// DaemonMatch reports whether a command line is this runner's own service
+	// process (the "daemon" role). Nil for a runner with no service of its own.
+	DaemonMatch func(cmd string) bool
+	// ToolBinaries are extra program names a tree labels "tool" beside the shell
+	// and interpreter names every tree carries.
+	ToolBinaries []string
+	// Candidates answers which terminal tabs hold the session, from the runner's
+	// own terminal probes. Nil, or a false answer, leaves the tree to name the
+	// terminal alone.
+	Candidates func(sessionID string, procs []Proc, p Probes) ([]Candidate, bool)
+	// Facts fills the runner's own fields of a holder after the generic
+	// classification: a runner with a service says whether that service hosts the
+	// session. Nil for a runner with nothing to add.
+	Facts func(h *Holder)
 }

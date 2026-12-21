@@ -7,20 +7,14 @@ import (
 	"strconv"
 	"strings"
 
+	tui "github.com/xhd2015/agent-pro/pkgs/agentui/tui"
 	"github.com/xhd2015/agent-pro/pkgs/procresolve"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/shell/iterm2"
 )
 
 // FocusCandidate is one iTerm2 tab that hosts the Codex session.
 // Order is the stable 0-based --index order.
-type FocusCandidate struct {
-	WindowID    string
-	WindowTitle string
-	TabIndex    int
-	SessionID   string // iTerm session id
-	TTY         string
-	PID         int
-}
+type FocusCandidate = tui.Candidate
 
 // FocusOpts drives DiscoverFocusHosting. Nil hooks use production probes.
 type FocusOpts struct {
