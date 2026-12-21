@@ -131,6 +131,11 @@ type Capabilities struct {
 	// session's own. It is a capability of the runner's gear, not of eluc: a
 	// runner whose permission is fixed for the session has nothing to lend.
 	PermissionPreset bool
+	// Permission reports whether a session's permission gear can be read and
+	// changed through the adapter (PermissionReader and PermissionWriter).
+	// It is separate from PermissionPreset: that bit is the one-send borrow
+	// window, while this one describes the session's own gear.
+	Permission bool
 	// Subscribe reports whether this runner implements EventSubscriber and can
 	// push live session events (Codex only today; DSH and Grok keep their state
 	// in their own logs and have no live event stream).
@@ -228,6 +233,15 @@ func (c Capabilities) WithApprovalCapabilities(a sessionadapter.ApprovalCapabili
 	return c
 }
 
+// WithPermissionCapabilities overlays the session gear capability one adapter's
+// interface set answers, on the same terms as the overlays above: both halves
+// are required, because an edit control drawn on a read-only bit would offer a
+// change that cannot land.
+func (c Capabilities) WithPermissionCapabilities(p sessionadapter.PermissionCapabilities) Capabilities {
+	c.Permission = p.Read && p.Write
+	return c
+}
+
 // WithCommandCapabilities overlays the command capabilities one adapter's
 // interface set answers, on the same terms as the overlays above: the static
 // table is the fallback for a runner with no adapter in hand, and an adapter's
@@ -289,7 +303,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// own sources already feed, so a subscription answers with no daemon
 		// running. The session actions are the adapter's interfaces too: archive,
 		// fork, edit, inject, compact and the model route read.
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, PermissionPreset: true, Questions: true, CompactionSummary: true, Subscribe: true, Archive: true, Fork: true, Edit: true, Inject: true, Compact: true, SessionModel: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, Permission: true, PermissionPreset: true, Questions: true, CompactionSummary: true, Subscribe: true, Archive: true, Fork: true, Edit: true, Inject: true, Compact: true, SessionModel: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a

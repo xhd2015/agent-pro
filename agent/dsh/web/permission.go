@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -27,11 +28,26 @@ func (c Client) PermissionPresetSet(ctx context.Context, sessionID, preset strin
 		CurrentValue string `json:"currentValue"`
 	}
 	err := c.rpc(ctx, "permissionPresets/set", request, &answer)
-	if err != nil && strings.Contains(err.Error(), `missing "request"`) {
+	if permissionNeedsRequestEnvelope(err) {
 		err = c.rpc(ctx, "permissionPresets/set", map[string]any{"request": request}, &answer)
 	}
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(answer.CurrentValue), nil
+}
+
+// permissionNeedsRequestEnvelope reports the newer gateway's refusal of the
+// flat request shape. RPCError deliberately keeps its server message out of
+// Error(), so the message is checked on the typed error as well as on a plain
+// transport message.
+func permissionNeedsRequestEnvelope(err error) bool {
+	if err == nil {
+		return false
+	}
+	if strings.Contains(err.Error(), `missing "request"`) {
+		return true
+	}
+	var rpcErr *RPCError
+	return errors.As(err, &rpcErr) && strings.Contains(rpcErr.Message, `missing "request"`)
 }

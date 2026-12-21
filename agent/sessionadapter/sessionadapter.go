@@ -379,6 +379,53 @@ func ApprovalCapabilitiesOf(adapter Adapter) ApprovalCapabilities {
 	return caps
 }
 
+// PermissionReader is the gear-reading capability: the permission preset a
+// session runs under and the presets its runner offers.
+//
+// It is separate from FactsReader because the read may be more than a fold
+// snapshot: a runner can read a durable record alongside its log, or a live
+// service. A reader must not start a service or write anything; when its
+// record has not caught up it answers Pending rather than a guessed Current.
+type PermissionReader interface {
+	Permission(ctx context.Context, sessionID string) (sessiondata.PermissionRead, error)
+}
+
+// PermissionWriter is the gear-changing capability: set one session to a
+// preset the runner offered.
+//
+// The returned string is the value the runner reports or accepted after the
+// write. A runner whose change applies to subsequent turns returns the value
+// it accepted and lets the next Permission read report when it is in force.
+// An unknown preset is ErrPermissionPresetUnknown; a write refused for the
+// moment (a service that is not there, a session mid-turn) is
+// ErrPermissionUnavailable, never a silent downgrade.
+type PermissionWriter interface {
+	SetPermission(ctx context.Context, sessionID, preset string, opts sessiondata.PermissionOptions) (string, error)
+}
+
+// PermissionCapabilities is the static permission capability set of one
+// adapter, derived from the interfaces it implements.
+type PermissionCapabilities struct {
+	// Read reports PermissionReader: a session's gear and offered presets can
+	// be read.
+	Read bool
+	// Write reports PermissionWriter: a session's gear can be changed.
+	Write bool
+}
+
+// PermissionCapabilitiesOf answers which permission capabilities an adapter
+// implements.
+//
+// The two halves are separate: a runner may be able to read its gear before it
+// has a route to change it, and a caller that drew edit controls on the read
+// bit alone would offer an action that cannot land.
+func PermissionCapabilitiesOf(adapter Adapter) PermissionCapabilities {
+	var caps PermissionCapabilities
+	_, caps.Read = adapter.(PermissionReader)
+	_, caps.Write = adapter.(PermissionWriter)
+	return caps
+}
+
 // ModelCatalogReader is the model-listing capability: the models this agent
 // runner can drive, in its own providers and effort levels.
 //
