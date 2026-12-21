@@ -1,13 +1,12 @@
 package sessions
 
 import (
-	"errors"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	tui "github.com/xhd2015/agent-pro/pkgs/agentui/tui"
 	"github.com/xhd2015/agent-pro/pkgs/procresolve"
 )
 
@@ -18,35 +17,37 @@ import (
 // into "nothing is running" reports a working turn as a dead one, and a dead
 // turn is exactly what a reader acts on: it starts another run, or calls the
 // session finished.
-var ErrLivenessUnavailable = errors.New("codex liveness: process table is unavailable")
+var ErrLivenessUnavailable = tui.ErrLivenessUnavailable
 
 // LivePID is one live process holding a session's files open.
-type LivePID struct {
-	PID  int
-	Name string
-	Cmd  string
-}
+type LivePID = tui.LivePID
+
+// LiveHit is one Codex session a live process is working.
+type LiveHit = tui.LiveHit
 
 // LiveOptions injects process listing and open-file probes for tests.
 //
 // A nil ListProcs uses the live process table; a nil Lsof uses one bulk lsof for
 // every codex runner. Injecting Lsof per pid keeps a fake's answers per pid,
 // which is what a test about one process needs.
-type LiveOptions struct {
-	ListProcs func() []procresolve.Proc
-	Lsof      func(int) []string
+type LiveOptions = tui.LiveOptions
+
+// codexLivenessRunner is this runner's answer to the shared liveness scan: the
+// interactive codex CLI, and the "codex" path kind under one Codex directory.
+func codexLivenessRunner(home string) tui.Runner {
+	return tui.Runner{
+		Kind:           "codex",
+		TerminalRunner: "codex-tty",
+		ConfigHome:     home,
+		Match:          procresolve.IsCodexRunner,
+	}
 }
 
-// LiveHit is one Codex session a live process is working.
-type LiveHit struct {
-	// SessionID is the session the open files name, lowercased.
-	SessionID string
-	// PIDs are the runner processes holding it, ascending.
-	PIDs []int
-	// Path is the first open file that named the session: the rollout while a
-	// turn writes it, or the thread-writer lock, which exists from the moment
-	// the session starts and often before the rollout does.
-	Path string
+func liveOptionsOf(opts *LiveOptions) tui.LiveOptions {
+	if opts == nil {
+		return tui.LiveOptions{}
+	}
+	return tui.LiveOptions{ListProcs: opts.ListProcs, Lsof: opts.Lsof}
 }
 
 // LiveHits answers which sessions of one Codex directory a live process holds
@@ -146,30 +147,7 @@ func LivePIDsForSessionIn(home, sessionID string, opts *LiveOptions) ([]LivePID,
 // files", while the counts say whether such a holder is a shared Codex server
 // that one session must not kill.
 func livePIDsAndCountsForSessionIn(home, sessionID string, opts *LiveOptions) ([]LivePID, map[int]int, error) {
-	want := strings.ToLower(strings.TrimSpace(sessionID))
-	if want == "" {
-		return nil, nil, nil
-	}
-	hits, procs, err := scanLiveSessions(home, opts)
-	if err != nil {
-		return nil, nil, err
-	}
-	counts := make(map[int]int)
-	var out []LivePID
-	for _, hit := range hits {
-		for _, pid := range hit.PIDs {
-			counts[pid]++
-		}
-		if hit.SessionID != want {
-			continue
-		}
-		out = make([]LivePID, 0, len(hit.PIDs))
-		for _, pid := range hit.PIDs {
-			p := procs[pid]
-			out = append(out, LivePID{PID: pid, Name: argv0Base(p.Cmd), Cmd: p.Cmd})
-		}
-	}
-	return out, counts, nil
+	return tui.LivePIDs(codexLivenessRunner(home), sessionID, liveOptionsOf(opts))
 }
 
 // scanLiveSessions is the one scan: live codex runners, their open files, and
@@ -179,93 +157,7 @@ func livePIDsAndCountsForSessionIn(home, sessionID string, opts *LiveOptions) ([
 // pid holds a session needs the command line and a second listing could answer
 // about a machine that has moved on.
 func scanLiveSessions(home string, opts *LiveOptions) ([]LiveHit, map[int]procresolve.Proc, error) {
-	listProcs := procresolve.ListLiveProcs
-	var lsof func(int) []string
-	realTable := true
-	if opts != nil {
-		if opts.ListProcs != nil {
-			listProcs = opts.ListProcs
-			realTable = false
-		}
-		lsof = opts.Lsof
-	}
-	procs := listProcs()
-	if len(procs) == 0 && realTable {
-		// ps always reports at least itself, so an empty table from the live
-		// probe is a failure, not a quiet machine. An injected list is a
-		// caller's declared world, where zero processes is a fact it may state.
-		return nil, nil, ErrLivenessUnavailable
-	}
-	byPID := make(map[int]procresolve.Proc, len(procs))
-	var runners []int
-	for _, p := range procs {
-		if !procresolve.IsCodexRunner(p.Cmd) {
-			continue
-		}
-		byPID[p.PID] = p
-		runners = append(runners, p.PID)
-	}
-	if len(runners) == 0 {
-		// No codex runner on this machine is a real answer, and an empty one.
-		return nil, byPID, nil
-	}
-	var files map[int][]string
-	if lsof != nil {
-		files = make(map[int][]string, len(runners))
-		for _, pid := range runners {
-			if paths := lsof(pid); len(paths) > 0 {
-				files[pid] = paths
-			}
-		}
-	} else {
-		files = procresolve.LiveLsofMany(runners)
-	}
-
-	byID := make(map[string]*LiveHit, len(runners))
-	var order []string
-	for _, pid := range runners {
-		for _, path := range files[pid] {
-			kind, id, ok := procresolve.ParseSessionFromPathIn(home, path)
-			if !ok || kind != "codex" || id == "" {
-				continue
-			}
-			hit, seen := byID[id]
-			if !seen {
-				hit = &LiveHit{SessionID: id, Path: path}
-				byID[id] = hit
-				order = append(order, id)
-			}
-			if !hasPID(hit.PIDs, pid) {
-				hit.PIDs = append(hit.PIDs, pid)
-			}
-		}
-	}
-	out := make([]LiveHit, 0, len(order))
-	for _, id := range order {
-		hit := byID[id]
-		sort.Ints(hit.PIDs)
-		out = append(out, *hit)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].SessionID < out[j].SessionID })
-	return out, byPID, nil
-}
-
-func hasPID(pids []int, pid int) bool {
-	for _, p := range pids {
-		if p == pid {
-			return true
-		}
-	}
-	return false
-}
-
-// argv0Base is the program name an open-file report names a pid by.
-func argv0Base(cmd string) string {
-	fields := strings.Fields(cmd)
-	if len(fields) == 0 {
-		return ""
-	}
-	return filepath.Base(fields[0])
+	return tui.ScanLive(codexLivenessRunner(home), liveOptionsOf(opts))
 }
 
 // ThreadWriterLockPath is the write lease Codex holds for one thread.
