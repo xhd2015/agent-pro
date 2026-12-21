@@ -36,12 +36,14 @@ type Snapshot struct {
 	Model     string `json:"model,omitempty"`
 	UpdatedAt int64  `json:"updated_at,omitempty"`
 	// LastEventAt is the newest event row's own time, in Unix milliseconds, as
-	// the fold read it.
+	// the same Activity read that produced this Snapshot read it. It is not
+	// copied from a peeking fold or a second reader: the verdict and its newest
+	// event clock come from one log read.
 	//
 	// It is the clock a human decision is compared against, and it is not the same
 	// quantity as UpdatedAt: UpdatedAt travels with the artifact (its last write),
 	// so a rewrite or a touch moves it without anything having happened in the
-	// session. Zero means the fold has not seen a row -- "unknown", not "epoch".
+	// session. Zero means no event row was read -- "unknown", not "epoch".
 	LastEventAt int64  `json:"last_event_at,omitempty"`
 	Outcome     string `json:"outcome,omitempty"`
 	// LiveStale marks a phase read from a log whose open turn is newer than the

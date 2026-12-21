@@ -282,3 +282,94 @@ func TestLiveSessionsReportsDaemonAndWriterButNotService(t *testing.T) {
 		t.Fatalf("%v, want the daemon's running session and the TUI's writer", named)
 	}
 }
+
+// The newest event row's own time is the tail's answer while a turn runs; it
+// must not be taken from a stale peek fold that a scan happened to read first.
+func TestTailClockIsLastEventAtWhileRunning(t *testing.T) {
+	home := t.TempDir()
+	const id = "session-tail-last-event"
+	writeDSHLog(t, home, id,
+		`{"type":"turn/start","seq":0,"time":100,"data":{"turn":1}}`,
+		`{"type":"tool/call","seq":1,"time":200,"data":{"turn":1,"step":1,"callId":"c1","name":"bash","arguments":"{}"}}`,
+	)
+	status := &statusTransport{running: map[string]bool{id: true}}
+	adapter := activityAdapter(t, home, status, nil, consumers.OutcomeState{Running: true, Turn: 1})
+	adapter.SetPeekFold(func(sessiondata.Source, string) (sessiondata.FoldSnapshot, bool) {
+		return sessiondata.FoldSnapshot{
+			CaughtUp: true, Fresh: true, LastEventAt: 50, ModifiedAt: 50,
+		}, true
+	})
+
+	snap, err := adapter.Activity(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.LastEventAt != 200 {
+		t.Fatalf("LastEventAt = %d, want the tail's newest row time 200 (not the peek fold's 50)", snap.LastEventAt)
+	}
+}
+
+// A settled verdict carries the event clock from the same fold snapshot that
+// produced its outcome, never from the peek fold's older record.
+func TestSettledVerdictCarriesTheSameFoldClockNotPeek(t *testing.T) {
+	home := t.TempDir()
+	const id = "session-settled-last-event"
+	writeDSHLog(t, home, id,
+		`{"type":"turn/start","seq":0,"time":100,"data":{"turn":1}}`,
+		`{"type":"turn/end","seq":1,"time":300,"data":{"turn":1,"reason":{"kind":"completed"}}}`,
+	)
+	status := &statusTransport{running: map[string]bool{}}
+	adapter := activityAdapter(t, home, status, nil, consumers.OutcomeState{Last: "completed", Turns: 1})
+	encoded, err := json.Marshal(consumers.OutcomeState{Last: "completed", Turns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter.SetFold(func(sessiondata.Source, string) (sessiondata.FoldSnapshot, bool) {
+		return sessiondata.FoldSnapshot{
+			CaughtUp: true, Fresh: true, LastEventAt: 300, ModifiedAt: 300,
+			Values: map[string]json.RawMessage{consumers.OutcomeID: encoded},
+		}, true
+	})
+	adapter.SetPeekFold(func(sessiondata.Source, string) (sessiondata.FoldSnapshot, bool) {
+		return sessiondata.FoldSnapshot{
+			CaughtUp: true, Fresh: true, LastEventAt: 50, ModifiedAt: 50,
+		}, true
+	})
+
+	snap, err := adapter.Activity(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind != sessionactivity.Idle {
+		t.Fatalf("kind = %q, want idle", snap.Kind)
+	}
+	if snap.LastEventAt != 300 {
+		t.Fatalf("LastEventAt = %d, want the verdict fold's newest row time 300 (not the peek fold's 50)", snap.LastEventAt)
+	}
+}
+
+// An unanswered probe read no event row, so its clock is unknown (0), not a
+// value borrowed from another reader's cached fold.
+func TestUnansweredSnapshotDoesNotInventLastEventAt(t *testing.T) {
+	home := t.TempDir()
+	const id = "session-unanswered-last-event"
+	openTurnLog(t, home, id)
+	status := &statusTransport{refuse: true}
+	adapter := activityAdapter(t, home, status, nil, consumers.OutcomeState{Running: true, Turn: 1})
+	adapter.SetPeekFold(func(sessiondata.Source, string) (sessiondata.FoldSnapshot, bool) {
+		return sessiondata.FoldSnapshot{
+			CaughtUp: true, Fresh: true, LastEventAt: 50, ModifiedAt: 50,
+		}, true
+	})
+
+	snap, err := adapter.Activity(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap.Unanswered {
+		t.Fatalf("%+v, want an unanswered snapshot", snap)
+	}
+	if snap.LastEventAt != 0 {
+		t.Fatalf("LastEventAt = %d, want unknown (0) on an unanswered read", snap.LastEventAt)
+	}
+}

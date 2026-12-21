@@ -107,7 +107,9 @@ func dshPhase(sessionID string, src dshSources, look Lookup) (Snapshot, error) {
 		// "not running" answer is how accepting a prompt read as a finished
 		// round.
 		if !look.At.IsZero() && out.Modified.After(look.At) {
-			return pendingSnapshot(src.home, sessionID, DetailLogAhead), nil
+			pending := pendingSnapshot(src.home, sessionID, DetailLogAhead)
+			pending.LastEventAt = out.LastEventAt
+			return pending, nil
 		}
 		if out.Running {
 			return openTurnSnapshot(sessionID, src, look, out), nil
@@ -142,7 +144,9 @@ func dshTailSnapshot(home, sessionID string, look Lookup) (Snapshot, error) {
 func openTurnSnapshot(sessionID string, src dshSources, look Lookup, out DurableOutcome) Snapshot {
 	held, known := pickWriter(src.home, sessionID, src.writers)
 	if !known {
-		return pendingSnapshot(src.home, sessionID, DetailWriterUnknown)
+		pending := pendingSnapshot(src.home, sessionID, DetailWriterUnknown)
+		pending.LastEventAt = out.LastEventAt
+		return pending
 	}
 	if held {
 		// A live writer outside the registry: the turn runs, and the tail still
@@ -156,12 +160,13 @@ func openTurnSnapshot(sessionID string, src dshSources, look Lookup, out Durable
 	// Nobody is writing a turn that never ended: the process that ran it is gone
 	// and the turn will never close. That is a killed turn, not idle.
 	snap := Snapshot{
-		Runner:    RunnerDSH,
-		SessionID: sessionID,
-		Home:      src.home,
-		Kind:      ErrorKind,
-		Detail:    DetailInterrupted,
-		Outcome:   consumers.OutcomeInterrupted,
+		Runner:      RunnerDSH,
+		SessionID:   sessionID,
+		Home:        src.home,
+		Kind:        ErrorKind,
+		Detail:      DetailInterrupted,
+		Outcome:     consumers.OutcomeInterrupted,
+		LastEventAt: out.LastEventAt,
 	}
 	return withHeader(snap, src.home, sessionID)
 }
@@ -171,7 +176,13 @@ func openTurnSnapshot(sessionID string, src dshSources, look Lookup, out Durable
 // says. The mapping mirrors the tail classifier, so a turn closed as
 // interrupted or aborted still reads as a failure after the process is gone.
 func settledSnapshot(home, sessionID string, out DurableOutcome) Snapshot {
-	snap := Snapshot{Runner: RunnerDSH, SessionID: sessionID, Home: home, Outcome: out.Last}
+	snap := Snapshot{
+		Runner:      RunnerDSH,
+		SessionID:   sessionID,
+		Home:        home,
+		Outcome:     out.Last,
+		LastEventAt: out.LastEventAt,
+	}
 	// A suspended turn is the one aborted ending that is not a failure of the
 	// session: nothing went wrong, somebody stopped the stream and can continue
 	// the same conversation. Answering Aborted here made this reader disagree

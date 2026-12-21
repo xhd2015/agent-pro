@@ -306,21 +306,6 @@ func (a *Adapter) readActivity(ctx context.Context, sessionID string) (sessionac
 	if haveFacts {
 		snap.Facts = &facts
 	}
-	// The newest event row's own time is the fold's answer, and a phase decided
-	// from the fold's ending (a settled turn, an interrupted one) does not carry
-	// it. Filling it here is what keeps one clock for one log: a caller comparing
-	// a human decision against "when did anything last happen" must not be told
-	// zero because the phase happened to come from the ending rather than the
-	// tail.
-	if snap.LastEventAt == 0 {
-		if haveFacts && facts.LastEventAt > 0 {
-			snap.LastEventAt = facts.LastEventAt
-		} else if a.fold != nil {
-			if folded, ok := a.fold(a.src, sessionID); ok && folded.LastEventAt > 0 {
-				snap.LastEventAt = folded.LastEventAt
-			}
-		}
-	}
 	return snap, nil
 }
 
@@ -340,9 +325,10 @@ func (a *Adapter) durableOutcome(home, sessionID string) sessionactivity.Durable
 		return sessionactivity.DurableOutcome{}
 	}
 	out := sessionactivity.DurableOutcome{
-		Known:    true,
-		Current:  folded.Fresh,
-		Modified: time.UnixMilli(folded.ModifiedAt),
+		Known:       true,
+		Current:     folded.Fresh,
+		Modified:    time.UnixMilli(folded.ModifiedAt),
+		LastEventAt: folded.LastEventAt,
 	}
 	// One consumer's state, not the whole projection: the activity read asks this
 	// for every row of every scan, and decoding the other eleven consumers to

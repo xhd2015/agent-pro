@@ -41,6 +41,10 @@ type DurableOutcome struct {
 	// Turns is how many turns closed. It makes "the fold saw the end of the
 	// turn the answer was about" a comparison rather than a guess.
 	Turns int64
+	// LastEventAt is the newest event row's own time in Unix milliseconds, from
+	// this same fold snapshot. It is the log's clock, not the artifact's mtime
+	// and not the status answer's instant. Zero means the fold has seen no row.
+	LastEventAt int64
 	// Modified is the log's last write, sampled with the fold. The readers
 	// order it against Lookup.At: an answer sampled before the newest write
 	// cannot testify about the turn that write opened.

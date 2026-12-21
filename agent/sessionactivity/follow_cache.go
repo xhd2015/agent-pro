@@ -107,6 +107,12 @@ func snapshotFromTail(tail *dshsessions.Tail, look Lookup) Snapshot {
 		UpdatedAt: tail.Summary.UpdatedAt,
 		Outcome:   tail.Summary.Outcome,
 	}
+	// The tail cursor already walks every row to classify this phase; its own
+	// newest event instant is the one LastEventAt carries. Do not wait for a
+	// fold's peek to catch up and supply the same clock from another read.
+	if at, ok := tail.LastEventAt(); ok {
+		snap.LastEventAt = at.UnixMilli()
+	}
 	act := tail.Activity(liveFromLookup(look))
 	snap.Kind = Kind(act.Kind)
 	snap.Detail = act.Detail
