@@ -1,5 +1,7 @@
 package tui
 
+import "github.com/xhd2015/agent-pro/pkgs/agentstorage"
+
 // Runner is what one runner tells the terminal framework about itself.
 //
 // Everything the framework calls runner-specific lives here and nowhere else: a
@@ -14,7 +16,8 @@ type Runner struct {
 	// in.
 	TerminalRunner string
 	// ConfigHome is the runner's own data directory (the Codex home), which the
-	// liveness scan needs to recognise session paths outside the standard one.
+	// liveness scan needs to recognise session paths outside the standard one
+	// and the binding records so a relaunch runs on the same home.
 	ConfigHome string
 	// Match reports whether a command line is this runner's interactive CLI. It
 	// is both the liveness scan's filter and the "agent" role in an owner tree.
@@ -33,4 +36,14 @@ type Runner struct {
 	// classification: a runner with a service says whether that service hosts the
 	// session. Nil for a runner with nothing to add.
 	Facts func(h *Holder)
+	// SessionExists reports whether the runner's own record knows the session;
+	// nil does no check.
+	SessionExists func(sessionID string) error
+	// ResolveLaunch answers the workspace and model a managed terminal launches
+	// with: the caller's override, then the binding, then the session's own
+	// record. Nil falls back to the overrides and the binding alone.
+	ResolveLaunch func(sessionID, workspaceOverride, modelOverride string, meta *agentstorage.SessionMeta) (string, string, error)
+	// PrepareBinding repairs one binding before its terminal (re)launches; nil
+	// does nothing.
+	PrepareBinding func(sessionID string, store agentstorage.Store, meta agentstorage.SessionMeta) (agentstorage.SessionMeta, error)
 }

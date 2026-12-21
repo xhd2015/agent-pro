@@ -2,28 +2,26 @@ package sessions
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/xhd2015/agent-pro/pkgs/agentdriver"
 	"github.com/xhd2015/agent-pro/pkgs/agentstorage"
-	"github.com/xhd2015/agent-pro/pkgs/agenttty"
 	"github.com/xhd2015/agent-pro/pkgs/agentui"
+	tui "github.com/xhd2015/agent-pro/pkgs/agentui/tui"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/shell/iterm2"
-	"github.com/xhd2015/tty-watch/pkgs/ttywatch"
 )
 
 // ErrTUINotLive reports that the session's managed codex-tty terminal could
 // not be resolved or started: no session, no launch, or the terminal never
 // registered.
-var ErrTUINotLive = errors.New("no live codex TUI terminal")
+var ErrTUINotLive = tui.ErrNotLive
 
 // ErrTUIOwnerElsewhere reports that an interactive Codex CLI that this process
 // does not manage owns the session. The caller shows that owner and offers a
 // confirmed takeover instead of starting a second terminal.
-var ErrTUIOwnerElsewhere = errors.New("the session is held by another terminal")
+var ErrTUIOwnerElsewhere = tui.ErrOwnerElsewhere
 
 // TUIAttachOpts configures AttachTUI / EnsureTUI.
 //
@@ -62,129 +60,67 @@ type TUIAttachOpts struct {
 // takeover stops it. The managed app-server is never consulted, stopped or
 // started here: it coexists with a Codex TUI on the same thread.
 func AttachTUI(ctx context.Context, sessionID string, opts *TUIAttachOpts) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return "", fmt.Errorf("%w: session id is required", ErrTUINotLive)
-	}
 	if opts == nil {
 		opts = &TUIAttachOpts{}
 	}
 	codexHome := strings.TrimSpace(opts.CodexHome)
-	if codexHome == "" {
-		return "", fmt.Errorf("%w: codex home is required", ErrTUINotLive)
+	driver := opts.Driver
+	if strings.TrimSpace(driver.Binary) == "" && len(driver.Args) == 0 {
+		driver = deliverDriver()
 	}
-	home, err := resolveAgentRunHome(opts.AgentRunHome)
-	if err != nil {
-		return "", fmt.Errorf("%w: resolve agent-run home: %v", ErrTUINotLive, err)
-	}
-	if strings.TrimSpace(home) == "" {
-		return "", fmt.Errorf("%w: agent-run home is empty", ErrTUINotLive)
-	}
-	store, err := agentstorage.NewFileStore(home)
-	if err != nil {
-		return "", fmt.Errorf("%w: open agent-run store: %v", ErrTUINotLive, err)
-	}
-	unlock := lockDeliverSession(codexHome, sessionID)
-	defer unlock()
-
-	if _, err := Find(codexHome, sessionID); err != nil {
-		return "", fmt.Errorf("%w: %v", ErrTUINotLive, err)
-	}
-	holder, err := InspectHolder(codexHome, sessionID, &HolderOpts{
+	runner := codexHolderRunner(codexHome, &HolderOpts{
 		ListProcs:     opts.ListProcs,
 		Lsof:          opts.Lsof,
 		ListITerm:     opts.ListITerm,
 		SkipITerm:     opts.SkipITerm,
 		LoadedThreads: opts.LoadedThreads,
 	})
-	if err != nil {
-		return "", fmt.Errorf("%w: cannot read the session owner: %v", ErrTUINotLive, err)
+	runner.SessionExists = func(id string) error {
+		_, err := Find(codexHome, id)
+		return err
 	}
-	if holder.ExternalOwnerPid > 0 {
-		return "", fmt.Errorf("%w: pid %d", ErrTUIOwnerElsewhere, holder.ExternalOwnerPid)
+	runner.ResolveLaunch = func(id, workspace, model string, meta *agentstorage.SessionMeta) (string, string, error) {
+		return tuiWorkspaceModel(codexHome, id, workspace, model, meta)
 	}
-
-	metas, err := agentstorage.ListByRunnerSessionID(store, sessionID, "codex", "codex-tty")
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrTUINotLive, err)
+	runner.PrepareBinding = func(id string, store agentstorage.Store, meta agentstorage.SessionMeta) (agentstorage.SessionMeta, error) {
+		return repairCodexConnectionBinding(id, codexHome, store, meta)
 	}
-	if len(metas) > 1 {
-		return "", fmt.Errorf("%w: ambiguous agent-run sessions bound to codex session %s", ErrTUINotLive, sessionID)
-	}
-	var meta agentstorage.SessionMeta
-	if len(metas) == 1 {
-		meta = metas[0]
-		if strings.TrimSpace(meta.Runner) != "codex-tty" {
-			return "", fmt.Errorf("%w: binding runner %q has no terminal", ErrTUINotLive, meta.Runner)
-		}
-		// A binding recorded before the provider key was carried would launch
-		// under the connection's own provider id and be refused on resume:
-		// repair it from the thread's recorded provider before launching.
-		if meta.CodexConnection != nil && strings.TrimSpace(meta.CodexConnection.ProviderKey) == "" {
-			if key, keyErr := SessionProvider(codexHome, sessionID); keyErr == nil && strings.TrimSpace(key) != "" {
-				connection := meta.CodexConnection.Clone()
-				connection.ProviderKey = strings.TrimSpace(key)
-				if err := store.UpdateSessionCodexConnection(meta.SessionID, connection); err != nil {
-					return "", fmt.Errorf("%w: %v", ErrTUINotLive, err)
-				}
-				meta.CodexConnection = connection
-			}
-		}
-		if url, ok := liveTUITerminalURL(store, meta); ok {
-			return url, nil
-		}
-	} else {
-		workspace, model, err := tuiWorkspaceModel(codexHome, sessionID, opts.Workspace, opts.Model, nil)
-		if err != nil {
-			return "", err
-		}
-		id := "codex-" + sessionID
-		created := agentstorage.SessionMeta{
-			Runner:                "codex-tty",
-			SessionID:             id,
-			RunnerSessionID:       sessionID,
-			Status:                "running",
-			Workspace:             workspace,
-			Model:                 model,
-			AgentRunnerConfigHome: codexHome,
-		}
-		if err := store.CreateSession(id, created); err != nil {
-			if sess, getErr := store.GetSession(id); getErr == nil && strings.TrimSpace(sess.Meta.RunnerSessionID) == sessionID {
-				meta = sess.Meta
-			} else {
-				return "", fmt.Errorf("%w: create the terminal binding: %v", ErrTUINotLive, err)
-			}
-		} else {
-			meta = created
-		}
-	}
-
-	workspace, model, err := tuiWorkspaceModel(codexHome, sessionID, opts.Workspace, opts.Model, &meta)
-	if err != nil {
-		return "", err
-	}
-	launchOpts := &DeliverOpts{
-		AgentRunHome: home,
+	return tui.Attach(ctx, runner, sessionID, tui.Probes{
+		ListProcs: opts.ListProcs,
+		Lsof:      opts.Lsof,
+		ListITerm: opts.ListITerm,
+		SkipITerm: opts.SkipITerm,
+		Launch:    opts.Launch,
+		Lock:      func() func() { return lockDeliverSession(codexHome, strings.TrimSpace(sessionID)) },
+	}, tui.AttachOpts{
+		Workspace:    opts.Workspace,
+		Model:        opts.Model,
 		Stdout:       opts.Stdout,
 		Stderr:       opts.Stderr,
-		Driver:       opts.Driver,
-		Launch:       opts.Launch,
+		Driver:       driver,
+		AgentRunHome: opts.AgentRunHome,
+	})
+}
+
+// repairCodexConnectionBinding makes a binding recorded before the connection's
+// provider key was carried launchable: the thread's recorded provider id is
+// written onto the connection before the terminal starts, so a resume under the
+// proxy route is not refused.
+func repairCodexConnectionBinding(sessionID, codexHome string, store agentstorage.Store, meta agentstorage.SessionMeta) (agentstorage.SessionMeta, error) {
+	if meta.CodexConnection == nil || strings.TrimSpace(meta.CodexConnection.ProviderKey) != "" {
+		return meta, nil
 	}
-	if err := launchCodexPTY(ctx, store, meta, workspace, model, codexHome, launchOpts); err != nil {
-		return "", fmt.Errorf("%w: start the codex terminal: %v", ErrTUINotLive, err)
+	key, keyErr := SessionProvider(codexHome, strings.TrimSpace(sessionID))
+	if keyErr != nil || strings.TrimSpace(key) == "" {
+		return meta, nil
 	}
-	meta = refreshMeta(store, meta)
-	url, ok := liveTUITerminalURL(store, meta)
-	if !ok {
-		return "", fmt.Errorf("%w: the codex terminal did not register", ErrTUINotLive)
+	connection := meta.CodexConnection.Clone()
+	connection.ProviderKey = strings.TrimSpace(key)
+	if err := store.UpdateSessionCodexConnection(meta.SessionID, connection); err != nil {
+		return meta, err
 	}
-	return url, nil
+	meta.CodexConnection = connection
+	return meta, nil
 }
 
 // tuiWorkspaceModel resolves the workspace and model a launched terminal runs
@@ -219,22 +155,5 @@ func tuiWorkspaceModel(codexHome, sessionID, workspaceOverride, modelOverride st
 // liveTUITerminalURL answers the attach URL of the binding's live terminal, or
 // false when there is no terminal, it exited, or it never registered.
 func liveTUITerminalURL(store agentstorage.Store, meta agentstorage.SessionMeta) (string, bool) {
-	term, err := agenttty.ResolveRunnerTerminal(store, meta.Runner, meta.SessionID)
-	if err != nil {
-		return "", false
-	}
-	if term.Registry.CommandExited {
-		return "", false
-	}
-	if term.Registry.CommandPID > 0 && !ttywatch.ProcessAlive(term.Registry.CommandPID) {
-		return "", false
-	}
-	if strings.TrimSpace(term.Registry.ListenAddr) == "" {
-		return "", false
-	}
-	url, err := ttywatch.TerminalWebSocketURL(term.Registry.ListenAddr, term.TerminalSessionID, "web")
-	if err != nil {
-		return "", false
-	}
-	return url, true
+	return tui.LiveTerminalURL(store, meta.Runner, meta.SessionID)
 }

@@ -1,12 +1,11 @@
 package sessions
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/xhd2015/agent-pro/pkgs/agentstorage"
 	"github.com/xhd2015/agent-pro/pkgs/agenttty"
+	tui "github.com/xhd2015/agent-pro/pkgs/agentui/tui"
 	"github.com/xhd2015/tty-watch/pkgs/ttywatch"
 )
 
@@ -24,18 +23,7 @@ type AgentRunSnapshotResult struct {
 }
 
 func resolveAgentRunHome(explicit string) (string, error) {
-	explicit = strings.TrimSpace(explicit)
-	if explicit != "" {
-		return filepath.Clean(explicit), nil
-	}
-	if v := strings.TrimSpace(os.Getenv("AGENT_RUN_HOME")); v != "" {
-		return filepath.Clean(v), nil
-	}
-	dir, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Clean(filepath.Join(dir, ".agent-run")), nil
+	return tui.ResolveAgentRunHome(explicit)
 }
 
 // tryAgentRunSnapshot looks up codexSessionID in the agent-run store and, when a
