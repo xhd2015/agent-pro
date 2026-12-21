@@ -306,6 +306,24 @@ type ThreadStatus struct {
 	ID                   string
 	Status               string
 	CanAcceptDirectInput bool
+	// ApprovalPolicy is the raw AskForApproval value: a string or a granular
+	// object. It is kept raw because the vocabulary belongs to Codex.
+	ApprovalPolicy json.RawMessage
+	// SandboxPolicy is the raw SandboxPolicy object the thread runs under.
+	SandboxPolicy json.RawMessage
+	// ActivePermissionProfile names the profile that produced the active
+	// permissions, when Codex reports one.
+	ActivePermissionProfile *ActivePermissionProfile
+	// Cwd is the thread's working directory, as the resume response states it.
+	Cwd string
+}
+
+// ActivePermissionProfile is Codex's own profile identity. The adapter does not
+// treat its id as a preset name; it is used only to state an unknown gear
+// honestly.
+type ActivePermissionProfile struct {
+	ID      string  `json:"id"`
+	Extends *string `json:"extends,omitempty"`
 }
 
 // ThreadStartParams is what a new thread is born with. Every field is optional
@@ -426,11 +444,19 @@ func (c *Client) ResumeThreadWith(ctx context.Context, p ResumeParams) (ThreadSt
 			} `json:"status"`
 			CanAcceptDirectInput *bool `json:"canAcceptDirectInput"`
 		} `json:"thread"`
+		ApprovalPolicy          json.RawMessage          `json:"approvalPolicy"`
+		Sandbox                 json.RawMessage          `json:"sandbox"`
+		ActivePermissionProfile *ActivePermissionProfile `json:"activePermissionProfile"`
+		Cwd                     string                   `json:"cwd"`
 	}
 	if err := json.Unmarshal(result, &body); err != nil {
 		return ThreadStatus{}, err
 	}
 	status := ThreadStatus{ID: body.Thread.ID, Status: body.Thread.Status.Type}
+	status.ApprovalPolicy = body.ApprovalPolicy
+	status.SandboxPolicy = body.Sandbox
+	status.ActivePermissionProfile = body.ActivePermissionProfile
+	status.Cwd = strings.TrimSpace(body.Cwd)
 	if body.Thread.CanAcceptDirectInput != nil {
 		status.CanAcceptDirectInput = *body.Thread.CanAcceptDirectInput
 	}
@@ -591,6 +617,30 @@ func (c *Client) ThreadSettingsUpdate(ctx context.Context, threadID, model, effo
 	}
 	if trimmed := strings.TrimSpace(effort); trimmed != "" {
 		params["effort"] = trimmed
+	}
+	_, err := c.request(ctx, "thread/settings/update", params)
+	return err
+}
+
+// ThreadSettingsUpdatePermission writes the gear a thread will use for its
+// subsequent turns. Codex's thread/settings/update is experimental, and the
+// client opts into the experimental surface at initialize.
+//
+// approvalPolicy is the AskForApproval string (or a granular object when the
+// caller has one); sandboxPolicy is the SandboxPolicy object. The two cannot be
+// combined with a named `permissions` profile, so the caller passes the
+// explicit policy pair it wants to be read back.
+func (c *Client) ThreadSettingsUpdatePermission(ctx context.Context, threadID, approvalPolicy string, sandboxPolicy map[string]any) error {
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		return fmt.Errorf("codex thread id is required")
+	}
+	params := map[string]any{"threadId": threadID}
+	if value := strings.TrimSpace(approvalPolicy); value != "" {
+		params["approvalPolicy"] = value
+	}
+	if sandboxPolicy != nil {
+		params["sandboxPolicy"] = sandboxPolicy
 	}
 	_, err := c.request(ctx, "thread/settings/update", params)
 	return err

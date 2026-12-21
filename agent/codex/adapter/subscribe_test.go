@@ -40,8 +40,17 @@ type fakeEventServer struct {
 	cwd        string
 	forkCwd    string
 	threadCwds map[string]string
-	listener   net.Listener
-	server     *http.Server
+	// loaded is what thread/loaded/list answers; a test that wants the live
+	// resume path sets it to the thread under test.
+	loaded []string
+	// permission settings the fake app-server holds for thread-1. Empty
+	// leaves the resume response without settings, which makes the reader
+	// fall back to the rollout.
+	approvalPolicy          any
+	sandboxPolicy           map[string]any
+	activePermissionProfile map[string]any
+	listener                net.Listener
+	server                  *http.Server
 	// compactCalled signals the first thread/compact/start, so a command test
 	// can let the fold progress after the call was accepted.
 	compactCalled chan struct{}
@@ -102,6 +111,11 @@ func newFakeEventServer(t *testing.T) *fakeEventServer {
 			switch req.Method {
 			case "initialize":
 				result = map[string]any{"userAgent": "test"}
+			case "thread/loaded/list":
+				s.mu.Lock()
+				loaded := append([]string(nil), s.loaded...)
+				s.mu.Unlock()
+				result = map[string]any{"data": loaded}
 			case "thread/read":
 				status := s.status
 				if status == "" {
@@ -134,11 +148,53 @@ func newFakeEventServer(t *testing.T) *fakeEventServer {
 				if status == "" {
 					status = "idle"
 				}
-				result = map[string]any{"thread": map[string]any{
+				threadID, _ := req.Params["threadId"].(string)
+				s.mu.Lock()
+				approval := s.approvalPolicy
+				sandbox := s.sandboxPolicy
+				profile := s.activePermissionProfile
+				cwd := s.cwd
+				if mapped, ok := s.threadCwds[threadID]; ok {
+					cwd = mapped
+				}
+				s.mu.Unlock()
+				resume := map[string]any{
 					"id":                   "thread-1",
 					"status":               map[string]any{"type": status},
 					"canAcceptDirectInput": true,
-				}}
+				}
+				if cwd != "" {
+					resume["cwd"] = cwd
+				}
+				result = map[string]any{"thread": resume}
+				if approval != nil {
+					result["approvalPolicy"] = approval
+				}
+				if sandbox != nil {
+					result["sandbox"] = sandbox
+				}
+				if profile != nil {
+					result["activePermissionProfile"] = profile
+				}
+			case "thread/settings/update":
+				s.mu.Lock()
+				if value, ok := req.Params["approvalPolicy"]; ok {
+					s.approvalPolicy = value
+				}
+				if value, ok := req.Params["sandboxPolicy"].(map[string]any); ok {
+					s.sandboxPolicy = value
+				}
+				loaded := false
+				for _, id := range s.loaded {
+					if id == "thread-1" {
+						loaded = true
+					}
+				}
+				if !loaded {
+					s.loaded = append(s.loaded, "thread-1")
+				}
+				s.mu.Unlock()
+				result = map[string]any{}
 			case "thread/turns/list":
 				data := []map[string]any{}
 				if strings.EqualFold(s.status, "active") {

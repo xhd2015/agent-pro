@@ -320,7 +320,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// lifecycle) come from the adapter's EventSubscriber instead. Its
 		// interface is a native TUI a reader can attach to through the adapter's
 		// TUIAttacher.
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, LiveHosting: true, Subscribe: true, CompactionSummary: true, Interrupt: true, Create: true, Archive: true, Fork: true}
+		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, LiveHosting: true, Subscribe: true, CompactionSummary: true, Interrupt: true, Create: true, Archive: true, Fork: true, Permission: true}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table

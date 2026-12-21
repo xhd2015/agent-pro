@@ -32,6 +32,11 @@ type Adapter struct {
 	fold     sessionadapter.FoldFunc
 	mu       sync.Mutex
 	cursors  map[string]*codexsessions.ActivityCursor
+	// permissionMu guards the last gear this adapter wrote when a fresh thread
+	// has no rollout row yet: thread/resume cannot read a thread back before its
+	// first turn, so the write would otherwise be invisible until then.
+	permissionMu        sync.Mutex
+	permissionOverrides map[string]string
 	// follows is the incremental-read state, one per session. It is separate
 	// from cursors because the two answer different questions: a cursor is how
 	// far the activity scan read, a follow is which reader answered last and

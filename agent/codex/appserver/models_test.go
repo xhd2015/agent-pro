@@ -88,6 +88,21 @@ func startFakeModelServer(t *testing.T) (string, *fakeModelServer) {
 				fake.updates = append(fake.updates, params)
 				fake.mu.Unlock()
 				result = map[string]any{}
+			case "thread/resume":
+				result = map[string]any{
+					"thread": map[string]any{
+						"id":     "thread-1",
+						"status": map[string]any{"type": "idle"},
+					},
+					"approvalPolicy": "on-request",
+					"sandbox": map[string]any{
+						"type": "workspaceWrite", "writableRoots": []any{"/work/w"},
+					},
+					"activePermissionProfile": map[string]any{
+						"id": ":workspace", "extends": ":base",
+					},
+					"cwd": "/work/w",
+				}
 			}
 			payload, _ := json.Marshal(map[string]any{"id": msg.ID, "result": result})
 			if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {

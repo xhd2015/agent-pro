@@ -14,16 +14,6 @@ import (
 
 var _ sessionadapter.SessionCreator = (*Adapter)(nil)
 
-// codexSandboxPresets are the gear names Codex understands on thread/start. The
-// shipped presets use DSH's vocabulary, and the three that overlap mean the same
-// thing; anything else is refused instead of silently starting in the wrong
-// sandbox.
-var codexSandboxPresets = map[string]bool{
-	"read-only":          true,
-	"workspace-write":    true,
-	"danger-full-access": true,
-}
-
 // CreateSession opens one new Codex thread in the caller's directory.
 //
 // Creating a session is the one Codex operation allowed to start the managed
@@ -46,6 +36,7 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 		return sessiondata.CreatedSession{}, fmt.Errorf("%w: codex home is not configured", sessiondata.ErrSessionCreateUnavailable)
 	}
 	params := appserver.ThreadStartParams{Cwd: dir}
+	preset := strings.TrimSpace(opts.PermissionPreset)
 	// A proxy pick is a connection, not a provider name: Codex was never told about
 	// this route, so the thread has to carry the provider table that makes it
 	// reachable. The id, the table and the model all come from the connection, so
@@ -71,11 +62,13 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 			params.Model = strings.TrimSpace(route.Model)
 		}
 	}
-	if preset := strings.TrimSpace(opts.PermissionPreset); preset != "" {
-		if !codexSandboxPresets[preset] {
+	if preset != "" {
+		approval, ok := codexsessions.PermissionApprovalPolicy(preset)
+		if !ok {
 			return sessiondata.CreatedSession{}, fmt.Errorf("%w: codex has no sandbox %q", sessiondata.ErrSessionCreateUnavailable, preset)
 		}
 		params.Sandbox = preset
+		params.ApprovalPolicy = approval
 	}
 	callCtx, cancel := context.WithTimeout(ctx, transcriptRPCTimeout)
 	defer cancel()
@@ -90,6 +83,9 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 	threadID, err := client.StartThread(callCtx, params)
 	if err != nil {
 		return sessiondata.CreatedSession{}, fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, err)
+	}
+	if preset != "" {
+		a.rememberPermission(threadID, preset)
 	}
 	if conn != nil {
 		// The binding is what the next send reads: the delivery path resolves the

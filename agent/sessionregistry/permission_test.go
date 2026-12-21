@@ -45,7 +45,7 @@ func TestCapabilitiesPermissionFallbackMatchesAdapters(t *testing.T) {
 	if !CapsForRunner(sessionactivity.RunnerDSH).Permission {
 		t.Fatal("dsh lost its permission fallback bit after implementing the interfaces")
 	}
-	if CapsForRunner(sessionactivity.RunnerCodex).Permission {
-		t.Fatal("codex claims a permission route this build has not wired")
+	if !CapsForRunner(sessionactivity.RunnerCodex).Permission {
+		t.Fatal("codex lost its permission fallback bit after wiring the adapter")
 	}
 }
