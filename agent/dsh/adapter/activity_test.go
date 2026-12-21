@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
@@ -371,5 +372,44 @@ func TestUnansweredSnapshotDoesNotInventLastEventAt(t *testing.T) {
 	}
 	if snap.LastEventAt != 0 {
 		t.Fatalf("LastEventAt = %d, want unknown (0) on an unanswered read", snap.LastEventAt)
+	}
+}
+
+// A cached running answer must not keep a turn the fold has already closed in
+// the running phase: the adapter abstains as log-ahead until a fresh status
+// answer arrives, instead of reporting a finished verifier as live.
+func TestCachedRunningStatusDoesNotKeepClosedTurnLive(t *testing.T) {
+	home := t.TempDir()
+	const id = "session-cached-running-closed"
+	writeDSHLog(t, home, id,
+		`{"type":"turn/start","seq":0,"time":100,"data":{"turn":1}}`,
+		`{"type":"turn/end","seq":1,"time":200,"data":{"turn":1,"reason":{"kind":"completed"}}}`,
+	)
+	status := &statusTransport{running: map[string]bool{id: true}}
+	adapter := activityAdapter(t, home, status, nil, consumers.OutcomeState{Last: "completed", Turns: 1})
+	encoded, err := json.Marshal(consumers.OutcomeState{Last: "completed", Turns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := time.Now().Add(time.Minute).UnixMilli()
+	adapter.SetFold(func(sessiondata.Source, string) (sessiondata.FoldSnapshot, bool) {
+		return sessiondata.FoldSnapshot{
+			CaughtUp: true, Fresh: true, LastEventAt: 200, ModifiedAt: late,
+			Values: map[string]json.RawMessage{consumers.OutcomeID: encoded},
+		}, true
+	})
+
+	snap, err := adapter.Activity(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind == sessionactivity.ToolCalling || snap.Live {
+		t.Fatalf("%+v, the log closed the turn after the cached status answer was sampled", snap)
+	}
+	if !snap.Unanswered || snap.Detail != sessionactivity.DetailLogAhead {
+		t.Fatalf("%+v, want the log-ahead placeholder", snap)
+	}
+	if snap.LastEventAt != 200 {
+		t.Fatalf("LastEventAt = %d, want 200", snap.LastEventAt)
 	}
 }

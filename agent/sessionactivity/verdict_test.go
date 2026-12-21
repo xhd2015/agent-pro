@@ -505,3 +505,57 @@ func TestProbeObservationsDoNotLeak(t *testing.T) {
 		}
 	}
 }
+
+// A cached running answer sampled before the log's newest turn/end cannot keep
+// the session running. The log is newer: abstain as log-ahead, and let the next
+// status refresh answer against the closed turn.
+func TestOlderRunningAnswerDoesNotHideNewerClosedTurn(t *testing.T) {
+	const id = "s-verdict-stale-running"
+	writeDSHLog(t, id, turnStart())
+
+	fold := DurableOutcome{
+		Known: true, Current: true, Running: false,
+		Last: consumers.OutcomeCompleted, Turns: 1,
+		Modified: time.UnixMilli(2000), LastEventAt: 2000,
+	}
+	look := Lookup{Answered: true, Present: true, Running: true, At: time.UnixMilli(1999)}
+	src := verdictSources(answers(look), fold, false, true)
+	snap, err := readDSHStatus(id, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind == Thinking || snap.Kind == ToolCalling || snap.Live {
+		t.Fatalf("%+v, a turn the log already closed is not running", snap)
+	}
+	if !snap.Unanswered || snap.Detail != DetailLogAhead {
+		t.Fatalf("%+v, want the log-ahead placeholder", snap)
+	}
+	if snap.LastEventAt != 2000 {
+		t.Fatalf("LastEventAt = %d, want the closed turn's row time 2000", snap.LastEventAt)
+	}
+}
+
+// Once the status answer is at least as new as the log, the same fold settles
+// the session: the abstention above is a freshness check, not a blanket wait.
+func TestFreshClosedAnswerSettles(t *testing.T) {
+	const id = "s-verdict-fresh-closed"
+	writeDSHLog(t, id, turnStart())
+
+	fold := DurableOutcome{
+		Known: true, Current: true, Running: false,
+		Last: consumers.OutcomeCompleted, Turns: 1,
+		Modified: time.UnixMilli(2000), LastEventAt: 2000,
+	}
+	look := Lookup{Answered: true, Present: true, Running: false, At: time.UnixMilli(2000)}
+	src := verdictSources(answers(look), fold, false, true)
+	snap, err := readDSHStatus(id, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind != Idle || snap.Unanswered {
+		t.Fatalf("%+v, a fresh answer over a closed turn must settle", snap)
+	}
+	if snap.LastEventAt != 2000 {
+		t.Fatalf("LastEventAt = %d, want 2000", snap.LastEventAt)
+	}
+}

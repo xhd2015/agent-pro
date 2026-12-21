@@ -95,10 +95,22 @@ func dshPhase(sessionID string, src dshSources, look Lookup) (Snapshot, error) {
 			Unanswered: true,
 		}, nil
 	}
+	out := pickOutcome(src.home, sessionID, src.outcome)
 	if look.Running {
+		// A liveness answer sampled before the log's last write cannot say the
+		// turn is still running when that write closed it. The old answer is
+		// what a cached session/status leaves behind for a moment; treating it
+		// as running is how a finished verifier stayed running until the DSH-Go
+		// idle sweep unloaded the session ten minutes later. Abstain here and
+		// let the next status refresh answer against the log.
+		if out.Known && out.Current && !look.At.IsZero() &&
+			out.Modified.After(look.At) && !out.Running {
+			pending := pendingSnapshot(src.home, sessionID, DetailLogAhead)
+			pending.LastEventAt = out.LastEventAt
+			return pending, nil
+		}
 		return dshTailSnapshot(src.home, sessionID, look)
 	}
-	out := pickOutcome(src.home, sessionID, src.outcome)
 	if out.Known && out.Current {
 		// A liveness answer sampled before the log's last write cannot testify
 		// about what the session is doing now, whichever branch the fold takes.

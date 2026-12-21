@@ -107,11 +107,11 @@ func TestReadSourceAsksEveryHookAboutItsOwnHome(t *testing.T) {
 	if _, err := probe.ReadSource(Source{Runner: RunnerDSH, Home: home}, "session-x"); err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	// A running answer decides the phase before the fold is consulted, so only
-	// the liveness hook runs; the fold and lease hooks are exercised below with
-	// an absent answer.
-	if len(asked) != 1 || asked[0] != "run:"+home {
-		t.Fatalf("hooks were asked %v, want [run:%s]", asked, home)
+	// A running answer still consults the fold to see whether the log recorded a
+	// newer ending; both hooks must get this home. The lease hook is exercised
+	// below with an absent answer.
+	if len(asked) != 2 || asked[0] != "run:"+home || asked[1] != "outcome:"+home {
+		t.Fatalf("hooks were asked %v, want [run:%s outcome:%s]", asked, home, home)
 	}
 
 	asked = nil
