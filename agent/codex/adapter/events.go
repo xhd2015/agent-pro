@@ -25,6 +25,8 @@ func (a *Adapter) PumpEvents(ctx context.Context, fn func(sessiondata.Event)) {
 	if fn == nil || strings.TrimSpace(a.src.Home) == "" {
 		return
 	}
+	id := a.addCodexPump(fn)
+	defer a.removeCodexPump(id)
 	a.pumpOnce(ctx, fn)
 }
 
@@ -41,6 +43,9 @@ func (a *Adapter) pumpOnce(ctx context.Context, fn func(sessiondata.Event)) {
 		return
 	}
 	defer func() { _ = client.Close() }()
+	client.SetServerRequestHandler(func(ctx context.Context, req appserver.ServerRequest) (any, error) {
+		return a.handleServerRequest(ctx, a.src, req)
+	})
 
 	watcher := &codexWatcher{
 		client:        client,
@@ -62,6 +67,7 @@ func (a *Adapter) pumpOnce(ctx context.Context, fn func(sessiondata.Event)) {
 				continue
 			}
 			joined[rollout.ID] = true
+			a.noteCodexPumpSession(rollout.ID)
 		}
 	}
 	join()
@@ -85,7 +91,9 @@ func (a *Adapter) pumpOnce(ctx context.Context, fn func(sessiondata.Event)) {
 			if !ok {
 				return
 			}
+			a.handleRuntimeNotification(watcher, notification)
 			a.forwardNotification(watcher, notification, fn)
+			a.signalCodexActivity(notificationThreadID(notification))
 		}
 	}
 }

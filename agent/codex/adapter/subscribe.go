@@ -123,6 +123,9 @@ func (a *Adapter) Subscribe(ctx context.Context, sessionID string, opts sessiond
 	watcher.subscriptions[id] = entry
 	a.subscriptions[id] = entry
 	a.subMu.Unlock()
+	if opts.Allows(sessiondata.EventKindActivityChanged) {
+		a.addCodexExplicitActivitySession(sessionID)
+	}
 
 	if ctx.Err() != nil {
 		_ = a.Unsubscribe(context.Background(), id)
@@ -161,6 +164,9 @@ func (a *Adapter) ensureWatcherLocked(ctx context.Context, sessionID string, all
 	if err != nil {
 		return nil, fmt.Errorf("codex app-server is not available: %w", err)
 	}
+	client.SetServerRequestHandler(func(ctx context.Context, req appserver.ServerRequest) (any, error) {
+		return a.handleServerRequest(ctx, a.src, req)
+	})
 	// Joining the thread is what subscribes this connection to its
 	// notifications; an unloaded thread answers "thread not found".
 	if _, err := client.ResumeThread(ctx, sessionID); err != nil {
@@ -195,6 +201,7 @@ func (a *Adapter) Unsubscribe(ctx context.Context, subscriptionID sessiondata.Su
 		return sessiondata.ErrSubscriptionNotFound
 	}
 	watcher := entry.watcher
+	wantsActivity := entry.filter.Allows(sessiondata.EventKindActivityChanged)
 	delete(a.subscriptions, subscriptionID)
 	delete(watcher.subscriptions, subscriptionID)
 	entry.close()
@@ -203,6 +210,9 @@ func (a *Adapter) Unsubscribe(ctx context.Context, subscriptionID sessiondata.Su
 		delete(a.watchers, watcher.sessionID)
 	}
 	a.subMu.Unlock()
+	if wantsActivity {
+		a.removeCodexExplicitActivitySession(watcher.sessionID)
+	}
 	if last {
 		_ = watcher.client.Close()
 	}
@@ -217,9 +227,11 @@ func (a *Adapter) watchSession(w *codexWatcher) {
 		a.retireWatcher(w)
 	}()
 	for notification := range w.client.Notifications() {
+		a.handleRuntimeNotification(w, notification)
 		if a.handleNotification(w, notification) {
 			return
 		}
+		a.signalCodexActivity(w.threadOf(notificationThreadID(notification)))
 	}
 }
 

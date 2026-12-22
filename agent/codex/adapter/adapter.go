@@ -58,6 +58,28 @@ type Adapter struct {
 	// command started, so its persisted row can be drawn as the manual card.
 	manual         map[string]map[string]bool
 	compactionBusy map[string]bool
+
+	// Source-wide event pumps and the shared Activity observer. The observer
+	// is source-level, like DSH's: one baseline per thread, one periodic
+	// fallback read for PID/rollout changes that have no app-server push.
+	pumps      map[uint64]func(sessiondata.Event)
+	nextPumpID uint64
+	dispatchMu sync.Mutex
+
+	runtimeMu       sync.Mutex
+	runtimeFlags    map[string]map[string]bool
+	pendingRequests map[string]map[string]string
+
+	activityMu       sync.Mutex
+	activityStarted  bool
+	activityCancel   context.CancelFunc
+	activityWake     chan struct{}
+	activityExplicit map[string]int
+	activityPump     int
+	activityPumpSeen map[string]bool
+	activityStates   map[string]sessiondata.ActivityState
+	activityValid    map[string]bool
+	activityPending  map[string]bool
 }
 
 // Source returns the agent runner source this adapter was opened for.
@@ -90,6 +112,10 @@ type Options struct {
 	// timer; a test supplies a door that returns at once, so "a write wakes the
 	// reader" is provable without a real sleep.
 	Wait func(ctx context.Context, d time.Duration) error
+	// ServerRequestHandler answers app-server initiated approval/user-input
+	// requests. Nil answers with a protocol error rather than leaving Codex
+	// waiting forever.
+	ServerRequestHandler func(ctx context.Context, source sessiondata.Source, req appserver.ServerRequest) (any, error)
 	// AgentRunHome overrides AGENT_RUN_HOME / ~/.agent-run for the managed
 	// codex-tty terminal registry the TUI attach capability reads. Empty uses the
 	// environment / default home.
@@ -275,7 +301,11 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivi
 		return sessionactivity.Snapshot{}, err
 	}
 	if a.activity != nil {
-		return a.activity(a.src, sessionID)
+		snap, err := a.activity(a.src, sessionID)
+		if err != nil {
+			return snap, err
+		}
+		return a.applyRuntimeActivity(sessionID, snap), nil
 	}
 	snap, err := sessionactivity.ReadSource(sessionactivity.Source{
 		ID: a.src.ID, Runner: RunnerKind, Home: a.src.Home,
@@ -287,7 +317,7 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivi
 		snap.UpdatedAt = at.UnixMilli()
 		snap.LastEventAt = at.UnixMilli()
 	}
-	return snap, nil
+	return a.applyRuntimeActivity(sessionID, snap), nil
 }
 
 // lastActivityAt advances an incremental cursor over appended bytes and never

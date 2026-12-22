@@ -44,7 +44,11 @@ func (e *RPCError) Error() string { return fmt.Sprintf("codex app-server: %s", e
 type rpcError = RPCError
 
 type rpcMessage struct {
-	ID     *int            `json:"id,omitempty"`
+	// RawMessage because JSON-RPC ids may be numbers or strings, and a
+	// server-initiated request carries an id plus a method while a response to
+	// this client carries an id without a method. The distinction must be made
+	// on the message shape, not on id nullness alone.
+	ID     json.RawMessage `json:"id,omitempty"`
 	Method string          `json:"method,omitempty"`
 	Params json.RawMessage `json:"params,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
@@ -79,6 +83,19 @@ type Notification struct {
 	Params json.RawMessage
 }
 
+// ServerRequest is one JSON-RPC request initiated by the app-server (approval,
+// user input, MCP elicitation). It is distinct from a notification and must be
+// answered with the same id; dropping it leaves the Codex turn waiting.
+type ServerRequest struct {
+	ID     json.RawMessage
+	Method string
+	Params json.RawMessage
+}
+
+// ServerRequestHandler answers one server-initiated request. A nil handler is
+// answered with a JSON-RPC method-not-found error, never silently dropped.
+type ServerRequestHandler func(ctx context.Context, req ServerRequest) (any, error)
+
 // notificationBuffer bounds the notifications one connection may queue for its
 // reader. The read loop never blocks on a slow watcher: a full buffer ends the
 // connection, which ends its subscriptions, instead of stalling every pending
@@ -93,6 +110,8 @@ type Client struct {
 	pending       map[int]chan response
 	closed        chan struct{}
 	notifications chan Notification
+	serverHandler ServerRequestHandler
+	writeMu       sync.Mutex
 	once          sync.Once
 }
 
@@ -172,12 +191,16 @@ func (c *Client) readLoop() {
 		if err := json.Unmarshal(data, &msg); err != nil {
 			continue
 		}
-		if msg.ID == nil {
+		hasID := len(msg.ID) > 0 && string(msg.ID) != "null"
+		if msg.Method != "" && hasID {
+			// Server-initiated request: answer asynchronously without blocking
+			// the read loop (a handler may wait for human input).
+			c.dispatchServerRequest(msg)
+			continue
+		}
+		if msg.Method != "" && !hasID {
 			// A server notification: hand it to this connection's reader.
-			// Nothing consumes them for one-shot calls, but a subscription owns
-			// the stream; a full buffer ends the connection rather than stalling
-			// the read loop (and every pending RPC) behind a slow watcher.
-			if msg.Method != "" && c.notifications != nil {
+			if c.notifications != nil {
 				select {
 				case c.notifications <- Notification{Method: NotificationMethod(msg.Method), Params: msg.Params}:
 				case <-c.closed:
@@ -189,14 +212,76 @@ func (c *Client) readLoop() {
 			}
 			continue
 		}
+		if !hasID {
+			continue
+		}
+		var id int
+		if err := json.Unmarshal(msg.ID, &id); err != nil {
+			continue
+		}
 		c.mu.Lock()
-		ch := c.pending[*msg.ID]
-		delete(c.pending, *msg.ID)
+		ch := c.pending[id]
+		delete(c.pending, id)
 		c.mu.Unlock()
 		if ch != nil {
 			ch <- response{Result: msg.Result, Error: msg.Error}
 		}
 	}
+}
+
+// SetServerRequestHandler installs the callback for app-server initiated
+// requests. It must be set before notifications begin for a watcher; nil
+// leaves the safe method-not-found response.
+func (c *Client) SetServerRequestHandler(fn ServerRequestHandler) {
+	c.mu.Lock()
+	c.serverHandler = fn
+	c.mu.Unlock()
+}
+
+func (c *Client) dispatchServerRequest(msg rpcMessage) {
+	req := ServerRequest{ID: msg.ID, Method: msg.Method, Params: msg.Params}
+	c.mu.Lock()
+	handler := c.serverHandler
+	c.mu.Unlock()
+	if handler == nil {
+		c.respondServerRequest(req.ID, nil, &RPCError{Code: -32601, Message: "app-server request is not supported by this client"})
+		return
+	}
+	go func() {
+		result, err := handler(context.Background(), req)
+		if err != nil {
+			c.respondServerRequest(req.ID, nil, &RPCError{Code: -32000, Message: err.Error()})
+			return
+		}
+		c.respondServerRequest(req.ID, result, nil)
+	}()
+}
+
+func (c *Client) respondServerRequest(id json.RawMessage, result any, rpcErr *RPCError) {
+	payload := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+	}
+	if rpcErr != nil {
+		payload["error"] = rpcErr
+	} else {
+		if result == nil {
+			result = map[string]any{}
+		}
+		payload["result"] = result
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	select {
+	case <-c.closed:
+		return
+	default:
+	}
+	_ = c.conn.WriteMessage(websocket.TextMessage, raw)
 }
 
 // Notifications exposes this connection's server notification stream. The
@@ -229,7 +314,10 @@ func (c *Client) request(ctx context.Context, method string, params any) (json.R
 	if err != nil {
 		return nil, err
 	}
-	if err := c.conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+	c.writeMu.Lock()
+	err = c.conn.WriteMessage(websocket.TextMessage, payload)
+	c.writeMu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	select {
@@ -258,6 +346,8 @@ func (c *Client) notify(method string, params any) error {
 	if err != nil {
 		return err
 	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	return c.conn.WriteMessage(websocket.TextMessage, payload)
 }
 
