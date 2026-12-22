@@ -80,7 +80,16 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 	if err != nil {
 		return sessiondata.CreatedSession{}, fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, err)
 	}
-	defer client.Close()
+	// The connection is closed at the end of this call unless the session is
+	// handed to a lease: Codex unloads a thread about a minute after its last
+	// client disconnects, and a thread that has written no rollout does not come
+	// back from that.
+	leased := false
+	defer func() {
+		if !leased {
+			_ = client.Close()
+		}
+	}()
 	threadID, err := client.StartThread(callCtx, params)
 	if err != nil {
 		return sessiondata.CreatedSession{}, fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, err)
@@ -97,7 +106,17 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 			return sessiondata.CreatedSession{}, fmt.Errorf("thread %s was created, but its proxy route could not be recorded: %w", threadID, err)
 		}
 	}
-	if prompt := strings.TrimSpace(opts.Prompt); prompt != "" {
+	prompt := strings.TrimSpace(opts.Prompt)
+	if prompt == "" {
+		// A session with no first message is the shape that only the service
+		// holds: it has no rollout for the catalogue to find and nothing for a
+		// resume to read, and the connection that started it is the one thing
+		// keeping it loaded. The lease is that connection, released the moment
+		// the first turn writes the rollout.
+		codexsessions.LeaseThread(home, threadID, client)
+		leased = true
+	}
+	if prompt != "" {
 		// The first message rides the connection that just opened the thread: no
 		// second dial, and the thread is still held here. The delivery path would
 		// now take it too -- a thread with no rollout is a session the service

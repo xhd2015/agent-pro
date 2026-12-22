@@ -351,7 +351,11 @@ func (c *Client) notify(method string, params any) error {
 	return c.conn.WriteMessage(websocket.TextMessage, payload)
 }
 
-// Close ends this client's subscription. The thread itself stays loaded.
+// Close ends this client's connection. A thread this connection started stays
+// loaded only while some client is connected to it: Codex unloads it about a
+// minute after the last one disconnects, and a thread with no rollout does not
+// survive that unload -- it has no file for the next resume to read. The Codex
+// sessions package keeps such a thread alive with a thread lease.
 func (c *Client) Close() error {
 	var err error
 	c.once.Do(func() {

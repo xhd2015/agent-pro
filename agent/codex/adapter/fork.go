@@ -201,6 +201,11 @@ func (a *Adapter) archiveCall(ctx context.Context, sessionID string, restore boo
 	if callErr != nil {
 		return sessiondata.ArchiveResult{}, codexArchiveRefusal(callErr)
 	}
+	if !restore {
+		// Archiving is the other end of an empty session's life: no reader will
+		// ask for its transcript again, so nothing needs to keep its thread loaded.
+		codexsessions.ReleaseThreadLease(home, sessionID)
+	}
 	return sessiondata.ArchiveResult{SessionIDs: []string{sessionID}}, nil
 }
 

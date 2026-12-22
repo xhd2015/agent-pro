@@ -99,6 +99,21 @@ func (s *heldThreadProbeStore) get(codexHome, sessionID string) (HeldThread, boo
 	return entry.held, true
 }
 
+// drop forgets one answer: a lease that has been released is exactly when the
+// cached "held" stops being the truth the caller should be told.
+// reset forgets every answer; tests use it, as they do ResetThreadLeases.
+func (s *heldThreadProbeStore) reset() {
+	s.mu.Lock()
+	s.byKey = map[string]heldThreadProbe{}
+	s.mu.Unlock()
+}
+
+func (s *heldThreadProbeStore) drop(codexHome, sessionID string) {
+	s.mu.Lock()
+	delete(s.byKey, probeKey(codexHome, sessionID))
+	s.mu.Unlock()
+}
+
 func (s *heldThreadProbeStore) put(codexHome, sessionID string, held HeldThread) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

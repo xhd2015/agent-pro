@@ -100,6 +100,9 @@ func Find(codexHome string, sessionID string) (string, error) {
 	// An id the catalogue does not hold is a definitive miss, so this does not fall
 	// through to full discovery either -- that reads every file end to end.
 	if path, ok := findRolloutPath(codexHome, sessionID); ok {
+		// The thread has a file now, which is what its lease was for: unloading it
+		// is harmless from here on, so the connection that held it is let go.
+		ReleaseThreadLease(codexHome, sessionID)
 		return path, nil
 	}
 	return "", sessionNotFoundError(sessionID)
