@@ -137,9 +137,14 @@ type Capabilities struct {
 	// window, while this one describes the session's own gear.
 	Permission bool
 	// Subscribe reports whether this runner implements EventSubscriber and can
-	// push live session events (Codex only today; DSH and Grok keep their state
-	// in their own logs and have no live event stream).
+	// push live session events. DSH and DSH-go push turn events from their fold
+	// bus; Codex pushes them from app-server notifications.
 	Subscribe bool
+	// ActivityEvents reports whether this runner publishes ActivityChangedEvent
+	// transitions from its unified Activity snapshot. It is separate from
+	// Subscribe because a runner can push turn events without observing
+	// non-turn Activity transitions.
+	ActivityEvents bool
 	// CompactionSummary reports whether this runner implements
 	// CompactionSummaryReader: the summary text of a compaction fold can be read
 	// through the adapter (DSH and Codex today).
@@ -255,6 +260,7 @@ func (c Capabilities) WithCommandCapabilities(cmd sessionadapter.CommandCapabili
 // one adapter's interface set answers, on the same terms as the overlays above.
 func (c Capabilities) WithSubscriptionCapabilities(s sessionadapter.SubscriptionCapabilities) Capabilities {
 	c.Subscribe = s.Subscribe
+	c.ActivityEvents = s.ActivityEvents
 	return c
 }
 

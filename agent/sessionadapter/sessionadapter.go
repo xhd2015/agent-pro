@@ -511,9 +511,9 @@ func CommandCapabilitiesOf(adapter Adapter) CommandCapabilities {
 }
 
 // EventSubscriber is the optional capability of a runner that can push live
-// session events. Codex implements it today (its app-server sends
-// notifications); DSH and Grok do not implement it and answer
-// ErrUnsupportedRunner through the Registry.
+// session events. Codex implements it through its app-server notifications;
+// DSH and DSH-go implement it through their fold bus. A runner with neither
+// live source answers ErrUnsupportedRunner through the Registry.
 //
 // A subscription is live-only: it reports events that happen after it opens and
 // never replays earlier ones. A caller subscribes before triggering the work it
@@ -531,14 +531,33 @@ type SubscriptionCapabilities struct {
 	// Subscribe reports EventSubscriber: the runner can push live session
 	// events for a session.
 	Subscribe bool
+	// ActivityEvents reports that this adapter publishes ActivityChangedEvent
+	// transitions from its unified Activity snapshot. It is not implied by
+	// Subscribe: a runner can push turn events without observing non-turn
+	// Activity transitions. Adapters opt in through ActivityEventPublisher.
+	ActivityEvents bool
+}
+
+// ActivityEventPublisher is the optional capability of an adapter that
+// publishes ActivityChangedEvent transitions. Its method answers the static
+// declaration; the actual transitions must come from the same Adapter.Activity
+// read that produced each Snapshot.
+type ActivityEventPublisher interface {
+	PublishesActivityEvents() bool
 }
 
 // SubscriptionCapabilitiesOf answers whether an adapter implements live event
-// subscription. A runner with no live event source implements neither method
-// and answers false here.
+// subscription and whether it publishes ActivityChangedEvent transitions. A
+// runner with no live event source implements neither subscription method and
+// answers false for Subscribe; ActivityEvents is only true when the adapter
+// explicitly declares it.
 func SubscriptionCapabilitiesOf(adapter Adapter) SubscriptionCapabilities {
-	_, ok := adapter.(EventSubscriber)
-	return SubscriptionCapabilities{Subscribe: ok}
+	_, subscribe := adapter.(EventSubscriber)
+	caps := SubscriptionCapabilities{Subscribe: subscribe}
+	if publisher, ok := adapter.(ActivityEventPublisher); ok {
+		caps.ActivityEvents = publisher.PublishesActivityEvents()
+	}
+	return caps
 }
 
 // CompactionSummaryReader is the optional capability of a runner that can

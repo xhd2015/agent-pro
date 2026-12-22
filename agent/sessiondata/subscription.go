@@ -39,6 +39,18 @@ const (
 	// and look at. The event carries the writes so a caller decides without
 	// re-reading the log.
 	EventKindTouchMain EventKind = "touch.main"
+
+	// EventKindActivityChanged reports that one session's unified Activity
+	// state moved.
+	//
+	// It is the transition companion to Activity's Snapshot, not a replacement
+	// for TurnSettledEvent: a turn closing remains a TurnSettledEvent (with its
+	// outcome and Paused flag), while this event also covers waiting, a tool
+	// call starting, a liveness answer changing, and other non-turn-end moves.
+	// Unlike TurnSettledEvent it is state transition evidence: producers send it
+	// only when the ActivityState signature changes, never for a timestamp-only
+	// update or for an Unanswered/LiveStale placeholder.
+	EventKindActivityChanged EventKind = "activity.changed"
 )
 
 // SubscriptionID names one live subscription, used by Unsubscribe.

@@ -1478,3 +1478,15 @@ func TestRegistryCodexStateIndexIsTheDefaultListingPath(t *testing.T) {
 		t.Fatalf("rows = %+v, want the state index row", rows)
 	}
 }
+
+func TestWithSubscriptionCapabilitiesCarriesActivityEvents(t *testing.T) {
+	base := Capabilities{Subscribe: true}
+	got := base.WithSubscriptionCapabilities(sessionadapter.SubscriptionCapabilities{Subscribe: true, ActivityEvents: true})
+	if !got.Subscribe || !got.ActivityEvents {
+		t.Fatalf("overlay lost activity events: %+v", got)
+	}
+	cleared := base.WithSubscriptionCapabilities(sessionadapter.SubscriptionCapabilities{Subscribe: false})
+	if cleared.Subscribe || cleared.ActivityEvents {
+		t.Fatalf("overlay did not clear capabilities: %+v", cleared)
+	}
+}
