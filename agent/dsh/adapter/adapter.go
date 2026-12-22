@@ -248,6 +248,11 @@ func (a *Adapter) FactsAfterFold(ctx context.Context, sessionID string) (session
 	return a.factsFrom(a.fold, sessionID), nil
 }
 
+// ReportsTurnOutcome says this runner's Activity publishes each turn's ending
+// from its own fold (TurnOutcomeReporter). A DSH log closes its turns with
+// turn/end and the outcome consumer folds them, so a round can be awaited.
+func (a *Adapter) ReportsTurnOutcome() bool { return true }
+
 // UserRows answers the tail of the reader's own messages: the one fact that
 // carries text, read on demand so a process-wide facts memo never holds it.
 func (a *Adapter) UserRows(ctx context.Context, sessionID string) (*sessiondata.UserRowsFacts, bool, error) {

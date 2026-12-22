@@ -816,6 +816,42 @@ type UserRowsReader interface {
 	UserRows(ctx context.Context, sessionID string) (rows *sessiondata.UserRowsFacts, have bool, err error)
 }
 
+// TurnOutcomeReporter is the capability that a session's Activity publishes the
+// ending of each turn (Snapshot.Outcome) from the runner's own folded log, so a
+// caller can await a round and say how it ended instead of only reading a phase.
+//
+// It is a method rather than a table row for the same reason
+// SupportsCommandModelSelection is: an adapter that does not report it answers
+// false about itself, which is the only honest source for a fact only the runner
+// knows.
+type TurnOutcomeReporter interface {
+	ReportsTurnOutcome() bool
+}
+
+// VerifyCapabilities is what one verification round needs from one runner: the
+// session's own user rows (the words the prompt quotes), its transcript (the
+// rows a run presents) and the ending of its turns (when the round is over). A
+// runner that answers all three can be verified and can host a verifier, so a
+// caller asks this instead of accepting a runner's name.
+type VerifyCapabilities struct {
+	// Round reports that a verification round can start, be awaited and be
+	// presented on this runner.
+	Round bool
+}
+
+// VerifyCapabilitiesOf answers whether one adapter can carry a verification
+// round, from the interfaces it implements. An adapter that has no such answer
+// is false rather than a guess for the runner behind it.
+func VerifyCapabilitiesOf(adapter Adapter) VerifyCapabilities {
+	if adapter == nil {
+		return VerifyCapabilities{}
+	}
+	_, rows := adapter.(UserRowsReader)
+	_, transcript := adapter.(TranscriptReader)
+	reporter, reports := adapter.(TurnOutcomeReporter)
+	return VerifyCapabilities{Round: rows && transcript && reports && reporter.ReportsTurnOutcome()}
+}
+
 // FactsFolder is Facts with the fold caught up first: the read for a caller that
 // must see what it has just written -- a send that reads the gear before it
 // changes it, an answer that reads the queue it emptied.

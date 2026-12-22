@@ -211,6 +211,14 @@ type Capabilities struct {
 	// SessionModel reports whether the model routes one session carries can be
 	// read through the adapter (DSH today).
 	SessionModel bool
+	// Verify reports whether a verification round can start, be awaited and be
+	// presented on this runner: its activity publishes the ending of each turn
+	// (Snapshot.Outcome), and its transcript and the session's own user rows are
+	// readable through the adapter. It is the table's answer where the interfaces
+	// are not in hand; the adapter's own interfaces (TurnOutcomeReporter,
+	// UserRowsReader, TranscriptReader) are the same question asked directly --
+	// VerifyCapabilitiesOf.
+	Verify bool
 }
 
 // WithPromptCapabilities overlays the prompt capabilities one adapter's
@@ -249,6 +257,15 @@ func (c Capabilities) WithApprovalCapabilities(a sessionadapter.ApprovalCapabili
 // change that cannot land.
 func (c Capabilities) WithPermissionCapabilities(p sessionadapter.PermissionCapabilities) Capabilities {
 	c.Permission = p.Read && p.Write
+	return c
+}
+
+// WithVerifyCapabilities overlays what one adapter answers about a verification
+// round: the static table is the fallback for a runner with no adapter in hand,
+// and the adapter's own interfaces (TurnOutcomeReporter, UserRowsReader,
+// TranscriptReader) win when there is one.
+func (c Capabilities) WithVerifyCapabilities(v sessionadapter.VerifyCapabilities) Capabilities {
+	c.Verify = v.Round
 	return c
 }
 
@@ -345,7 +362,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// own sources already feed, so a subscription answers with no daemon
 		// running. The session actions are the adapter's interfaces too: archive,
 		// fork, edit, inject, compact and the model route read.
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, Permission: true, PermissionPreset: true, Questions: true, CompactionSummary: true, Subscribe: true, ActivityEvents: true, Archive: true, Fork: true, Edit: true, Inject: true, Compact: true, SessionModel: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, Permission: true, PermissionPreset: true, Questions: true, CompactionSummary: true, Subscribe: true, ActivityEvents: true, Archive: true, Fork: true, Edit: true, Inject: true, Compact: true, SessionModel: true, Verify: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a
@@ -361,8 +378,10 @@ func capabilitiesFor(runner string) Capabilities {
 		// has no live transcript stream; its live session events (compaction
 		// lifecycle) come from the adapter's EventSubscriber instead. Its
 		// interface is a native TUI a reader can attach to through the adapter's
-		// TUIAttacher.
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, LiveHosting: true, Subscribe: true, ActivityEvents: true, CompactionSummary: true, Interrupt: true, Create: true, Archive: true, Fork: true, Permission: true}
+		// TUIAttacher. A verification round runs here: the rollout records each
+		// turn's ending, the shared outcome consumer folds it, and the adapter
+		// answers the session's own user rows from the same transcript.
+		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, LiveHosting: true, Subscribe: true, ActivityEvents: true, CompactionSummary: true, Interrupt: true, Create: true, Archive: true, Fork: true, Permission: true, Verify: true}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table
