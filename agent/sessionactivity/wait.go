@@ -133,8 +133,15 @@ func ClosedTurns(runner, sessionID string) int64 {
 func ClosedTurnsSource(src Source, sessionID string) int64 {
 	src = src.Normalize()
 	sessionID = strings.TrimSpace(sessionID)
-	if src.Runner != RunnerDSH || sessionID == "" {
+	if src.Runner == "" || sessionID == "" {
 		return 0
 	}
-	return pickOutcome(src.Home, sessionID, ProbeForSource(src).outcomeSource()).Turns
+	// Any runner whose adapter registered an outcome source answers here. A
+	// source that registered none abstains with zero rather than guessing: the
+	// count and the wait it is compared against are the same question.
+	out := pickOutcome(src.Home, sessionID, ProbeForSource(src).outcomeSource())
+	if !out.Known {
+		return 0
+	}
+	return out.Turns
 }

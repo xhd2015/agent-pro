@@ -45,14 +45,18 @@ func (p Probe) ReadSource(src Source, sessionID string) (Snapshot, error) {
 		return stampHome(snap, src.Home), err
 	case RunnerGrok:
 		if p.Grok != nil {
-			return p.Grok(sessionID)
+			snap, err := p.Grok(sessionID)
+			return withChatOutcome(snap, err, p, src, sessionID)
 		}
-		return readGrok(homeOr(src, DefaultHome(RunnerGrok)), sessionID)
+		snap, err := readGrok(homeOr(src, DefaultHome(RunnerGrok)), sessionID)
+		return withChatOutcome(snap, err, p, src, sessionID)
 	case RunnerCodex:
 		if p.Codex != nil {
-			return p.Codex(sessionID)
+			snap, err := p.Codex(sessionID)
+			return withChatOutcome(snap, err, p, src, sessionID)
 		}
-		return readCodex(homeOr(src, DefaultHome(RunnerCodex)), sessionID)
+		snap, err := readCodex(homeOr(src, DefaultHome(RunnerCodex)), sessionID)
+		return withChatOutcome(snap, err, p, src, sessionID)
 	default:
 		return Snapshot{}, fmt.Errorf("unknown runner: %s", src.Runner)
 	}
@@ -79,6 +83,32 @@ func SourceFor(id, runner, home string) (Source, bool) {
 		return Source{Runner: runner, Home: home}, true
 	}
 	return Source{}, false
+}
+
+// withChatOutcome attaches the turn ending a chat runner's fold recorded, when
+// that fold is current.
+//
+// The ending is a durable fact of the log and it is the one thing the chat
+// classifier cannot say: liveness plus the newest message tells a session's
+// phase, not which of its turns is over -- which is what a caller awaiting a
+// round reads. Only a current fold testifies: a record behind the newest rows
+// cannot say how the turn those rows opened ended, and answering from it is how an
+// open turn gets called closed. LastEventAt is deliberately not taken here: the
+// contract keeps a verdict and its event clock in one read, and a chat verdict's
+// clock comes from the reader that produced the phase.
+func withChatOutcome(snap Snapshot, err error, p Probe, src Source, sessionID string) (Snapshot, error) {
+	if err != nil {
+		return snap, err
+	}
+	if snap.Outcome != "" {
+		return snap, nil
+	}
+	out := pickOutcome(homeOr(src, DefaultHome(src.Runner)), sessionID, p.outcomeSource())
+	if !out.Known || !out.Current || out.Last == "" {
+		return snap, nil
+	}
+	snap.Outcome = out.Last
+	return snap, nil
 }
 
 // stampHome records the directory an answer came from, so a caller can tell two

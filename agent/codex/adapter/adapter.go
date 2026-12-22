@@ -307,15 +307,24 @@ func (a *Adapter) Usage(ctx context.Context, sessionID string) (sessionusage.Sna
 	return usageSnapshot(snapshot), nil
 }
 
-// Facts answers the folded facts this adapter can project. Codex keeps its turn
-// state in its own thread store, not in a fold, so it answers no row facts; a
-// caller reads them as "no evidence", the same answer an unfurled transcript
-// gives.
+// Facts answers the row facts Codex's own fold holds: the name, the ending of
+// the turns, the directory and the route a turn ran on. A session the fold has
+// not reached yet answers no record rather than an empty one -- "not read" and
+// "read, nothing there" are different states to a caller deciding whether to
+// wait.
 func (a *Adapter) Facts(ctx context.Context, sessionID string) (sessiondata.SessionFacts, error) {
 	if err := ctx.Err(); err != nil {
 		return sessiondata.SessionFacts{}, err
 	}
-	return sessiondata.SessionFacts{SessionID: sessionID}, nil
+	sessionID = strings.TrimSpace(sessionID)
+	if a.fold == nil || sessionID == "" {
+		return sessiondata.SessionFacts{SessionID: sessionID}, nil
+	}
+	snapshot, ok := a.fold(a.src, sessionID)
+	if !ok {
+		return sessiondata.SessionFacts{SessionID: sessionID}, nil
+	}
+	return codexFacts(snapshot, sessionID), nil
 }
 
 // Activity answers this session's Codex activity snapshot. The installed
@@ -430,12 +439,22 @@ func (f factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
 	if src.Runner != RunnerKind {
 		return nil, fmt.Errorf("codex adapter cannot serve runner %q", src.Runner)
 	}
-	return &Adapter{
+	a := &Adapter{
 		src:     src,
 		cursors: map[string]*codexsessions.ActivityCursor{},
 		follows: map[string]*followState{},
 		opts:    f.opts,
-	}, nil
+	}
+	// The source's evidence is filed under its directory, so a caller that holds
+	// only a Source -- the shared waiter, `ClosedTurns` -- reads through this
+	// adapter instead of guessing from a runner name. Codex has no daemon to ask,
+	// so the probe carries the folded outcome alone.
+	sessionactivity.RegisterSourceProbe(sessionactivity.Source{
+		ID:     src.ID,
+		Runner: RunnerKind,
+		Home:   src.Home,
+	}, a.activityProbe())
+	return a, nil
 }
 
 // CodexTitleID is the fold that names a Codex session.

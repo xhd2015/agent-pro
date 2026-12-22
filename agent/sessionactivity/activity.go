@@ -77,7 +77,13 @@ type Probe struct {
 	// turn dead, and there is no process-wide fallback for the same reason as
 	// RunStatus: one fold describes one log. Like RunStatus they are asked with
 	// the session's own directory -- a lease lives inside one home. They do not
-	// apply when DSH is set, and they never apply to Grok or Codex.
+	// apply when DSH is set (that reader composes its own verdict).
+	//
+	// Outcome applies to any runner that registers an outcome source -- DSH and
+	// Codex today: a chat runner's phase stays with its liveness and newest
+	// message, while the ending of its turns comes from the same fold its adapter
+	// reads. Writers describes a write lease, which is a DSH daemon's evidence;
+	// a runner without one leaves it nil and abstains.
 	Outcome DurableOutcomeSource
 	Writers WriterSource
 }
