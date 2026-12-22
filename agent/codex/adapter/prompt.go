@@ -39,7 +39,9 @@ func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prom
 	// PromptSteerSender or PendingPromptSteerer, so those capabilities are false
 	// by type assertion and a steer request is refused instead of silently
 	// downgraded to an ordinary send.
-	receipt, err := codexsessions.DeliverMessage(ctx, a.src.Home, sessionID, d, nil)
+	receipt, err := codexsessions.DeliverMessage(ctx, a.src.Home, sessionID, d, &codexsessions.DeliverOpts{
+		ThreadConfig: a.compactionThreadConfig(),
+	})
 	if err != nil {
 		return sessiondata.PromptReceipt{}, submitRefusal(sessionID, err)
 	}

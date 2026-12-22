@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	"github.com/xhd2015/agent-pro/agent/codex/appserver"
 )
 
@@ -27,6 +28,12 @@ var ErrModelBusy = errors.New("another writer owns this codex session")
 // thread has to be loaded first (thread/resume), which is why this is a call of
 // its own rather than a field on a prompt.
 func SetModel(ctx context.Context, codexHome, sessionID, model, effort string, allowStart bool) error {
+	return SetModelWithConfig(ctx, codexHome, sessionID, model, effort, allowStart, nil)
+}
+
+// SetModelWithConfig is SetModel with the per-thread config (compaction
+// overrides) every resume must carry so loading the thread does not clear them.
+func SetModelWithConfig(ctx context.Context, codexHome, sessionID, model, effort string, allowStart bool, threadConfig *adhoc.CodexThreadConfig) error {
 	sessionID = strings.TrimSpace(sessionID)
 	model = strings.TrimSpace(model)
 	if sessionID == "" {
@@ -50,7 +57,14 @@ func SetModel(ctx context.Context, codexHome, sessionID, model, effort string, a
 	loaded, loadErr := client.LoadedThreadIDs(callCtx)
 	alreadyLoaded := loadErr == nil && containsString(loaded, sessionID)
 	if !alreadyLoaded {
-		if _, err := client.ResumeThread(callCtx, sessionID); err != nil {
+		if threadConfig != nil && !threadConfig.Empty() {
+			if _, err := client.ResumeThreadWith(callCtx, appserver.ResumeParams{ThreadID: sessionID, Config: threadConfig, ExcludeTurns: true}); err != nil {
+				if codexWriterConflict(err) {
+					return ErrModelBusy
+				}
+				return fmt.Errorf("load codex thread: %w", err)
+			}
+		} else if _, err := client.ResumeThread(callCtx, sessionID); err != nil {
 			if codexWriterConflict(err) {
 				return ErrModelBusy
 			}

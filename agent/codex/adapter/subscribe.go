@@ -169,7 +169,7 @@ func (a *Adapter) ensureWatcherLocked(ctx context.Context, sessionID string, all
 	})
 	// Joining the thread is what subscribes this connection to its
 	// notifications; an unloaded thread answers "thread not found".
-	if _, err := client.ResumeThread(ctx, sessionID); err != nil {
+	if _, err := a.resumeThread(ctx, client, sessionID); err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("subscribe codex thread: %w", err)
 	}

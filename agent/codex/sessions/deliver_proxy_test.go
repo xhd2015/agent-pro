@@ -46,7 +46,7 @@ func TestProxyDeliveryResumesWithTheProviderTable(t *testing.T) {
 		}
 	})
 	receipt, used, err := deliverViaAppServerWith(context.Background(), home, id,
-		Delivery{Text: "hello proxy", RequestID: "proxy-1"}, conn, &launch, 2*time.Second, 10*time.Millisecond)
+		Delivery{Text: "hello proxy", RequestID: "proxy-1"}, conn, &launch, nil, 2*time.Second, 10*time.Millisecond)
 	if !used || err != nil {
 		t.Fatalf("used=%v err=%v", used, err)
 	}
@@ -108,7 +108,7 @@ func TestProxyDeliveryClassifiesProviderRefusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			home := deliverAppServerFixtureWithError(t, id, tc.message)
 			_, used, err := deliverViaAppServerWith(context.Background(), home, id,
-				Delivery{Text: "hello"}, conn, &launch, time.Second, 10*time.Millisecond)
+				Delivery{Text: "hello"}, conn, &launch, nil, time.Second, 10*time.Millisecond)
 			if !used {
 				t.Fatal("the app-server was not used")
 			}

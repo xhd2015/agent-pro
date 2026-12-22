@@ -128,13 +128,41 @@ func (s CodexProviderSettings) toml() (string, error) {
 	return out + `}`, nil
 }
 
+// CodexCompactionOverrides is the automatic-compaction pair Codex accepts in a
+// thread's `config` object: an integer percent (1..100, Codex reads a u8) and an
+// absolute token limit. Zero fields mean "do not send this key"; there is no
+// null form (Codex rejects null for the percent key and clears by omission).
+type CodexCompactionOverrides struct {
+	Percent        int
+	AbsoluteTokens int64
+}
+
+// Empty reports that neither override is set.
+func (o CodexCompactionOverrides) Empty() bool {
+	return o.Percent == 0 && o.AbsoluteTokens == 0
+}
+
+// Validate refuses values Codex would reject or misread. Codex itself accepts a
+// negative absolute limit, so this check is the only guard.
+func (o CodexCompactionOverrides) Validate() error {
+	if o.Percent < 0 || o.Percent > 100 {
+		return fmt.Errorf("codex compaction percent must be an integer in 0..100, got %d", o.Percent)
+	}
+	if o.AbsoluteTokens < 0 {
+		return fmt.Errorf("codex compaction absoluteTokens must not be negative, got %d", o.AbsoluteTokens)
+	}
+	return nil
+}
+
 // CodexThreadConfig is the `config` object a Codex thread is started or resumed
 // with.
 //
 // The map exists because the provider id is the key: there is no static field
 // name for it. The value is typed, so a table cannot carry a half-written entry.
+// Compaction overrides may travel alone (a native thread) or beside the table.
 type CodexThreadConfig struct {
-	providers map[ProviderID]CodexProviderSettings
+	providers  map[ProviderID]CodexProviderSettings
+	compaction CodexCompactionOverrides
 }
 
 // Providers answers a copy of the table, so a caller cannot edit the config it
@@ -153,14 +181,61 @@ func (c CodexThreadConfig) Provider(id ProviderID) (CodexProviderSettings, bool)
 	return settings, ok
 }
 
-// Empty reports that this config carries no provider table. A launcher sends no
-// `config` for it: the thread then uses the daemon's own configuration.
-func (c CodexThreadConfig) Empty() bool { return len(c.providers) == 0 }
+// WithCompaction returns a config carrying the given overrides. Empty
+// overrides clear them: the keys are omitted on the wire, which is how Codex
+// clears a thread's previous override.
+func (c CodexThreadConfig) WithCompaction(overrides CodexCompactionOverrides) CodexThreadConfig {
+	out := c
+	if overrides.Empty() {
+		out.compaction = CodexCompactionOverrides{}
+	} else {
+		out.compaction = overrides
+	}
+	return out
+}
 
-// Validate refuses a table Codex would reject.
+// Compaction answers the configured overrides and whether any is set.
+func (c CodexThreadConfig) Compaction() (CodexCompactionOverrides, bool) {
+	return c.compaction, !c.compaction.Empty()
+}
+
+// Merge returns a config carrying this table plus the other's provider table
+// (when it has one) and compaction overrides (when it has any). A compaction
+// override from other wins; an empty one leaves this config's override alone.
+func (c CodexThreadConfig) Merge(other CodexThreadConfig) CodexThreadConfig {
+	out := c
+	if len(other.providers) > 0 {
+		merged := make(map[ProviderID]CodexProviderSettings, len(c.providers)+len(other.providers))
+		for id, settings := range c.providers {
+			merged[id] = settings
+		}
+		for id, settings := range other.providers {
+			merged[id] = settings
+		}
+		out.providers = merged
+	}
+	if !other.compaction.Empty() {
+		out.compaction = other.compaction
+	}
+	return out
+}
+
+// Empty reports that this config carries neither a provider table nor a
+// compaction override. A launcher sends no `config` for it: the thread then
+// uses the daemon's own configuration.
+func (c CodexThreadConfig) Empty() bool {
+	return len(c.providers) == 0 && c.compaction.Empty()
+}
+
+// Validate refuses a config Codex would reject.
 func (c CodexThreadConfig) Validate() error {
-	if len(c.providers) == 0 {
-		return errors.New("codex thread config carries no provider")
+	if c.Empty() {
+		return errors.New("codex thread config carries no provider or compaction override")
+	}
+	if !c.compaction.Empty() {
+		if err := c.compaction.Validate(); err != nil {
+			return err
+		}
 	}
 	for id, settings := range c.providers {
 		if strings.TrimSpace(string(id)) == "" {
@@ -179,16 +254,26 @@ func (c CodexThreadConfig) MarshalJSON() ([]byte, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(c.providers))
-	for id := range c.providers {
-		ids = append(ids, string(id))
+	out := map[string]any{}
+	if len(c.providers) > 0 {
+		ids := make([]string, 0, len(c.providers))
+		for id := range c.providers {
+			ids = append(ids, string(id))
+		}
+		sort.Strings(ids)
+		table := make(map[string]CodexProviderSettings, len(c.providers))
+		for _, id := range ids {
+			table[id] = c.providers[ProviderID(id)]
+		}
+		out["model_providers"] = table
 	}
-	sort.Strings(ids)
-	table := make(map[string]CodexProviderSettings, len(c.providers))
-	for _, id := range ids {
-		table[id] = c.providers[ProviderID(id)]
+	if c.compaction.Percent != 0 {
+		out["model_post_turn_compact_threshold_percent"] = c.compaction.Percent
 	}
-	return json.Marshal(map[string]any{"model_providers": table})
+	if c.compaction.AbsoluteTokens != 0 {
+		out["model_auto_compact_token_limit"] = c.compaction.AbsoluteTokens
+	}
+	return json.Marshal(out)
 }
 
 // CodexThreadLaunch is what one start or resume must carry together: the provider

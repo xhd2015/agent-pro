@@ -646,6 +646,58 @@ func (r *Registry) CompactionSummary(ctx context.Context, sourceID, sessionID st
 	return reader.CompactionSummary(ctx, sessionID, address)
 }
 
+// CompactionRules reads one agent runner's automatic-compaction rules through
+// the adapter bound to that source. A runner without the capability answers
+// ErrUnsupportedRunner; an unconfigured id is ErrUnknownSource.
+func (r *Registry) CompactionRules(ctx context.Context, sourceID string) (sessiondata.CompactionRules, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.CompactionRules{}, err
+	}
+	caps := CompactionRulesCapabilitiesOf(adapter)
+	if !caps.Read {
+		return sessiondata.CompactionRules{}, fmt.Errorf("%w: compaction rules for %s", ErrUnsupportedRunner, sourceID)
+	}
+	reader, ok := adapter.(CompactionRulesReader)
+	if !ok {
+		return sessiondata.CompactionRules{}, fmt.Errorf("%w: compaction rules for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return reader.CompactionRules(ctx)
+}
+
+// SetCompactionRules applies one agent runner's automatic-compaction rules
+// through the adapter bound to that source. Invalid rules are refused before
+// the adapter is consulted; zero fields clear the setting. A runner without the
+// capability answers ErrUnsupportedRunner.
+func (r *Registry) SetCompactionRules(ctx context.Context, sourceID string, rules sessiondata.CompactionRules) error {
+	if err := sessiondata.ValidateCompactionRules(rules); err != nil {
+		return err
+	}
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return err
+	}
+	if caps := CompactionRulesCapabilitiesOf(adapter); !caps.Write {
+		return fmt.Errorf("%w: compaction rules for %s", ErrUnsupportedRunner, sourceID)
+	}
+	writer, ok := adapter.(CompactionRulesWriter)
+	if !ok {
+		return fmt.Errorf("%w: compaction rules for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return writer.SetCompactionRules(ctx, rules)
+}
+
+// CompactionRulesCapabilities answers how one source's adapter can read or set
+// compaction rules. An unknown source or an adapter without the capability
+// answers the zero set.
+func (r *Registry) CompactionRulesCapabilities(sourceID string) CompactionRulesCapabilities {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return CompactionRulesCapabilities{}
+	}
+	return CompactionRulesCapabilitiesOf(adapter)
+}
+
 // ControlSession applies one control verb (pause, continue, cancel) to a live
 // session through the adapter that owns it. A runner that implements no
 // SessionController answers ErrUnsupportedRunner.

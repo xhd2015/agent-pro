@@ -111,7 +111,7 @@ func (a *Adapter) SetModel(ctx context.Context, sessionID string, route sessiond
 		}
 		return err
 	}
-	err := codexsessions.SetModel(ctx, a.src.Home, sessionID, model, route.ReasoningEffort, opts.AllowServiceStart)
+	err := codexsessions.SetModelWithConfig(ctx, a.src.Home, sessionID, model, route.ReasoningEffort, opts.AllowServiceStart, a.compactionThreadConfig())
 	switch {
 	case err == nil:
 		return nil

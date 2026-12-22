@@ -23,7 +23,7 @@ import (
 // Joining is the Codex-supported takeover: the shared server keeps serving its
 // other sessions, and an attached TUI stays connected if the user still wants it.
 func deliverViaAppServer(ctx context.Context, codexHome, sessionID string, d Delivery, timeout, pollInterval time.Duration) (DeliveryReceipt, bool, error) {
-	return deliverViaAppServerWith(ctx, codexHome, sessionID, d, nil, nil, timeout, pollInterval)
+	return deliverViaAppServerWith(ctx, codexHome, sessionID, d, nil, nil, nil, timeout, pollInterval)
 }
 
 // deliverViaAppServerWith is deliverViaAppServer for a connection-scoped thread.
@@ -33,7 +33,7 @@ func deliverViaAppServer(ctx context.Context, codexHome, sessionID string, d Del
 // or it is refused as "no longer configured" (the app-server restarted, or a
 // second client took over). A native thread passes no launch and joins exactly as
 // before.
-func deliverViaAppServerWith(ctx context.Context, codexHome, sessionID string, d Delivery, conn *adhoc.CodexConnection, launch *adhoc.CodexThreadLaunch, timeout, pollInterval time.Duration) (DeliveryReceipt, bool, error) {
+func deliverViaAppServerWith(ctx context.Context, codexHome, sessionID string, d Delivery, conn *adhoc.CodexConnection, launch *adhoc.CodexThreadLaunch, threadConfig *adhoc.CodexThreadConfig, timeout, pollInterval time.Duration) (DeliveryReceipt, bool, error) {
 	if _, err := os.Stat(appserver.SocketPath(codexHome)); err != nil {
 		return DeliveryReceipt{}, false, nil
 	}
@@ -52,17 +52,7 @@ func deliverViaAppServerWith(ctx context.Context, codexHome, sessionID string, d
 	defer client.Close()
 
 	resumeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	if launch != nil {
-		_, err = client.ResumeThreadWith(resumeCtx, appserver.ResumeParams{
-			ThreadID:      sessionID,
-			Model:         launch.Model,
-			ModelProvider: launch.ProviderID,
-			Config:        &launch.Config,
-			ExcludeTurns:  true,
-		})
-	} else {
-		_, err = client.ResumeThread(resumeCtx, sessionID)
-	}
+	_, err = resumeCodexThread(resumeCtx, client, sessionID, launch, threadConfig)
 	cancel()
 	if err != nil {
 		if launch != nil {
@@ -95,7 +85,7 @@ func deliverViaAppServerWith(ctx context.Context, codexHome, sessionID string, d
 		// restart with the credential's environment is the answer, and the retry is
 		// the only one.
 		if RestartAppServerFor(ctx, codexHome, conn) {
-			return deliverViaAppServerRetry(ctx, codexHome, sessionID, d, conn, launch, timeout, pollInterval)
+			return deliverViaAppServerRetry(ctx, codexHome, sessionID, d, conn, launch, threadConfig, timeout, pollInterval)
 		}
 	}
 	if turnErr != nil {
@@ -133,7 +123,7 @@ func deliveryInputs(d Delivery) []appserver.UserInput {
 
 // deliverViaAppServerRetry is one bounded second attempt after the daemon was
 // restarted with a credential's environment. It never restarts again.
-func deliverViaAppServerRetry(ctx context.Context, codexHome, sessionID string, d Delivery, conn *adhoc.CodexConnection, launch *adhoc.CodexThreadLaunch, timeout, pollInterval time.Duration) (DeliveryReceipt, bool, error) {
+func deliverViaAppServerRetry(ctx context.Context, codexHome, sessionID string, d Delivery, conn *adhoc.CodexConnection, launch *adhoc.CodexThreadLaunch, threadConfig *adhoc.CodexThreadConfig, timeout, pollInterval time.Duration) (DeliveryReceipt, bool, error) {
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	client, err := appserver.Dial(callCtx, codexHome)
 	cancel()
@@ -142,13 +132,7 @@ func deliverViaAppServerRetry(ctx context.Context, codexHome, sessionID string, 
 	}
 	defer client.Close()
 	resumeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	_, err = client.ResumeThreadWith(resumeCtx, appserver.ResumeParams{
-		ThreadID:      sessionID,
-		Model:         launch.Model,
-		ModelProvider: launch.ProviderID,
-		Config:        &launch.Config,
-		ExcludeTurns:  true,
-	})
+	_, err = resumeCodexThread(resumeCtx, client, sessionID, launch, threadConfig)
 	cancel()
 	if err != nil {
 		if refusal := classifyProviderRefusal(err); refusal != nil {
@@ -218,4 +202,32 @@ func classifyProviderRefusal(err error) error {
 		return providerRefusal(ProviderRefusalNotConfigured, err)
 	}
 	return nil
+}
+
+// resumeCodexThread is the one resume rule every path shares: a bound adhoc
+// connection supplies the provider table and the compaction overrides merge into
+// it; a native thread with compaction overrides resumes with config alone; a
+// native thread with neither keeps the original no-config resume.
+func resumeCodexThread(ctx context.Context, client *appserver.Client, sessionID string, launch *adhoc.CodexThreadLaunch, threadConfig *adhoc.CodexThreadConfig) (appserver.ThreadStatus, error) {
+	if launch != nil {
+		config := launch.Config
+		if threadConfig != nil && !threadConfig.Empty() {
+			config = config.Merge(*threadConfig)
+		}
+		return client.ResumeThreadWith(ctx, appserver.ResumeParams{
+			ThreadID:      sessionID,
+			Model:         launch.Model,
+			ModelProvider: launch.ProviderID,
+			Config:        &config,
+			ExcludeTurns:  true,
+		})
+	}
+	if threadConfig != nil && !threadConfig.Empty() {
+		return client.ResumeThreadWith(ctx, appserver.ResumeParams{
+			ThreadID:     sessionID,
+			Config:       threadConfig,
+			ExcludeTurns: true,
+		})
+	}
+	return client.ResumeThread(ctx, sessionID)
 }

@@ -59,6 +59,15 @@ type Adapter struct {
 	manual         map[string]map[string]bool
 	compactionBusy map[string]bool
 
+	// compactionMu guards the per-source compaction rules and the cached
+	// capability answer. The rules live in memory only: eluc stores them and
+	// re-supplies them on startup/page load, and Codex keeps no global setting for
+	// them.
+	compactionMu     sync.Mutex
+	compactionRules  sessiondata.CompactionRules
+	compactionProbed bool
+	compactionCaps   sessionadapter.CompactionRulesCapabilities
+
 	// Source-wide event pumps and the shared Activity observer. The observer
 	// is source-level, like DSH's: one baseline per thread, one periodic
 	// fallback read for PID/rollout changes that have no app-server push.
@@ -141,6 +150,11 @@ type Options struct {
 	// models anyway gets sessiondata.ErrLLMProxyNotConfigured rather than a
 	// shorter list.
 	LLMProxyModels func(ctx context.Context) (sessiondata.LLMProxyModelListing, error)
+	// CodexVersion answers the Codex CLI version this home runs (for example
+	// "codex-cli 0.179.0"). Nil runs `codex --version`. It gates the compaction
+	// rules capability: older Codex silently ignores the config keys, so a
+	// version check is the only way to answer honestly.
+	CodexVersion func(ctx context.Context) (string, error)
 }
 
 // wait answers the wait door, defaulting to a timer bounded by ctx.

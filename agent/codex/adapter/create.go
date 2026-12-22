@@ -36,6 +36,7 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 		return sessiondata.CreatedSession{}, fmt.Errorf("%w: codex home is not configured", sessiondata.ErrSessionCreateUnavailable)
 	}
 	params := appserver.ThreadStartParams{Cwd: dir}
+	params.Config = a.withCompaction(params.Config)
 	preset := strings.TrimSpace(opts.PermissionPreset)
 	// A proxy pick is a connection, not a provider name: Codex was never told about
 	// this route, so the thread has to carry the provider table that makes it
@@ -56,7 +57,7 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 			}
 			params.ModelProvider = launch.ProviderID
 			params.Model = launch.Model
-			params.Config = &launch.Config
+			params.Config = a.withCompaction(&launch.Config)
 		} else {
 			params.ModelProvider = adhoc.ProviderID(strings.TrimSpace(route.Provider))
 			params.Model = strings.TrimSpace(route.Model)

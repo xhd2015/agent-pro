@@ -63,7 +63,7 @@ func (a *Adapter) pumpOnce(ctx context.Context, fn func(sessiondata.Event)) {
 			if joined[rollout.ID] {
 				continue
 			}
-			if _, err := client.ResumeThread(ctx, rollout.ID); err != nil {
+			if _, err := a.resumeThread(ctx, client, rollout.ID); err != nil {
 				continue
 			}
 			joined[rollout.ID] = true

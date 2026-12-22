@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/xhd2015/agent-pro/agent/codex/adhoc"
 	"os"
 	"strings"
 	"sync"
@@ -126,6 +127,12 @@ var permissionRolloutCache sync.Map // path -> permissionCacheEntry
 // daemon already has it loaded, and from the latest rollout turn_context
 // otherwise. A read never starts the daemon or loads a thread.
 func ReadPermission(ctx context.Context, codexHome, sessionID string) (sessiondata.PermissionRead, error) {
+	return ReadPermissionWithConfig(ctx, codexHome, sessionID, nil)
+}
+
+// ReadPermissionWithConfig is ReadPermission with the per-thread config every
+// resume carries so a read probe does not clear compaction overrides.
+func ReadPermissionWithConfig(ctx context.Context, codexHome, sessionID string, threadConfig *adhoc.CodexThreadConfig) (sessiondata.PermissionRead, error) {
 	if err := ctx.Err(); err != nil {
 		return sessiondata.PermissionRead{}, err
 	}
@@ -133,7 +140,7 @@ func ReadPermission(ctx context.Context, codexHome, sessionID string) (sessionda
 	if sessionID == "" {
 		return sessiondata.PermissionRead{}, fmt.Errorf("codex session is required")
 	}
-	if sample, ok := permissionFromAppServer(ctx, codexHome, sessionID); ok {
+	if sample, ok := permissionFromAppServer(ctx, codexHome, sessionID, threadConfig); ok {
 		return sessiondata.PermissionRead{Facts: sample.facts}, nil
 	}
 	if path, err := Find(codexHome, sessionID); err == nil {
@@ -143,7 +150,7 @@ func ReadPermission(ctx context.Context, codexHome, sessionID string) (sessionda
 	return sessiondata.PermissionRead{Facts: sessiondata.PermissionFacts{Options: PermissionOptions()}}, nil
 }
 
-func permissionFromAppServer(ctx context.Context, codexHome, sessionID string) (permissionSample, bool) {
+func permissionFromAppServer(ctx context.Context, codexHome, sessionID string, threadConfig *adhoc.CodexThreadConfig) (permissionSample, bool) {
 	if _, err := os.Stat(appserver.SocketPath(codexHome)); err != nil {
 		return permissionSample{}, false
 	}
@@ -159,7 +166,7 @@ func permissionFromAppServer(ctx context.Context, codexHome, sessionID string) (
 		return permissionSample{}, false
 	}
 	status, err := client.ResumeThreadWith(callCtx, appserver.ResumeParams{
-		ThreadID: sessionID, ExcludeTurns: true,
+		ThreadID: sessionID, Config: nonEmptyThreadConfig(threadConfig), ExcludeTurns: true,
 	})
 	if err != nil {
 		return permissionSample{}, false
@@ -320,6 +327,13 @@ func rolloutPermission(path string) permissionSample {
 // false, where a stopped service is refused), refuses a thread another writer
 // owns, and refuses while a turn is running.
 func SetPermission(ctx context.Context, codexHome, sessionID, preset string, allowStart bool) error {
+	return SetPermissionWithConfig(ctx, codexHome, sessionID, preset, allowStart, nil)
+}
+
+// SetPermissionWithConfig is SetPermission with the per-thread config the
+// resume carries. A resumed thread without the config would lose its compaction
+// overrides.
+func SetPermissionWithConfig(ctx context.Context, codexHome, sessionID, preset string, allowStart bool, threadConfig *adhoc.CodexThreadConfig) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -356,7 +370,7 @@ func SetPermission(ctx context.Context, codexHome, sessionID, preset string, all
 		cwd = strings.TrimSpace(info.Cwd)
 	} else {
 		status, err := client.ResumeThreadWith(callCtx, appserver.ResumeParams{
-			ThreadID: sessionID, ExcludeTurns: true,
+			ThreadID: sessionID, Config: nonEmptyThreadConfig(threadConfig), ExcludeTurns: true,
 		})
 		if err != nil {
 			if codexWriterConflict(err) {
@@ -393,4 +407,13 @@ func PermissionCacheReset() {
 		permissionRolloutCache.Delete(key)
 		return true
 	})
+}
+
+// nonEmptyThreadConfig answers a pointer only when it carries something, so a
+// nil or zero config keeps the plain resume path.
+func nonEmptyThreadConfig(config *adhoc.CodexThreadConfig) *adhoc.CodexThreadConfig {
+	if config == nil || config.Empty() {
+		return nil
+	}
+	return config
 }

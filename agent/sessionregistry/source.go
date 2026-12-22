@@ -149,6 +149,11 @@ type Capabilities struct {
 	// CompactionSummaryReader: the summary text of a compaction fold can be read
 	// through the adapter (DSH and Codex today).
 	CompactionSummary bool
+	// CompactionRules reports whether this runner's automatic-compaction rules
+	// can be read or set through the adapter (CompactionRulesReader /
+	// CompactionRulesWriter). The two halves are separate: a caller that needs
+	// the distinction asks the adapter's CompactionRulesCapabilities.
+	CompactionRules bool
 	// SessionPage reports whether this runner has its own session page the
 	// preview can embed.
 	//
@@ -268,6 +273,13 @@ func (c Capabilities) WithSubscriptionCapabilities(s sessionadapter.Subscription
 // one adapter's interface set answers, on the same terms as the overlays above.
 func (c Capabilities) WithCompactionSummaryCapabilities(s sessionadapter.CompactionSummaryCapabilities) Capabilities {
 	c.CompactionSummary = s.Read
+	return c
+}
+
+// WithCompactionRulesCapabilities overlays the compaction rules capability one
+// adapter's interface set answers, on the same terms as the overlays above.
+func (c Capabilities) WithCompactionRulesCapabilities(s sessionadapter.CompactionRulesCapabilities) Capabilities {
+	c.CompactionRules = s.Read || s.Write
 	return c
 }
 

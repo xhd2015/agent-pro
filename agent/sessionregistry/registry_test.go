@@ -454,6 +454,26 @@ func TestCapabilitiesOverlayCompactionSummaryInterfaces(t *testing.T) {
 	}
 }
 
+func TestCapabilitiesOverlayCompactionRulesInterfaces(t *testing.T) {
+	caps := Capabilities{List: true}.WithCompactionRulesCapabilities(sessionadapter.CompactionRulesCapabilities{Read: true})
+	if !caps.List || !caps.CompactionRules {
+		t.Fatalf("overlaid caps = %+v", caps)
+	}
+	writeOnly := Capabilities{}.WithCompactionRulesCapabilities(sessionadapter.CompactionRulesCapabilities{Write: true})
+	if !writeOnly.CompactionRules {
+		t.Fatalf("a write-only adapter lost the bit: %+v", writeOnly)
+	}
+	missing := Capabilities{CompactionRules: true}.WithCompactionRulesCapabilities(sessionadapter.CompactionRulesCapabilities{})
+	if missing.CompactionRules {
+		t.Fatalf("an adapter without compaction rules kept the bit: %+v", missing)
+	}
+	for _, runner := range []string{sessionactivity.RunnerDSH, sessionactivity.RunnerCodex} {
+		if CapsForRunner(runner).CompactionRules {
+			t.Fatalf("static table claimed compaction rules for %s before any adapter implements them", runner)
+		}
+	}
+}
+
 func TestCapabilitiesOverlaySessionControlInterfaces(t *testing.T) {
 	dsh := Capabilities{}.WithSessionControlCapabilities(sessionadapter.SessionControlCapabilities{Pause: true, Continue: true, Cancel: true})
 	if !dsh.Pause || !dsh.Interrupt {

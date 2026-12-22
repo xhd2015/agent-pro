@@ -119,6 +119,10 @@ type DeliverOpts struct {
 	// AppServerJoin is the rejoin probe. Nil uses deliverViaAppServer. It
 	// returns used=false when no managed Codex app-server can join the session.
 	AppServerJoin func(ctx context.Context, codexHome, sessionID string, d Delivery) (bool, error)
+	// ThreadConfig is the per-thread config (compaction overrides) every resume
+	// must carry. Codex does not persist per-thread config with the rollout, so a
+	// resume without it clears the previous overrides.
+	ThreadConfig *adhoc.CodexThreadConfig
 }
 
 // Delivery is one user message a caller asks a Codex session to accept: the
@@ -309,7 +313,7 @@ func joinCodexAppServer(opts *DeliverOpts, ctx context.Context, codexHome, sessi
 		used, err := opts.AppServerJoin(ctx, codexHome, sessionID, d)
 		return used, DeliveryReceipt{RequestID: d.RequestID}, err
 	}
-	receipt, used, err := deliverViaAppServerWith(ctx, codexHome, sessionID, d, conn, launch, opts.Timeout, opts.PollInterval)
+	receipt, used, err := deliverViaAppServerWith(ctx, codexHome, sessionID, d, conn, launch, opts.ThreadConfig, opts.Timeout, opts.PollInterval)
 	return used, receipt, err
 }
 

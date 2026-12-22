@@ -30,6 +30,12 @@ type Source struct {
 	// that does not set it never receives the field, which is the conservative
 	// default an older host needs.
 	CommandModelSelection bool
+	// CompactionRules reports whether this source's backend serves the
+	// compaction/rules endpoints. dsh-go does; Node dsh has no such endpoint.
+	// The caller sets it for the same reason as CommandModelSelection: one
+	// adapter serves both dsh and dsh-go sources, and only the caller knows
+	// which binary a source points at.
+	CompactionRules bool
 }
 
 // Endpoint is one runner instance's reachable address, as configured by the

@@ -44,7 +44,7 @@ func (a *Adapter) ControlSession(ctx context.Context, sessionID string, action s
 		return fmt.Errorf("%w: %v", sessiondata.ErrSessionControlUnavailable, err)
 	}
 	defer client.Close()
-	status, err := client.ResumeThread(callCtx, sessionID)
+	status, err := a.resumeThread(callCtx, client, sessionID)
 	if err != nil {
 		return controlRefusalOrError(err, sessionID)
 	}

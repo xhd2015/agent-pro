@@ -23,7 +23,7 @@ func (a *Adapter) Permission(ctx context.Context, sessionID string) (sessiondata
 	if err := ctx.Err(); err != nil {
 		return sessiondata.PermissionRead{}, err
 	}
-	read, err := codexsessions.ReadPermission(ctx, a.src.Home, sessionID)
+	read, err := codexsessions.ReadPermissionWithConfig(ctx, a.src.Home, sessionID, a.compactionThreadConfig())
 	if err != nil {
 		return sessiondata.PermissionRead{}, err
 	}
@@ -49,7 +49,7 @@ func (a *Adapter) SetPermission(ctx context.Context, sessionID, preset string, o
 	if _, ok := codexsessions.PermissionApprovalPolicy(preset); !ok {
 		return "", fmt.Errorf("%w: %q", sessiondata.ErrPermissionPresetUnknown, preset)
 	}
-	err := codexsessions.SetPermission(ctx, a.src.Home, sessionID, preset, opts.AllowServiceStart)
+	err := codexsessions.SetPermissionWithConfig(ctx, a.src.Home, sessionID, preset, opts.AllowServiceStart, a.compactionThreadConfig())
 	if err != nil {
 		if errors.Is(err, sessiondata.ErrPermissionPresetUnknown) {
 			return "", err
