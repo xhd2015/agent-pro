@@ -13,6 +13,16 @@ import (
 // It is one verb with options rather than three entry points: every caller wants
 // "a session in this directory, on this route", and the differences (a gear, a
 // first message, a draft) are properties of that request, not of the runner.
+//
+// An empty CreateSession (no Prompt) is a session from the moment it answers:
+// its id is readable and its first message is deliverable. A runner whose
+// storage only comes into being with the first turn -- Codex writes a thread's
+// rollout when a turn runs, not when the thread is started -- has to keep that
+// difference inside its own adapter. "No content yet" reads as an empty
+// transcript with the session's own header, never as ErrSessionNotFound: the
+// id answered by a creation that succeeded is a session a caller may read and
+// send to, and one that answered not-found would make the creation's own answer
+// a lie.
 type SessionCreator interface {
 	CreateSession(ctx context.Context, opts sessiondata.SessionCreateOptions) (sessiondata.CreatedSession, error)
 }

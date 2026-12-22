@@ -60,16 +60,18 @@ func deliverViaAppServerWith(ctx context.Context, codexHome, sessionID string, d
 				return DeliveryReceipt{}, true, refusal
 			}
 		}
-		return DeliveryReceipt{}, false, nil
+		// A thread the daemon holds with no rollout written yet has nothing to
+		// resume: a resume loads the thread from its own file, and there is none.
+		// The service is serving it right now, so the delivery continues on the
+		// held thread and the turn is what writes the file.
+		if !emptyHeldThread(ctx, client, codexHome, sessionID) {
+			return DeliveryReceipt{}, false, nil
+		}
 	}
 
-	path, err := Find(codexHome, sessionID)
+	baseline, err := deliveryBaseline(ctx, client, codexHome, sessionID)
 	if err != nil {
-		return DeliveryReceipt{}, true, fmt.Errorf("%w: %v", ErrDeliverSessionNotFound, err)
-	}
-	baseline, err := codexUserMessageCount(path)
-	if err != nil {
-		return DeliveryReceipt{}, true, fmt.Errorf("read codex rollout baseline: %w", err)
+		return DeliveryReceipt{}, true, err
 	}
 
 	turnCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -138,15 +140,13 @@ func deliverViaAppServerRetry(ctx context.Context, codexHome, sessionID string, 
 		if refusal := classifyProviderRefusal(err); refusal != nil {
 			return DeliveryReceipt{}, true, refusal
 		}
-		return DeliveryReceipt{}, false, nil
+		if !emptyHeldThread(ctx, client, codexHome, sessionID) {
+			return DeliveryReceipt{}, false, nil
+		}
 	}
-	path, err := Find(codexHome, sessionID)
+	baseline, err := deliveryBaseline(ctx, client, codexHome, sessionID)
 	if err != nil {
-		return DeliveryReceipt{}, true, fmt.Errorf("%w: %v", ErrDeliverSessionNotFound, err)
-	}
-	baseline, err := codexUserMessageCount(path)
-	if err != nil {
-		return DeliveryReceipt{}, true, fmt.Errorf("read codex rollout baseline: %w", err)
+		return DeliveryReceipt{}, true, err
 	}
 	turnCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	turnID, turnErr := client.TurnStartWith(turnCtx, sessionID, appserver.TurnParams{
@@ -202,6 +202,41 @@ func classifyProviderRefusal(err error) error {
 		return providerRefusal(ProviderRefusalNotConfigured, err)
 	}
 	return nil
+}
+
+// emptyHeldThread reports whether this session is the one shape a resume
+// refuses because nothing is on disk: a thread the service is holding and that
+// has written no rollout yet. It is a session -- delivering to it is what gives
+// it a first turn -- so a refusal that names it is not "no such session".
+func emptyHeldThread(ctx context.Context, client *appserver.Client, codexHome, sessionID string) bool {
+	if _, err := Find(codexHome, sessionID); err == nil {
+		return false
+	}
+	callCtx, cancel := context.WithTimeout(ctx, heldThreadCallTimeout)
+	defer cancel()
+	_, held := heldThreadByClient(callCtx, client, sessionID)
+	return held
+}
+
+// deliveryBaseline is how many user messages the rollout already carried, the
+// count a delivery has to pass to prove its own message was recorded. A thread
+// with no rollout yet has none, and zero is also the honest answer for it: the
+// file the wait polls is the one this delivery's turn writes.
+func deliveryBaseline(ctx context.Context, client *appserver.Client, codexHome, sessionID string) (int, error) {
+	path, err := Find(codexHome, sessionID)
+	if err != nil {
+		callCtx, cancel := context.WithTimeout(ctx, heldThreadCallTimeout)
+		defer cancel()
+		if _, held := heldThreadByClient(callCtx, client, sessionID); held {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("%w: %v", ErrDeliverSessionNotFound, err)
+	}
+	baseline, err := codexUserMessageCount(path)
+	if err != nil {
+		return 0, fmt.Errorf("read codex rollout baseline: %w", err)
+	}
+	return baseline, nil
 }
 
 // resumeCodexThread is the one resume rule every path shares: a bound adhoc

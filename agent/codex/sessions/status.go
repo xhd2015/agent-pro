@@ -25,12 +25,30 @@ type SessionStatus struct {
 
 // Status returns liveness for a session.
 // Finds the session first (unknown id → error). When checkPID, scans live PIDs.
+// A thread the service holds but has not written yet is a session with no
+// rollout: it is inactive, not unknown, so the answer is a status rather than a
+// miss.
 // FileActive is always false.
 func Status(codexHome, sessionID string, checkPID bool, live *LiveOptions) (*SessionStatus, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	path, err := Find(codexHome, sessionID)
 	if err != nil {
-		return nil, err
+		if _, ok := HeldByAppServer(codexHome, sessionID); !ok {
+			return nil, err
+		}
+		// A held thread has no rollout path yet, and its liveness is the same
+		// question as any other session's: a turn that is running writes items as
+		// it goes, so a thread with nothing written is idle.
+		st := &SessionStatus{SessionID: sessionID, PIDChecked: checkPID}
+		if checkPID {
+			pids, pidErr := LivePIDsForSessionIn(codexHome, sessionID, live)
+			if pidErr != nil {
+				return nil, pidErr
+			}
+			st.PIDs = pids
+		}
+		st.State = rollupState(st)
+		return st, nil
 	}
 
 	st := &SessionStatus{

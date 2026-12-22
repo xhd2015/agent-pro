@@ -176,6 +176,12 @@ func Messages(codexHome, sessionID string, opts *MessagesOpts) (*MessagesResult,
 
 	path, err := Find(codexHome, sessionID)
 	if err != nil {
+		// A thread the service holds but has not written yet is a session with no
+		// content, not a missing one: an empty page is what a reader shows for it,
+		// and "not found" is what a reader draws as a failed turn.
+		if held, ok := HeldByAppServer(codexHome, sessionID); ok {
+			return heldMessages(sessionID, held, opts), nil
+		}
 		return nil, err
 	}
 	all, err := loadChatMessagesFromRollout(path)
@@ -212,6 +218,27 @@ func Messages(codexHome, sessionID string, opts *MessagesOpts) (*MessagesResult,
 		Model:         env.model,
 		CWD:           env.cwd,
 	}, nil
+}
+
+// heldMessages is the empty page a held thread answers: the header the service
+// states (its workspace and its route), and no rows. The page is built by the
+// same limit rule as a real one so a caller paging it sees the window it asked
+// for, not a window the runner chose.
+func heldMessages(sessionID string, held HeldThread, opts *MessagesOpts) *MessagesResult {
+	limit := opts.Limit
+	if !opts.LimitSet {
+		limit = DefaultMessagesLimit
+	}
+	return &MessagesResult{
+		SessionID:     sessionID,
+		Total:         0,
+		OffsetFromEnd: opts.OffsetFromEnd,
+		Limit:         limit,
+		Messages:      []ChatMessage{},
+		Provider:      held.ModelProvider,
+		Model:         held.Model,
+		CWD:           held.CWD,
+	}
 }
 
 // RunMessages implements `agent-pro codex session messages`.

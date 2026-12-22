@@ -191,7 +191,12 @@ func DeliverMessage(ctx context.Context, codexHome, sessionID string, d Delivery
 	defer unlock()
 
 	if _, err := Find(codexHome, sessionID); err != nil {
-		return DeliveryReceipt{}, fmt.Errorf("%w: %v", ErrDeliverSessionNotFound, err)
+		// A thread the service holds with no rollout written yet is deliverable:
+		// the service is serving it, and the message is what makes it a file. An
+		// id nobody holds is still not a session.
+		if _, held := HeldByAppServer(codexHome, sessionID); !held {
+			return DeliveryReceipt{}, fmt.Errorf("%w: %v", ErrDeliverSessionNotFound, err)
+		}
 	}
 
 	// A session bound to a process-scoped provider/model (an ad hoc llm-proxy

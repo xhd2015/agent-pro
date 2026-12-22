@@ -112,6 +112,15 @@ func Info(codexHome string, sessionID string, lastN int) (*SessionInfo, error) {
 
 	path, err := Find(codexHome, sessionID)
 	if err != nil {
+		// A held thread has no rollout to read, so its header is the one the
+		// service states: the workspace it runs in, and nothing else yet.
+		if held, ok := HeldByAppServer(codexHome, sessionID); ok {
+			session := Session{ID: held.ID, CWD: held.CWD, Title: held.Name}
+			if !held.UpdatedAt.IsZero() {
+				session.StartedAt = held.UpdatedAt
+			}
+			return &SessionInfo{Session: session}, nil
+		}
 		return nil, err
 	}
 

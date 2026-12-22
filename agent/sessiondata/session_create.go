@@ -21,7 +21,9 @@ type SessionCreateOptions struct {
 	// PermissionPreset is the gear the session starts in, in the runner's own
 	// vocabulary (the policy that chose it stays with the caller).
 	PermissionPreset string
-	// Prompt is the first message. Empty creates an empty session.
+	// Prompt is the first message. Empty creates an empty session: one a caller
+	// can read and send to, whose transcript is empty because nothing has been
+	// said yet -- not a session the runner cannot find.
 	Prompt string
 	// NoSubmit leaves Prompt in the composer as a draft instead of sending it. A
 	// runner with no draft answers ErrSessionCreateUnavailable rather than

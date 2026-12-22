@@ -174,7 +174,10 @@ func TestCodexExecuteCompactSharesTheSubscriptionWatcher(t *testing.T) {
 	if out.err != nil {
 		t.Fatal(out.err)
 	}
-	if srv.dialCount() != 1 || srv.resumeCount() != 1 {
+	// The command rode the subscription's watcher: it resumed the thread no
+	// second time. A read of a session with no rollout asks the daemon about the
+	// thread over a connection of its own, so dials are not what says so.
+	if srv.resumeCount() != 1 {
 		t.Fatalf("command opened its own connection: dial=%d resume=%d", srv.dialCount(), srv.resumeCount())
 	}
 	// The command's own subscription is gone; the external one still is.

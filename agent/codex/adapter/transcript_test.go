@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -35,6 +36,14 @@ type fakeHistory struct {
 	// waitItem gates one turns request: when set, the server answers only after
 	// it is closed, which lets a test observe a wait that has started.
 	gates map[string]chan struct{}
+	// itemsError, when set, is what thread/items/list refuses with: the sentence
+	// Codex answers for a thread its item store has not materialised.
+	itemsError string
+	// strictID makes thread/read answer only for h.readID and refuse every other
+	// id as "thread not loaded", which is what a daemon says about an id nobody
+	// started.
+	strictID bool
+	readID   string
 }
 
 func startFakeHistory(t *testing.T, home string, h *fakeHistory) {
@@ -68,16 +77,31 @@ func startFakeHistory(t *testing.T, home string, h *fakeHistory) {
 				continue
 			}
 			result := map[string]any{}
+			replyError := ""
 			switch msg.Method {
 			case "initialize":
 				result = map[string]any{"userAgent": "test"}
 			case "thread/read":
+				readID := h.readID
+				if readID == "" {
+					readID = "thread-1"
+				}
+				if h.strictID {
+					var p struct {
+						ThreadID string `json:"threadId"`
+					}
+					json.Unmarshal(msg.Params, &p)
+					if p.ThreadID != readID {
+						replyError = "thread not loaded: " + p.ThreadID
+						break
+					}
+				}
 				mode := "paginated"
 				if h.legacy {
 					mode = "legacy"
 				}
 				result = map[string]any{"thread": map[string]any{
-					"id": "thread-1", "historyMode": mode, "cwd": "/w/proj", "modelProvider": "openai", "model": "gpt-5", "name": "线程名",
+					"id": readID, "historyMode": mode, "cwd": "/w/proj", "modelProvider": "openai", "model": "gpt-5", "name": "线程名",
 				}}
 			case "thread/images/read":
 				var p map[string]any
@@ -93,6 +117,10 @@ func startFakeHistory(t *testing.T, home string, h *fakeHistory) {
 				}
 				result = map[string]any{"data": []map[string]any{}, "itemsRevision": rev}
 			case "thread/items/list":
+				if h.itemsError != "" {
+					replyError = h.itemsError
+					break
+				}
 				var p struct {
 					Cursor        string `json:"cursor"`
 					Limit         int    `json:"limit"`
@@ -137,7 +165,11 @@ func startFakeHistory(t *testing.T, home string, h *fakeHistory) {
 				}
 				result = map[string]any{"data": data, "nextCursor": next, "backwardsCursor": "", "itemsRevision": rev}
 			}
-			payload, _ := json.Marshal(map[string]any{"id": msg.ID, "result": result})
+			reply := map[string]any{"id": msg.ID, "result": result}
+			if replyError != "" {
+				reply = map[string]any{"id": msg.ID, "error": map[string]any{"code": -32600, "message": replyError}}
+			}
+			payload, _ := json.Marshal(reply)
 			if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
 				return
 			}
@@ -290,5 +322,60 @@ func TestCodexImageIsReadByTheContentIndex(t *testing.T) {
 	// The row ordinal is the store's content index: the text block sits at 0.
 	if h.imageParams["index"] != float64(1) || h.imageParams["itemId"] != "u1" || h.imageParams["turnId"] != "turn-1" {
 		t.Fatalf("read params = %+v", h.imageParams)
+	}
+}
+
+// A thread the daemon holds and Codex has written no rollout for is an empty
+// session, not a missing one: the pane asks for its messages, gets a page with
+// the thread's own workspace, route and title, and nothing in it. Its item store
+// has nothing to page yet, which is exactly why the daemon's description of the
+// thread is the answer -- there is no file behind it to fall back to.
+func TestCodexTranscriptIsAnEmptyPageForANewThreadWithNoRollout(t *testing.T) {
+	codexsessions.ResetRolloutCatalogue()
+	t.Cleanup(codexsessions.ResetRolloutCatalogue)
+	const id = "019f283a-4444-7fff-ffff-ffffffffff91"
+	home := shortHome(t)
+	startFakeHistory(t, home, &fakeHistory{
+		readID: id, strictID: true,
+		itemsError: "thread " + id + " is not materialized yet; thread/turns/list is unavailable before first user message",
+	})
+	a, err := NewFactory().Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := a.(sessionadapter.TranscriptReader).Transcript(context.Background(), id, sessiondata.Query{Limit: 10})
+	if err != nil {
+		t.Fatalf("an empty session's transcript: %v", err)
+	}
+	if len(page.Rows) != 0 {
+		t.Fatalf("rows = %+v", page.Rows)
+	}
+	if page.Title != "线程名" || page.Model != "gpt-5" || page.Provider != "openai" || page.Cwd != "/w/proj" {
+		t.Fatalf("page header = %+v", page)
+	}
+	if page.Window.HasOlder || page.Window.HasNewer || page.Window.Older != "" || page.Window.Newer != "" {
+		t.Fatalf("an empty page claimed a cursor: %+v", page.Window)
+	}
+}
+
+// The empty page is about the thread the daemon holds. An id it does not hold,
+// and that has no rollout either, is still a miss -- "no content yet" must not
+// become "anything reads as a session".
+func TestCodexTranscriptRefusesAThreadWithNoRolloutTheDaemonDoesNotHold(t *testing.T) {
+	codexsessions.ResetRolloutCatalogue()
+	t.Cleanup(codexsessions.ResetRolloutCatalogue)
+	const held = "019f283a-4444-7fff-ffff-ffffffffff92"
+	const unknown = "019f283a-4444-7fff-ffff-ffffffffff93"
+	home := shortHome(t)
+	startFakeHistory(t, home, &fakeHistory{
+		readID: held, strictID: true,
+		itemsError: "thread " + held + " is not materialized yet",
+	})
+	a, err := NewFactory().Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.(sessionadapter.TranscriptReader).Transcript(context.Background(), unknown, sessiondata.Query{Limit: 10}); !errors.Is(err, codexsessions.ErrSessionNotFound) {
+		t.Fatalf("err = %v, want ErrSessionNotFound", err)
 	}
 }

@@ -164,6 +164,14 @@ func (a *Adapter) appServerTranscript(ctx context.Context, sessionID string, q s
 	}
 	items, err := client.ThreadItemsList(callCtx, sessionID, params)
 	if err != nil {
+		// A thread that has written no rollout yet -- the one the service holds and
+		// Codex's own catalogue has not seen -- has no items to page and no file to
+		// fall back to. The thread the daemon just described is the whole answer:
+		// an empty page that still names its workspace, its route and its title.
+		// "No content yet" is never "not found".
+		if _, findErr := codexsessions.Find(a.src.Home, sessionID); findErr != nil {
+			return emptyThreadPage(a.src.Home, sessionID, thread), true
+		}
 		return sessiondata.Page{}, false
 	}
 
@@ -224,6 +232,22 @@ func (a *Adapter) appServerTranscript(ctx context.Context, sessionID string, q s
 	// page: the cursor it would continue from is what the caller keeps.
 	_ = q
 	return page, true
+}
+
+// emptyThreadPage is the page a thread with no history yet answers: the header
+// the daemon states (its workspace, its route, its title, its last write) and no
+// rows. It carries no cursor, because there is nothing to continue from -- a
+// caller that reads again after the first turn reads the store that turn filled.
+func emptyThreadPage(home, sessionID string, thread appserver.ThreadInfo) sessiondata.Page {
+	return sessiondata.Page{
+		Provider:        thread.ModelProvider,
+		Model:           thread.Model,
+		ReasoningEffort: thread.ReasoningEffort,
+		Title:           codexThreadTitle(home, sessionID, thread.Name),
+		Cwd:             thread.Cwd,
+		UpdatedAt:       thread.UpdatedAt * 1000,
+		Rows:            []sessiondata.Message{},
+	}
 }
 
 // rolloutTranscript is the fallback: the same neutral page read from the

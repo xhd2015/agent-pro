@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/codex/appserver"
+	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -42,6 +43,12 @@ func (a *Adapter) Turns(ctx context.Context, sessionID string, q sessiondata.Tur
 	}
 	page, err := client.ThreadTurnsList(callCtx, sessionID, params, "notLoaded")
 	if err != nil {
+		// A thread with no rollout written yet has no turn to page, and Codex
+		// says so in its own words ("not materialized yet"). It is a session with
+		// an empty turn list, not a session whose turns cannot be read.
+		if _, findErr := codexsessions.Find(a.src.Home, sessionID); findErr != nil {
+			return sessiondata.TurnPage{Turns: []sessiondata.Turn{}}, nil
+		}
 		return sessiondata.TurnPage{}, err
 	}
 	out := sessiondata.TurnPage{HasMore: page.NextCursor != ""}

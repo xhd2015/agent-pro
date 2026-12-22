@@ -34,7 +34,11 @@ type fakeEventServer struct {
 	params  map[string]map[string]any
 	conns   []*websocket.Conn
 	resumes int
-	status  string
+	// watchers are the connections that resumed the thread, which are the ones
+	// the daemon sends this session's notifications to. A connection that only
+	// read the thread (a hook probe) takes no part in the event stream.
+	watchers []*websocket.Conn
+	status   string
 	// cwd is what thread/read answers when the thread names no checkout in
 	// threadCwds, and forkCwd what thread/fork answers for the child it opened.
 	cwd        string
@@ -105,6 +109,7 @@ func newFakeEventServer(t *testing.T) *fakeEventServer {
 			s.params[req.Method] = req.Params
 			if req.Method == "thread/resume" {
 				s.resumes++
+				s.watchers = append(s.watchers, conn)
 			}
 			s.mu.Unlock()
 			result := map[string]any{}
@@ -274,21 +279,32 @@ func (s *fakeEventServer) currentConn() *websocket.Conn {
 	return s.conns[len(s.conns)-1]
 }
 
+// notify is the daemon's own fan-out: every connection that subscribed to this
+// thread gets the notification, whatever else happened to dial the daemon in the
+// meantime.
 func (s *fakeEventServer) notify(method appserver.NotificationMethod, params any) {
-	conn := s.currentConn()
-	if conn == nil {
-		return
-	}
+	s.mu.Lock()
+	conns := append([]*websocket.Conn(nil), s.conns...)
+	s.mu.Unlock()
 	payload, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "method": string(method), "params": params,
 	})
 	s.writeMu.Lock()
-	_ = conn.WriteMessage(websocket.TextMessage, payload)
-	s.writeMu.Unlock()
+	defer s.writeMu.Unlock()
+	for _, conn := range conns {
+		_ = conn.WriteMessage(websocket.TextMessage, payload)
+	}
 }
 
+// closeCurrent drops the connection the session's events arrive on, which is
+// the one that resumed the thread.
 func (s *fakeEventServer) closeCurrent() {
-	conn := s.currentConn()
+	s.mu.Lock()
+	conn := (*websocket.Conn)(nil)
+	if len(s.watchers) > 0 {
+		conn = s.watchers[len(s.watchers)-1]
+	}
+	s.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close()
 	}
@@ -456,7 +472,10 @@ func TestCodexSubscribeFiltersKindsAndSharesOneWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if srv.resumeCount() != 1 || srv.dialCount() != 1 {
+	// A subscription resumes the thread once however many subscribers ask for it.
+	// Dials are not the measure: a read of a session with no rollout asks the
+	// daemon about the thread too, over a connection of its own.
+	if srv.resumeCount() != 1 {
 		t.Fatalf("dial=%d resume=%d, want one shared watcher connection", srv.dialCount(), srv.resumeCount())
 	}
 
@@ -534,7 +553,7 @@ func TestCodexSubscribeEndsWhenConnectionClosesAndCanReopen(t *testing.T) {
 		t.Fatalf("subscribe after disconnect: %v", err)
 	}
 	defer func() { _ = a.Unsubscribe(context.Background(), again.ID) }()
-	if srv.dialCount() != 2 || srv.resumeCount() != 2 {
+	if srv.resumeCount() != 2 {
 		t.Fatalf("dial=%d resume=%d, want a fresh connection after disconnect", srv.dialCount(), srv.resumeCount())
 	}
 	srv.notify(appserver.NotificationItemStarted, itemNotification("contextCompaction", "item-5", "turn-5", 900))

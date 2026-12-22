@@ -98,10 +98,11 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 		}
 	}
 	if prompt := strings.TrimSpace(opts.Prompt); prompt != "" {
-		// The first message rides the connection that just opened the thread, not
-		// the delivery path: that path looks the session up in Codex's own store,
-		// which a thread started a moment ago has not been written to yet, and it
-		// would answer "not found" for a thread it is holding open right here.
+		// The first message rides the connection that just opened the thread: no
+		// second dial, and the thread is still held here. The delivery path would
+		// now take it too -- a thread with no rollout is a session the service
+		// holds -- but that is a second connection to the same daemon for a
+		// message this one can send.
 		if _, err := client.TurnStartWith(callCtx, threadID, appserver.TurnParams{
 			Input: appserver.TextInput(opts.Prompt), Model: params.Model,
 		}); err != nil {
