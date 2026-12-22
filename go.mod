@@ -17,8 +17,8 @@ require (
 	github.com/openai/openai-go/v3 v3.29.0
 	github.com/slack-go/slack v0.27.0
 	github.com/tidwall/jsonc v0.3.3
-	github.com/xhd2015/deepseek-harness-go v0.1.151
-	github.com/xhd2015/dot-pkgs/go-pkgs v0.0.266
+	github.com/xhd2015/deepseek-harness-go v0.1.156
+	github.com/xhd2015/dot-pkgs/go-pkgs v0.0.282
 	github.com/xhd2015/gitops v0.0.39
 	github.com/xhd2015/less-flags v1.0.6
 	github.com/xhd2015/less-gen v0.0.19
