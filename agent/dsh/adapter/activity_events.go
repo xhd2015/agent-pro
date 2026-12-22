@@ -14,7 +14,7 @@ import (
 // Adapter.Activity door it exposes to callers, coalesce its observations per
 // source/session, and publish only state transitions. eluc must not add a
 // process-wide scan to fill this gap.
-const activityRefreshInterval = 2 * time.Second
+var activityRefreshInterval = 2 * time.Second
 
 // PublishesActivityEvents declares the capability Stage 10 added. The DSH and
 // DSH-go rows share this adapter; Source.ID/Home/Endpoint keep them apart.
@@ -255,21 +255,12 @@ func (a *Adapter) enqueueAllActivityRefresh() {
 		a.activityPending[id] = true
 	}
 	for id := range a.activityPumpSeen {
-		if a.activityExplicit[id] > 0 {
-			continue
-		}
-		// A source-wide pump observes many old sessions. Only keep probing the
-		// ones whose current state can still change on its own (working,
-		// waiting, paused, or not yet baselined); idle/terminal sessions wake
-		// again from a fold change, not from a timer.
-		if st, ok := a.activityStates[id]; ok && a.activityValid[id] {
-			switch st.Kind {
-			case sessiondata.Idle, sessiondata.ErrorKind, sessiondata.Aborted, sessiondata.NotFound:
-				if !st.Live {
-					continue
-				}
-			}
-		}
+		// A source-wide pump must re-read every known session, including one
+		// whose baseline is idle. A new turn can appear in the daemon status
+		// or log without anyone calling Bus.Sync for this source; skipping an
+		// idle baseline would leave that transition undiscovered once eluc
+		// stops its own scans. This periodic read is the adapter-owned lease
+		// and liveness observation for sessions with no push signal.
 		a.activityPending[id] = true
 	}
 	a.activityMu.Unlock()
@@ -364,6 +355,39 @@ func (a *Adapter) refreshActivityNow(ctx context.Context, sessionID string) {
 		event.ObservedAtMs = a.opts.now().UnixMilli()
 	}
 	a.dispatchEvent(event)
+}
+
+// onRunnerStatusChanged is called by runnerStatus after a daemon answer changes
+// in Running/Present/Answered. It queues an Activity re-read for an observed
+// session; the status itself stays the runnerStatus's answer, not a second
+// snapshot store.
+func (a *Adapter) onRunnerStatusChanged(sessionID string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	a.activityMu.Lock()
+	if !a.activityStarted {
+		a.activityMu.Unlock()
+		return
+	}
+	if a.activityPump > 0 {
+		if a.activityPumpSeen == nil {
+			a.activityPumpSeen = map[string]bool{}
+		}
+		a.activityPumpSeen[sessionID] = true
+	}
+	active := a.activityExplicit[sessionID] > 0 || (a.activityPump > 0 && a.activityPumpSeen[sessionID])
+	if active {
+		if a.activityPending == nil {
+			a.activityPending = map[string]bool{}
+		}
+		a.activityPending[sessionID] = true
+	}
+	a.activityMu.Unlock()
+	if active {
+		a.wakeActivityObserver()
+	}
 }
 
 func (a *Adapter) activitySessionActiveLocked(sessionID string) bool {

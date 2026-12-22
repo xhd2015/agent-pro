@@ -170,6 +170,11 @@ type runnerStatus struct {
 	answers    map[string]dshweb.Answer
 	refreshing map[string]bool
 	fetching   bool
+
+	// onChange is called, after the status lock is released, when a
+	// session's Running/Present/Answered answer changes. It is the adapter's
+	// internal wake-up for Activity observation; it is not a second reader.
+	onChange func(sessionID string)
 }
 
 func newRunnerStatus(client dshweb.Client, now func() time.Time) *runnerStatus {
@@ -204,8 +209,12 @@ func (s *runnerStatus) lookup(sessionID string) sessionactivity.Lookup {
 	answer := s.rs.Lookup(sessionID)
 	s.mu.Lock()
 	s.fetching = false
-	s.rememberLocked(sessionID, answer)
+	changed := s.rememberLocked(sessionID, answer)
+	onChange := s.onChange
 	s.mu.Unlock()
+	if changed && onChange != nil {
+		onChange(sessionID)
+	}
 	return lookupFromAnswer(answer)
 }
 
@@ -226,24 +235,42 @@ func (s *runnerStatus) refreshInBackground(sessionID string) {
 		answer := s.rs.Lookup(sessionID)
 		s.mu.Lock()
 		delete(s.refreshing, sessionID)
-		s.rememberLocked(sessionID, answer)
+		changed := s.rememberLocked(sessionID, answer)
+		onChange := s.onChange
 		s.mu.Unlock()
+		if changed && onChange != nil {
+			onChange(sessionID)
+		}
 	}()
 }
 
+// sameLookupAnswer compares the evidence-bearing fields of two daemon answers.
+// At advances on every poll and is deliberately ignored: a refreshed timestamp
+// alone is not a liveness change and must not wake Activity observation.
+func sameLookupAnswer(a, b dshweb.Answer) bool {
+	return a.Answered == b.Answered && a.Present == b.Present && a.Running == b.Running
+}
+
 // rememberLocked keeps an answered batch and drops one that is older than the
-// window, so `lookup` can never replay a past forever.
-func (s *runnerStatus) rememberLocked(sessionID string, answer dshweb.Answer) {
+// window, so `lookup` can never replay a past forever. It reports whether the
+// evidence-bearing answer changed, including an answer appearing or expiring.
+func (s *runnerStatus) rememberLocked(sessionID string, answer dshweb.Answer) bool {
+	before, had := s.answers[sessionID]
 	if answer.Answered {
 		if s.answers == nil {
 			s.answers = map[string]dshweb.Answer{}
 		}
 		s.answers[sessionID] = answer
-		return
-	}
-	if last, ok := s.answers[sessionID]; ok && s.now().Sub(last.At) > statusSticky {
+	} else if had && s.now().Sub(before.At) > statusSticky {
 		delete(s.answers, sessionID)
+	} else {
+		return false
 	}
+	after, has := s.answers[sessionID]
+	if had != has {
+		return true
+	}
+	return !sameLookupAnswer(before, after)
 }
 
 func lookupFromAnswer(answer dshweb.Answer) sessionactivity.Lookup {
@@ -394,6 +421,7 @@ func (a *Adapter) runStatus() sessionactivity.RunStatus {
 			return
 		}
 		a.status = newRunnerStatus(client, a.opts.now)
+		a.status.onChange = a.onRunnerStatusChanged
 	})
 	if a.status == nil {
 		return func(string, string) sessionactivity.Lookup { return sessionactivity.Lookup{} }
