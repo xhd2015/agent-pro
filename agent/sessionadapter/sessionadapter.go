@@ -426,6 +426,26 @@ func PermissionCapabilitiesOf(adapter Adapter) PermissionCapabilities {
 	return caps
 }
 
+// ModelCatalogRequest is what one listing asks for.
+//
+// It exists because "the models this runner can drive" has more than one
+// correct answer for the same row: a caller may want the runner's own list, or
+// that list plus the host's integrated llm-proxy. The choice belongs to the
+// call, not to the row -- the row states whether a session created on it may
+// RUN a proxy route, while this says what THIS answer should contain.
+type ModelCatalogRequest struct {
+	// IncludeLLMProxy asks for the host's integrated llm-proxy models in the
+	// answer, alongside the runner's own.
+	//
+	// It is a request, so it is answered: a runner that cannot be bridged
+	// refuses it (sessiondata.ErrLLMProxyUnsupported) instead of quietly
+	// returning a shorter list, and a host with no proxy configured refuses it
+	// too (sessiondata.ErrLLMProxyNotConfigured). When it is false the adapter
+	// must not read the proxy at all -- "asked for the native list" is a reason
+	// not to spend a request, not a reason to filter one down.
+	IncludeLLMProxy bool
+}
+
 // ModelCatalogReader is the model-listing capability: the models this agent
 // runner can drive, in its own providers and effort levels.
 //
@@ -433,11 +453,14 @@ func PermissionCapabilitiesOf(adapter Adapter) PermissionCapabilities {
 // to the configured source, and the adapter is already bound to one source. Two
 // rows of one kind answer their own directories.
 //
+// Its request says whether this answer is the runner's own list or that list
+// plus the host's proxy models; see ModelCatalogRequest.
+//
 // A runner that cannot enumerate its models implements nothing here; the caller
 // then has no catalog to offer for that row, which is a refusal, not an empty
 // list.
 type ModelCatalogReader interface {
-	Models(ctx context.Context) (sessiondata.ModelCatalog, error)
+	Models(ctx context.Context, req ModelCatalogRequest) (sessiondata.ModelCatalog, error)
 }
 
 // LLMProxyLauncher is the optional capability of a runner whose process can be
@@ -454,12 +477,46 @@ type LLMProxyLauncher interface {
 	LLMProxySupport() sessiondata.LLMProxySupport
 }
 
+// LLMProxyCapabilities is the capability-table projection of LLMProxyLauncher:
+// whether this runner can be offered the host's proxy models at all.
+//
+// It exists so a caller reads one bit instead of asserting an interface, and so
+// the static kind table (Capabilities.LLMProxyModels) can be overlaid by the
+// adapter in hand -- an adapter that does not implement LLMProxyLauncher turns
+// the bit off, whatever its kind's table row says.
+type LLMProxyCapabilities struct {
+	Models bool
+}
+
+// LLMProxyCapabilitiesOf answers what one adapter declares about the host's
+// integrated llm-proxy.
+func LLMProxyCapabilitiesOf(adapter Adapter) LLMProxyCapabilities {
+	_, models := adapter.(LLMProxyLauncher)
+	return LLMProxyCapabilities{Models: models}
+}
+
 // ModelCatalogRefresher is the re-probe half of the catalog: a runner whose
 // list is cached on its own side (a daemon's registry, a cache file) re-reads
 // it. A runner whose catalog is always live implements no refresher and its
 // catalog is already fresh.
 type ModelCatalogRefresher interface {
-	RefreshModels(ctx context.Context) (sessiondata.ModelCatalog, error)
+	RefreshModels(ctx context.Context, req ModelCatalogRequest) (sessiondata.ModelCatalog, error)
+}
+
+// ModelCapabilities is the capability-table projection of ModelCatalogReader:
+// whether this runner can list the models it drives.
+//
+// It is separate from Capabilities.Model (change a session's model): the two
+// used to share one answer in a caller's head, and a runner that lists a catalog
+// while refusing a pick drew a picker whose selection could not land.
+type ModelCapabilities struct {
+	List bool
+}
+
+// ModelCapabilitiesOf answers whether one adapter can enumerate its models.
+func ModelCapabilitiesOf(adapter Adapter) ModelCapabilities {
+	_, list := adapter.(ModelCatalogReader)
+	return ModelCapabilities{List: list}
 }
 
 // ModelSelector is the write capability: the route this session's next turn

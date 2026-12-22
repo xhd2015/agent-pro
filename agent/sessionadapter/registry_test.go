@@ -317,7 +317,7 @@ func TestRegistryModelsRefusesARunnerWithNoCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.Models(context.Background(), "codex"); !errors.Is(err, ErrUnsupportedRunner) {
+	if _, err := registry.Models(context.Background(), "codex", ModelCatalogRequest{}); !errors.Is(err, ErrUnsupportedRunner) {
 		t.Fatalf("models for a runner with no catalog: %v", err)
 	}
 	if err := registry.SetModel(context.Background(), "codex", "s-1", sessiondata.ModelSelection{Provider: "p", Model: "m"}, sessiondata.ModelOptions{}); !errors.Is(err, ErrUnsupportedRunner) {
@@ -333,11 +333,11 @@ type modelAdapter struct {
 	setRoute     sessiondata.ModelSelection
 }
 
-func (a *modelAdapter) Models(context.Context) (sessiondata.ModelCatalog, error) {
+func (a *modelAdapter) Models(context.Context, ModelCatalogRequest) (sessiondata.ModelCatalog, error) {
 	return sessiondata.ModelCatalog{Default: sessiondata.ModelSelection{Provider: "p", Model: "m"}}, nil
 }
 
-func (a *modelAdapter) RefreshModels(context.Context) (sessiondata.ModelCatalog, error) {
+func (a *modelAdapter) RefreshModels(context.Context, ModelCatalogRequest) (sessiondata.ModelCatalog, error) {
 	a.refreshCalls++
 	return sessiondata.ModelCatalog{Default: sessiondata.ModelSelection{Provider: "p", Model: "fresh"}}, nil
 }
@@ -363,7 +363,7 @@ func TestRegistryRoutesModelCallsToTheAdaptersCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog, err := registry.RefreshModels(context.Background(), "dsh")
+	catalog, err := registry.RefreshModels(context.Background(), "dsh", ModelCatalogRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,5 +546,60 @@ func TestRegistryLiveHostingGoesThroughTheAdapterCapability(t *testing.T) {
 	}
 	if _, err := registry.ListLiveHosting(context.Background(), "dsh"); !errors.Is(err, ErrUnsupportedRunner) {
 		t.Fatalf("live hosting for a runner without the capability: %v", err)
+	}
+}
+
+// A proxy request a row cannot honour is refused by the capability table, before
+// the adapter is asked: a shorter list would read as "this runner has no proxy
+// models", which is a different answer from "this runner cannot have them".
+func TestRegistryRefusesProxyModelsForARunnerThatCannotBridge(t *testing.T) {
+	registry, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Factories: []Factory{&modelFactory{fakeFactory: fakeFactory{kind: "dsh"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.Models(context.Background(), "dsh", ModelCatalogRequest{IncludeLLMProxy: true}); !errors.Is(err, sessiondata.ErrLLMProxyUnsupported) {
+		t.Fatalf("proxy request for a runner with no bridge: %v", err)
+	}
+	if _, err := registry.RefreshModels(context.Background(), "dsh", ModelCatalogRequest{IncludeLLMProxy: true}); !errors.Is(err, sessiondata.ErrLLMProxyUnsupported) {
+		t.Fatalf("proxy refresh for a runner with no bridge: %v", err)
+	}
+}
+
+// proxiedModelAdapter is a catalog runner that can also be launched on the
+// host's proxy models: the two capabilities a bridged row has.
+type proxiedModelAdapter struct{ modelAdapter }
+
+func (a *proxiedModelAdapter) LLMProxySupport() sessiondata.LLMProxySupport {
+	return sessiondata.LLMProxySupport{Protocols: []string{sessiondata.ProtocolOpenAIResponses}}
+}
+
+type proxiedModelFactory struct{ fakeFactory }
+
+func (f *proxiedModelFactory) Open(src sessiondata.Source) (Adapter, error) {
+	return &proxiedModelAdapter{modelAdapter: modelAdapter{fakeAdapter: fakeAdapter{src: src}}}, nil
+}
+
+// The bridge bit follows the adapter, not the kind's table row: the same runner
+// kind is offered the proxy models through one adapter and refused through
+// another.
+func TestLLMProxyCapabilityFollowsTheAdapter(t *testing.T) {
+	if LLMProxyCapabilitiesOf(&modelAdapter{}).Models {
+		t.Fatal("an adapter with no LLMProxyLauncher must not report the bridge")
+	}
+	if !LLMProxyCapabilitiesOf(&proxiedModelAdapter{}).Models {
+		t.Fatal("an adapter that declares LLMProxyLauncher must report the bridge")
+	}
+	registry, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Factories: []Factory{&proxiedModelFactory{fakeFactory: fakeFactory{kind: "dsh"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.Models(context.Background(), "dsh", ModelCatalogRequest{IncludeLLMProxy: true}); err != nil {
+		t.Fatalf("a bridged adapter must answer a proxy request: %v", err)
 	}
 }

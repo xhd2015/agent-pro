@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	dshweb "github.com/xhd2015/agent-pro/agent/dsh/web"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -14,7 +15,15 @@ import (
 // Which deployment is the source's business: the adapter was opened for one row
 // (its home, its endpoint and its token), so two DSH rows answer their own
 // catalogs without the caller saying which.
-func (a *Adapter) Models(ctx context.Context) (sessiondata.ModelCatalog, error) {
+//
+// A request for the host's llm-proxy models is refused rather than answered:
+// DSH's own registry already carries the proxy's providers, so the same models
+// are in this catalog under their own group names and a bridged group would be a
+// second copy of them. That is why this runner declares no bridge at all.
+func (a *Adapter) Models(ctx context.Context, req sessionadapter.ModelCatalogRequest) (sessiondata.ModelCatalog, error) {
+	if err := a.refuseLLMProxy(req); err != nil {
+		return sessiondata.ModelCatalog{}, err
+	}
 	client, err := a.webClient()
 	if err != nil {
 		return sessiondata.ModelCatalog{}, err
@@ -27,7 +36,10 @@ func (a *Adapter) Models(ctx context.Context) (sessiondata.ModelCatalog, error) 
 }
 
 // RefreshModels re-probes DSH's live listings and answers the same document.
-func (a *Adapter) RefreshModels(ctx context.Context) (sessiondata.ModelCatalog, error) {
+func (a *Adapter) RefreshModels(ctx context.Context, req sessionadapter.ModelCatalogRequest) (sessiondata.ModelCatalog, error) {
+	if err := a.refuseLLMProxy(req); err != nil {
+		return sessiondata.ModelCatalog{}, err
+	}
 	client, err := a.webClient()
 	if err != nil {
 		return sessiondata.ModelCatalog{}, err
@@ -37,6 +49,19 @@ func (a *Adapter) RefreshModels(ctx context.Context) (sessiondata.ModelCatalog, 
 		return sessiondata.ModelCatalog{}, err
 	}
 	return dshModelCatalog(catalog), nil
+}
+
+// refuseLLMProxy answers a request this runner cannot honour.
+//
+// The honest answer is a refusal: a DSH catalog without the proxy's providers
+// is not this runner's catalog, and returning one would read as "dsh has no
+// proxy models" when it has them in its own list.
+func (a *Adapter) refuseLLMProxy(req sessionadapter.ModelCatalogRequest) error {
+	if !req.IncludeLLMProxy {
+		return nil
+	}
+	return fmt.Errorf("%w: %s lists the proxy's providers in its own catalog",
+		sessiondata.ErrLLMProxyUnsupported, strings.TrimSpace(a.src.Runner))
 }
 
 // SetModel records the route DSH runs this session's next request on.

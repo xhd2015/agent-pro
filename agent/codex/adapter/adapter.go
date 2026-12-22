@@ -129,6 +129,18 @@ type Options struct {
 	// LiveHosting substitutes the terminal hosting probe (a test's fakes); nil
 	// asks codexsessions.ListLive for the source's home.
 	LiveHosting func(codexHome string) ([]codexsessions.LiveHostingRow, error)
+	// LLMProxyModels reads the host's integrated llm-proxy model list, for a
+	// source that may be bridged onto it.
+	//
+	// The host owns this door: the proxy is its own service, so its address, its
+	// wire shape and its timeout are the host's facts, not the runner's. The
+	// runner's half is LLMProxySupport (which protocols it speaks, which provider
+	// kinds it must not be offered) plus the filter in llmproxy.Catalog.
+	//
+	// Nil means this host has no proxy to read: a caller that asks for proxy
+	// models anyway gets sessiondata.ErrLLMProxyNotConfigured rather than a
+	// shorter list.
+	LLMProxyModels func(ctx context.Context) (sessiondata.LLMProxyModelListing, error)
 }
 
 // wait answers the wait door, defaulting to a timer bounded by ctx.

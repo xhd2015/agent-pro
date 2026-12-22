@@ -9,6 +9,8 @@ import (
 	"github.com/xhd2015/agent-pro/agent/codex/appserver"
 	codexmodels "github.com/xhd2015/agent-pro/agent/codex/models"
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter/llmproxy"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -23,7 +25,24 @@ import (
 // Either way the provider is the home's configured model_provider: that is the
 // name a transcript reports and the one a route has to come back stamped with,
 // so the catalog and the session's own chip name the same thing.
-func (a *Adapter) Models(ctx context.Context) (sessiondata.ModelCatalog, error) {
+//
+// The request decides whether the host's integrated llm-proxy models ride along.
+// Asking for them is a request this runner can honour or refuse, and it refuses
+// rather than returning a shorter list: the two errors it can answer are
+// sessiondata.ErrLLMProxyNotConfigured (no proxy on this host) and -- for a
+// runner that cannot be bridged at all, which Codex is not -- the capability
+// refusal the registry raises before this call.
+func (a *Adapter) Models(ctx context.Context, req sessionadapter.ModelCatalogRequest) (sessiondata.ModelCatalog, error) {
+	catalog, err := a.nativeModels(ctx)
+	if err != nil {
+		return catalog, err
+	}
+	return a.withLLMProxy(ctx, catalog, req)
+}
+
+// nativeModels is this home's own catalog: the runner's models, and nothing the
+// host's llm-proxy serves.
+func (a *Adapter) nativeModels(ctx context.Context) (sessiondata.ModelCatalog, error) {
 	fileCatalog, fileErr := codexmodels.List(a.src.Home)
 	if entries, ok := codexsessions.ThreadModels(ctx, a.src.Home); ok {
 		return codexModelCatalogFromServer(fileCatalog, entries), nil
@@ -36,9 +55,38 @@ func (a *Adapter) Models(ctx context.Context) (sessiondata.ModelCatalog, error) 
 
 // RefreshModels re-reads the catalog. Codex's list is live on the service or
 // the cache file on disk, and both are read fresh by Models, so a refresh is
-// the same read.
-func (a *Adapter) RefreshModels(ctx context.Context) (sessiondata.ModelCatalog, error) {
-	return a.Models(ctx)
+// the same read -- including the proxy half, which is re-listed for the same
+// reason.
+func (a *Adapter) RefreshModels(ctx context.Context, req sessionadapter.ModelCatalogRequest) (sessiondata.ModelCatalog, error) {
+	return a.Models(ctx, req)
+}
+
+// withLLMProxy appends the host's integrated llm-proxy models to one catalog.
+//
+// Three answers, and none of them is silent:
+//   - the request did not ask for them: the catalog is returned untouched and
+//     the proxy is not read at all;
+//   - the host has no proxy configured: ErrLLMProxyNotConfigured, because the
+//     caller wanted a list this installation cannot produce;
+//   - the proxy cannot be read right now: the runner's own models stay and the
+//     catalog carries one failure for the proxy, so an outage costs one group
+//     instead of the whole picker.
+func (a *Adapter) withLLMProxy(ctx context.Context, catalog sessiondata.ModelCatalog, req sessionadapter.ModelCatalogRequest) (sessiondata.ModelCatalog, error) {
+	if !req.IncludeLLMProxy {
+		return catalog, nil
+	}
+	if a.opts.LLMProxyModels == nil {
+		return catalog, fmt.Errorf("%w: %s", sessiondata.ErrLLMProxyNotConfigured, a.src.ID)
+	}
+	listing, err := a.opts.LLMProxyModels(ctx)
+	if err != nil {
+		catalog.Failures = append(catalog.Failures, llmproxy.Failure(err))
+		return catalog, nil
+	}
+	if group := llmproxy.Catalog(listing, a.LLMProxySupport()); len(group.Models) > 0 {
+		catalog.Groups = append(catalog.Groups, group)
+	}
+	return catalog, nil
 }
 
 // SetModel writes the route onto the thread's own settings.
@@ -84,12 +132,20 @@ func codexModelProvider(catalog codexmodels.Catalog) string {
 	return codexmodels.DefaultProvider
 }
 
+// codexGroupName is what a picker prints for this home's own group.
+//
+// The group's id stays the provider name the home configures (often "custom"),
+// because that id is what a route has to come back stamped with and what the
+// launch hands to thread/start. The display name is this runner's own word for
+// those models, so a picker can say "codex" while the route still says "custom".
+const codexGroupName = RunnerKind
+
 // codexModelCatalogFromServer maps the service's own model registry onto the
 // neutral catalog: one provider group, the entries in the server's order, and
 // the model the server calls its default as the route a session starts from.
 func codexModelCatalogFromServer(fileCatalog codexmodels.Catalog, entries []appserver.ModelEntry) sessiondata.ModelCatalog {
 	provider := codexModelProvider(fileCatalog)
-	group := sessiondata.ModelGroup{ID: provider, Name: provider}
+	group := sessiondata.ModelGroup{ID: provider, Name: codexGroupName}
 	var defaultRoute *sessiondata.ModelSelection
 	for _, entry := range entries {
 		id := strings.TrimSpace(entry.Model)
@@ -169,7 +225,7 @@ func codexModelCatalogFromServer(fileCatalog codexmodels.Catalog, entries []apps
 // cache's own effort ids and no descriptions (the file carries none).
 func codexModelCatalogFromFile(catalog codexmodels.Catalog) sessiondata.ModelCatalog {
 	provider := codexModelProvider(catalog)
-	group := sessiondata.ModelGroup{ID: provider, Name: provider}
+	group := sessiondata.ModelGroup{ID: provider, Name: codexGroupName}
 	for _, model := range catalog.Models {
 		option := sessiondata.ModelOption{
 			ID:   model.ID,

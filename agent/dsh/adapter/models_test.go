@@ -3,12 +3,14 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -79,7 +81,7 @@ func TestDSHModelsMapsTheDaemonCatalog(t *testing.T) {
 		"failures":[{"id":"q","name":"Provider Q","message":"timeout"}]
 	}`}
 	a := modelAdapter(t, transport)
-	catalog, err := a.Models(context.Background())
+	catalog, err := a.Models(context.Background(), sessionadapter.ModelCatalogRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +116,7 @@ func TestDSHModelsMapsTheDaemonCatalog(t *testing.T) {
 func TestDSHRefreshModelsReprobesTheDaemon(t *testing.T) {
 	transport := &modelTransport{value: `{"default":{"provider":"p","model":"m"},"groups":[],"failures":[]}`}
 	a := modelAdapter(t, transport)
-	if _, err := a.RefreshModels(context.Background()); err != nil {
+	if _, err := a.RefreshModels(context.Background(), sessionadapter.ModelCatalogRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(transport.methods) != 1 || transport.methods[0] != "models/refreshModelCatalog" {
@@ -149,5 +151,20 @@ func TestDSHSetModelRefusesAnIncompleteRoute(t *testing.T) {
 	}
 	if len(transport.methods) != 0 {
 		t.Fatalf("no RPC should be sent, got %v", transport.methods)
+	}
+}
+
+// A proxy request is refused: this runner already lists the proxy's providers in
+// its own catalog, so there is nothing to bridge and a bridged group would be a
+// second copy of models the caller can already pick.
+func TestDSHModelsRefuseProxyRequest(t *testing.T) {
+	transport := &modelTransport{value: `{"default":{"provider":"p","model":"m"},"groups":[],"failures":[]}`}
+	a := modelAdapter(t, transport)
+	_, err := a.Models(context.Background(), sessionadapter.ModelCatalogRequest{IncludeLLMProxy: true})
+	if !errors.Is(err, sessiondata.ErrLLMProxyUnsupported) {
+		t.Fatalf("proxy request on dsh: %v", err)
+	}
+	if len(transport.methods) != 0 {
+		t.Fatalf("the daemon was asked anyway: %v", transport.methods)
 	}
 }

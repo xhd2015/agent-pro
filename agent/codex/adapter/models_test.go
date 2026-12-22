@@ -10,6 +10,7 @@ import (
 
 	"github.com/xhd2015/agent-pro/agent/codex/appserver"
 	codexmodels "github.com/xhd2015/agent-pro/agent/codex/models"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -44,7 +45,7 @@ func TestCodexModelsAnswersFromTheHomeFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog, err := adapter.(*Adapter).Models(context.Background())
+	catalog, err := adapter.(*Adapter).Models(context.Background(), sessionadapter.ModelCatalogRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,18 +131,124 @@ func TestCodexRefreshModelsReReadsTheCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adapter.(*Adapter).RefreshModels(context.Background()); err != nil {
+	if _, err := adapter.(*Adapter).RefreshModels(context.Background(), sessionadapter.ModelCatalogRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(home, "models_cache.json"),
 		[]byte(`{"models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list"},{"slug":"gpt-6-luna","display_name":"GPT-6-Luna","visibility":"list"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	catalog, err := adapter.(*Adapter).RefreshModels(context.Background())
+	catalog, err := adapter.(*Adapter).RefreshModels(context.Background(), sessionadapter.ModelCatalogRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(catalog.Groups) != 1 || len(catalog.Groups[0].Models) != 2 {
 		t.Fatalf("catalog = %+v", catalog)
+	}
+}
+
+// A proxy request this host cannot serve is a refusal, not a shorter list: the
+// caller asked for the proxy's models and this installation has no proxy to
+// read.
+func TestCodexModelsRefuseProxyRequestWithNoHostDoor(t *testing.T) {
+	home := codexModelsHome(t, "model = \"gpt-6.2-sol\"\nmodel_provider = \"custom\"\n",
+		`{"models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list"}]}`)
+	adapter, err := NewFactory().Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = adapter.(*Adapter).Models(context.Background(), sessionadapter.ModelCatalogRequest{IncludeLLMProxy: true})
+	if !errors.Is(err, sessiondata.ErrLLMProxyNotConfigured) {
+		t.Fatalf("proxy request with no door: %v", err)
+	}
+}
+
+// Asking for the proxy half appends the models this runner can drive and leaves
+// the home's own group alone: the proxy is one more provider, never a
+// replacement.
+func TestCodexModelsAppendProxyGroupWhenAsked(t *testing.T) {
+	home := codexModelsHome(t, "model = \"gpt-6.2-sol\"\nmodel_provider = \"custom\"\n",
+		`{"models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list"}]}`)
+	calls := 0
+	factory := NewFactory(Options{LLMProxyModels: func(context.Context) (sessiondata.LLMProxyModelListing, error) {
+		calls++
+		return sessiondata.LLMProxyModelListing{Models: []sessiondata.LLMProxyModel{
+			{ID: "gpt-6.3-astra", Name: "GPT-6.3 Astra", Protocol: sessiondata.ProtocolOpenAIResponses, ProviderKind: "http-proxy"},
+			{ID: "claude-opus-5", Protocol: sessiondata.ProtocolAnthropicMessages, ProviderKind: "http-proxy"},
+			{ID: "codex-upstream", Protocol: sessiondata.ProtocolOpenAIResponses, ProviderKind: "codex"},
+		}}, nil
+	}})
+	adapter, err := factory.Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := adapter.(*Adapter).Models(context.Background(), sessionadapter.ModelCatalogRequest{IncludeLLMProxy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("proxy door calls = %d, want 1", calls)
+	}
+	if len(catalog.Groups) != 2 {
+		t.Fatalf("groups = %+v, want the home's group and the proxy's", catalog.Groups)
+	}
+	if catalog.Groups[0].ID != "custom" || catalog.Groups[0].Name != RunnerKind {
+		t.Fatalf("native group = %+v", catalog.Groups[0])
+	}
+	proxy := catalog.Groups[1]
+	if proxy.ID != sessiondata.LLMProxyProvider {
+		t.Fatalf("proxy group = %+v", proxy)
+	}
+	if len(proxy.Models) != 1 || proxy.Models[0].ID != "gpt-6.3-astra" {
+		t.Fatalf("proxy models = %+v, want only the drivable one", proxy.Models)
+	}
+	if len(catalog.Failures) != 0 {
+		t.Fatalf("failures = %+v", catalog.Failures)
+	}
+}
+
+// Without the request the proxy is not read at all: "the native list" is a
+// reason not to spend a request, not a reason to filter one down.
+func TestCodexModelsDoNotReadProxyUnlessAsked(t *testing.T) {
+	home := codexModelsHome(t, "model = \"gpt-6.2-sol\"\nmodel_provider = \"custom\"\n",
+		`{"models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list"}]}`)
+	factory := NewFactory(Options{LLMProxyModels: func(context.Context) (sessiondata.LLMProxyModelListing, error) {
+		t.Fatal("the proxy was read for a native listing")
+		return sessiondata.LLMProxyModelListing{}, nil
+	}})
+	adapter, err := factory.Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := adapter.(*Adapter).Models(context.Background(), sessionadapter.ModelCatalogRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Groups) != 1 || catalog.Groups[0].ID != "custom" {
+		t.Fatalf("catalog = %+v", catalog)
+	}
+}
+
+// A proxy that cannot be read costs one group, not the picker: the home's own
+// models stay and the catalog says which provider failed.
+func TestCodexModelsKeepNativeCatalogWhenProxyFails(t *testing.T) {
+	home := codexModelsHome(t, "model = \"gpt-6.2-sol\"\nmodel_provider = \"custom\"\n",
+		`{"models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list"}]}`)
+	factory := NewFactory(Options{LLMProxyModels: func(context.Context) (sessiondata.LLMProxyModelListing, error) {
+		return sessiondata.LLMProxyModelListing{}, errors.New("llm-proxy is not reachable at http://127.0.0.1:8890")
+	}})
+	adapter, err := factory.Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := adapter.(*Adapter).Models(context.Background(), sessionadapter.ModelCatalogRequest{IncludeLLMProxy: true})
+	if err != nil {
+		t.Fatalf("an unreachable proxy must not fail the catalog: %v", err)
+	}
+	if len(catalog.Groups) != 1 || catalog.Groups[0].ID != "custom" {
+		t.Fatalf("groups = %+v", catalog.Groups)
+	}
+	if len(catalog.Failures) != 1 || catalog.Failures[0].ID != sessiondata.LLMProxyProvider {
+		t.Fatalf("failures = %+v", catalog.Failures)
 	}
 }

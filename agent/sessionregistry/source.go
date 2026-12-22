@@ -301,6 +301,30 @@ func (c Capabilities) WithSessionCreationCapabilities(create sessionadapter.Sess
 	return c
 }
 
+// WithModelCapabilities overlays the model-listing bit one adapter's interface
+// set answers, on the same terms as the overlays above: the static table is the
+// fallback for a runner with no adapter in hand, and an adapter's own answer
+// wins when there is one.
+//
+// Listing is its own bit (ModelCatalog), not the write half (Model): a runner
+// can read a catalog and still refuse a pick.
+func (c Capabilities) WithModelCapabilities(m sessionadapter.ModelCapabilities) Capabilities {
+	c.ModelCatalog = m.List
+	return c
+}
+
+// WithLLMProxyCapabilities overlays the host-proxy bit one adapter's interface
+// set answers.
+//
+// The static table says which kinds this build can bridge; an adapter that
+// implements no LLMProxyLauncher turns the bit off whatever its kind says, so a
+// caller asking "may I request proxy models from this row" gets the answer of
+// the code that would have to serve it.
+func (c Capabilities) WithLLMProxyCapabilities(p sessionadapter.LLMProxyCapabilities) Capabilities {
+	c.LLMProxyModels = p.Models
+	return c
+}
+
 // capabilitiesFor is the whole per-runner difference the UI is allowed to see.
 func capabilitiesFor(runner string) Capabilities {
 	switch runner {

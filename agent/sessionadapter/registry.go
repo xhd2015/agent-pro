@@ -524,7 +524,13 @@ func (r *Registry) ListLiveHosting(ctx context.Context, sourceID string) ([]sess
 }
 
 // Models answers the model catalog of one configured source.
-func (r *Registry) Models(ctx context.Context, sourceID string) (sessiondata.ModelCatalog, error) {
+//
+// The request travels with the call because "the models this row can drive" has
+// two correct answers: the runner's own list, and that list plus the host's
+// llm-proxy. A caller that asks for the proxy half of a runner that cannot carry
+// it is refused here, before the adapter is asked, so every runner answers that
+// one rule the same way.
+func (r *Registry) Models(ctx context.Context, sourceID string, req ModelCatalogRequest) (sessiondata.ModelCatalog, error) {
 	adapter, err := r.Adapter(sourceID)
 	if err != nil {
 		return sessiondata.ModelCatalog{}, err
@@ -533,15 +539,21 @@ func (r *Registry) Models(ctx context.Context, sourceID string) (sessiondata.Mod
 	if !ok {
 		return sessiondata.ModelCatalog{}, fmt.Errorf("%w: model catalog for %s", ErrUnsupportedRunner, sourceID)
 	}
-	return reader.Models(ctx)
+	if err := bridgeRefusal(sourceID, adapter, req); err != nil {
+		return sessiondata.ModelCatalog{}, err
+	}
+	return reader.Models(ctx, req)
 }
 
 // RefreshModels re-probes one source's catalog. A runner whose catalog is
 // always live implements no refresher and answers the same list: the caller
 // asked for a fresh read and gets a fresh read either way.
-func (r *Registry) RefreshModels(ctx context.Context, sourceID string) (sessiondata.ModelCatalog, error) {
+func (r *Registry) RefreshModels(ctx context.Context, sourceID string, req ModelCatalogRequest) (sessiondata.ModelCatalog, error) {
 	adapter, err := r.Adapter(sourceID)
 	if err != nil {
+		return sessiondata.ModelCatalog{}, err
+	}
+	if err := bridgeRefusal(sourceID, adapter, req); err != nil {
 		return sessiondata.ModelCatalog{}, err
 	}
 	refresher, ok := adapter.(ModelCatalogRefresher)
@@ -550,9 +562,22 @@ func (r *Registry) RefreshModels(ctx context.Context, sourceID string) (sessiond
 		if !ok {
 			return sessiondata.ModelCatalog{}, fmt.Errorf("%w: model catalog for %s", ErrUnsupportedRunner, sourceID)
 		}
-		return reader.Models(ctx)
+		return reader.Models(ctx, req)
 	}
-	return refresher.RefreshModels(ctx)
+	return refresher.RefreshModels(ctx, req)
+}
+
+// bridgeRefusal answers a proxy request one adapter cannot honour.
+//
+// It is asked here rather than left to each adapter because "may I request proxy
+// models from this row" is the capability table's question, and a caller that
+// skipped the table must still get the same refusal instead of a shorter list it
+// would read as "this runner has no proxy models".
+func bridgeRefusal(sourceID string, adapter Adapter, req ModelCatalogRequest) error {
+	if !req.IncludeLLMProxy || LLMProxyCapabilitiesOf(adapter).Models {
+		return nil
+	}
+	return fmt.Errorf("%w: model catalog for %s", sessiondata.ErrLLMProxyUnsupported, sourceID)
 }
 
 // LLMProxySupport reports how one configured source's runner can be launched on

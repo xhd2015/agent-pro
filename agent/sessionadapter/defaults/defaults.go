@@ -50,6 +50,14 @@ type Options struct {
 	DSHEndpoint func(src sessiondata.Source) (sessiondata.Endpoint, error)
 	// OpenBrowser opens a session's page, for a caller that owns its launch door.
 	OpenBrowser func(rawURL, browser string) error
+	// LLMProxyModels reads the host's integrated llm-proxy model list, for the
+	// adapters that can be bridged onto it.
+	//
+	// The host owns this door because the proxy is its own service: the address,
+	// the endpoints and the timeout are the host's, and a host with no proxy
+	// leaves it nil -- which a bridged adapter answers with
+	// sessiondata.ErrLLMProxyNotConfigured rather than by silently listing less.
+	LLMProxyModels func(ctx context.Context) (sessiondata.LLMProxyModelListing, error)
 }
 
 // Factories returns the built-in runner adapter factories, with the optional
@@ -73,7 +81,7 @@ func Factories(opts ...Options) []sessionadapter.Factory {
 			Endpoint:       o.DSHEndpoint,
 			OpenBrowser:    o.OpenBrowser,
 		}),
-		codexadapter.NewFactory(),
+		codexadapter.NewFactory(codexadapter.Options{LLMProxyModels: o.LLMProxyModels}),
 		grokadapter.NewFactory(),
 	}
 }
