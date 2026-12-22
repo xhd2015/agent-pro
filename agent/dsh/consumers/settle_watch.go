@@ -119,6 +119,11 @@ type Change struct {
 	Settled *TurnEnding
 	// TouchMain reports writes to the session's main checkout in this pass.
 	TouchMain *MainWrite
+	// Advanced reports that this pass consumed new fold data for the session.
+	// Unlike Settled/TouchMain it carries no interpreted fact: adapters use it
+	// to re-read Activity after a tail/tool/question row moved, so a state
+	// transition that is not a turn ending can still be observed.
+	Advanced bool
 }
 
 // TurnEnding is one closed turn as the fold recorded it.
@@ -194,6 +199,22 @@ func (b *Bus) publishSettled(rec *record, replay bool) {
 		return
 	}
 	go fn(Change{SessionID: rec.SessionID, Settled: &ending})
+}
+
+// publishAdvanced reports that one fold pass consumed new data for a session.
+// It is a wake-up, not an interpreted fact: listeners re-read the unified
+// Activity snapshot and decide for themselves whether a transition happened.
+func (b *Bus) publishAdvanced(rec *record, advanced bool) {
+	if !advanced || rec == nil || rec.SessionID == "" {
+		return
+	}
+	b.watchMu.Lock()
+	fn := b.watch
+	b.watchMu.Unlock()
+	if fn == nil {
+		return
+	}
+	go fn(Change{SessionID: rec.SessionID, Advanced: true})
 }
 
 // mustPublishAfterRebuild reports that a rebuilt record holds an ending no

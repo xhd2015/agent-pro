@@ -309,7 +309,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// own sources already feed, so a subscription answers with no daemon
 		// running. The session actions are the adapter's interfaces too: archive,
 		// fork, edit, inject, compact and the model route read.
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, Permission: true, PermissionPreset: true, Questions: true, CompactionSummary: true, Subscribe: true, Archive: true, Fork: true, Edit: true, Inject: true, Compact: true, SessionModel: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, Permission: true, PermissionPreset: true, Questions: true, CompactionSummary: true, Subscribe: true, ActivityEvents: true, Archive: true, Fork: true, Edit: true, Inject: true, Compact: true, SessionModel: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a

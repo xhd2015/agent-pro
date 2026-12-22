@@ -51,11 +51,12 @@ func (a *Adapter) Subscribe(ctx context.Context, sessionID string, opts sessiond
 	a.subscriptions[sub.id] = sub
 	// One bus listener for every session this adapter holds: the bus reports the
 	// id with the change, so a listener per session would only add a map to look
-	// through.
-	if a.subscriptionsStarted.CompareAndSwap(false, true) {
-		a.stopWatch = a.events.Watch(a.onFoldChange)
-	}
+	// through. The source-wide pumps share this same listener.
+	a.ensureFoldListenerLocked()
 	a.subMu.Unlock()
+	if opts.Allows(sessiondata.EventKindActivityChanged) {
+		a.addExplicitActivitySession(sessionID)
+	}
 
 	if ctx.Done() != nil {
 		go func() {
@@ -80,58 +81,25 @@ func (a *Adapter) Unsubscribe(ctx context.Context, id sessiondata.SubscriptionID
 	if ok {
 		delete(a.subscriptions, id)
 	}
-	last := len(a.subscriptions) == 0 && a.subscriptionsStarted.Load()
-	if last {
-		a.subscriptionsStarted.Store(false)
-		stop := a.stopWatch
-		a.stopWatch = nil
-		a.subMu.Unlock()
-		if stop != nil {
-			stop()
-		}
-		if sub != nil {
-			sub.close()
-		}
-		return nil
-	}
+	a.stopFoldListenerIfIdleLocked()
 	a.subMu.Unlock()
-	if sub != nil {
+	if ok && sub != nil {
+		if sub.opts.Allows(sessiondata.EventKindActivityChanged) {
+			a.removeExplicitActivitySession(sub.session)
+		}
 		sub.close()
 	}
 	return nil
 }
 
-// onFoldChange fans one fold change out to the subscriptions that asked for it.
+// onFoldChange fans one fold change out to every subscription and source-wide
+// pump through the shared dispatcher, then wakes Activity observation when the
+// fold consumed new data.
 func (a *Adapter) onFoldChange(change consumers.Change) {
-	a.subMu.Lock()
-	targets := make([]*dshSubscription, 0, len(a.subscriptions))
-	for _, sub := range a.subscriptions {
-		if sub.session == change.SessionID {
-			targets = append(targets, sub)
-		}
+	for _, ev := range a.eventsOf(change) {
+		a.dispatchEvent(ev)
 	}
-	a.subMu.Unlock()
-	for _, sub := range targets {
-		if change.Settled != nil && sub.wants(sessiondata.EventKindTurnSettled) {
-			sub.deliver(sessiondata.TurnSettledEvent{
-				SessionID: change.SessionID,
-				From:      a.src,
-				TurnID:    change.Settled.TurnID,
-				Outcome:   change.Settled.Outcome,
-				Paused:    change.Settled.Paused,
-				AtMs:      change.Settled.AtMs,
-			})
-		}
-		if change.TouchMain != nil && sub.wants(sessiondata.EventKindTouchMain) {
-			sub.deliver(sessiondata.TouchMainEvent{
-				SessionID: change.SessionID,
-				From:      a.src,
-				Turn:      change.TouchMain.Turn,
-				Writes:    change.TouchMain.Writes,
-				AtMs:      change.TouchMain.AtMs,
-			})
-		}
-	}
+	a.observeFoldChange(change)
 }
 
 // dshSubscriptionBuffer bounds one subscription's queue. A subscriber that falls

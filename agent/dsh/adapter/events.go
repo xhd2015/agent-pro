@@ -21,12 +21,9 @@ func (a *Adapter) PumpEvents(ctx context.Context, fn func(sessiondata.Event)) {
 	if a.events == nil || fn == nil {
 		return
 	}
-	stop := a.events.Watch(func(change consumers.Change) {
-		for _, ev := range a.eventsOf(change) {
-			fn(ev)
-		}
-	})
-	defer stop()
+	id := a.addPump(fn)
+	defer a.removePump(id)
+	a.seedPumpSessions(ctx)
 	<-ctx.Done()
 }
 

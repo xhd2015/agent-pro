@@ -657,6 +657,7 @@ func (b *Bus) sync(id string) (Snapshot, error) {
 	// Reported after the save: the watermark that keeps this ending from being
 	// reported twice has to be on disk before the event leaves.
 	b.publishSettled(rec, reset || resynced)
+	b.publishAdvanced(rec, readBytes > 0 || folded > 0 || reset || resynced || dirty)
 	b.remember(id, rec)
 	b.counters.bytesRead.Add(readBytes)
 	b.counters.events.Add(folded + skipped)

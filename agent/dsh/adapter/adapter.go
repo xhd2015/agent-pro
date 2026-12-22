@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/dsh/folds"
@@ -40,14 +39,17 @@ type Adapter struct {
 	lister sessionstore.Source
 	// events is the fold subscriptions read from, and the fields below are the
 	// subscriptions it feeds. One bus listener serves all of them.
-	events               *consumers.Bus
-	subMu                sync.Mutex
-	subscriptions        map[sessiondata.SubscriptionID]*dshSubscription
-	nextSubID            int64
-	subscriptionsStarted atomic.Bool
-	stopWatch            func()
-	stores               storeCache
-	facts                factsMemo
+	events          *consumers.Bus
+	subMu           sync.Mutex
+	subscriptions   map[sessiondata.SubscriptionID]*dshSubscription
+	nextSubID       int64
+	listenerStarted bool
+	stopWatch       func()
+	pumps           map[int64]func(sessiondata.Event)
+	nextPumpID      int64
+	dispatchMu      sync.Mutex
+	stores          storeCache
+	facts           factsMemo
 
 	opts Options
 
@@ -66,6 +68,21 @@ type Adapter struct {
 	// approvals is the answer route for sandbox escalations: the frames this
 	// adapter's own owner stream is holding, plus the stream that can settle them.
 	approvals approvalFrames
+
+	// activityMu owns the adapter's ActivityChangedEvent observation state.
+	// See activity_events.go: the observer is source-level, shared by all
+	// subscriptions and source-wide pumps, and derives transitions solely from
+	// Activity snapshots.
+	activityMu       sync.Mutex
+	activityStarted  bool
+	activityCancel   context.CancelFunc
+	activityWake     chan struct{}
+	activityExplicit map[string]int
+	activityPump     int
+	activityPumpSeen map[string]bool
+	activityStates   map[string]sessiondata.ActivityState
+	activityValid    map[string]bool
+	activityPending  map[string]bool
 }
 
 // Source returns the agent runner source this adapter was opened for.

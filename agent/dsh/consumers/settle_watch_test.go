@@ -167,3 +167,51 @@ func TestARunningTurnIsNotAnEnding(t *testing.T) {
 		t.Fatalf("a running turn published %d endings, want 0", got)
 	}
 }
+
+// A fold advance that is not a turn ending still wakes listeners: Activity
+// transition discovery (thinking, tool, waiting) needs the signal without
+// inventing a Settled event.
+func TestAFoldAdvancePublishesAdvanced(t *testing.T) {
+	root := t.TempDir()
+	writeArtifact(t, root, "s-advance", "session.jsonl",
+		headerAt("s-advance", 1)+row("turn/start", 10, `{"turn":1}`)+row("tool/call", 11, `{"turn":1,"name":"bash","arguments":"{}"}`))
+	bus, err := New(&sessions.Store{Root: root}, Options{Consumers: Defaults()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var advanced, settled int
+	stop := bus.Watch(func(c Change) {
+		mu.Lock()
+		defer mu.Unlock()
+		if c.Advanced {
+			advanced++
+		}
+		if c.Settled != nil {
+			settled++
+		}
+	})
+	defer stop()
+	if _, err := bus.Sync("s-advance"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		got := advanced
+		mu.Unlock()
+		if got > 0 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	mu.Lock()
+	gotAdvanced, gotSettled := advanced, settled
+	mu.Unlock()
+	if gotAdvanced == 0 {
+		t.Fatal("a fold advance published no Advanced change")
+	}
+	if gotSettled != 0 {
+		t.Fatalf("an unclosed turn published %d settled events", gotSettled)
+	}
+}
