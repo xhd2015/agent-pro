@@ -47,13 +47,33 @@ type Adapter struct {
 	lister sessionstore.Source
 	opts   Options
 
-	// subMu guards the live event subscriptions and the per-session watchers
-	// that feed them. A watcher owns one app-server connection shared by every
-	// subscription for its session.
+	// subMu guards the live event subscriptions, the watcher connections and
+	// the leases a session holds on one.
+	//
+	// A watcher is one app-server connection that holds at most
+	// codexJoinsPerConnection joined threads: the daemon closes a connection that
+	// has loaded too many, so "one connection joins every thread" is what made a
+	// healthy process lose every codex event. sessions that need a connection
+	// share the members through a lease, and a full pool is a refusal rather than
+	// a silent gap.
 	subMu         sync.Mutex
 	watchers      map[string]*codexWatcher
+	watcherSeq    uint64
+	leases        map[string]*watcherLease
 	subscriptions map[sessiondata.SubscriptionID]*codexSubscription
 	nextSubID     uint64
+
+	// events is the fold bus of this source, injected by the registry. The
+	// source-wide event pump reads it instead of joining threads over the
+	// app-server: a turn ending is a fact the fold already records, and reading
+	// it costs one directory's fold rather than one connection per session.
+	events        *sessionadapter.EventBus
+	foldPumps     map[uint64]func(sessiondata.Event)
+	nextFoldID    uint64
+	foldWatching  bool
+	stopFoldWatch func()
+	/// stateSinks are the pump health reporters of the open source-wide pumps.
+	stateSinks map[uint64]func(sessiondata.SourceState)
 	// manual maps a session to the contextCompaction item ids a /compact
 	// command started, so its persisted row can be drawn as the manual card.
 	manual         map[string]map[string]bool
@@ -71,9 +91,10 @@ type Adapter struct {
 	// Source-wide event pumps and the shared Activity observer. The observer
 	// is source-level, like DSH's: one baseline per thread, one periodic
 	// fallback read for PID/rollout changes that have no app-server push.
-	pumps      map[uint64]func(sessiondata.Event)
-	nextPumpID uint64
-	dispatchMu sync.Mutex
+	pumps       map[uint64]func(sessiondata.Event)
+	nextPumpID  uint64
+	dispatchMu  sync.Mutex
+	nextStateID uint64
 
 	runtimeMu       sync.Mutex
 	runtimeFlags    map[string]map[string]bool

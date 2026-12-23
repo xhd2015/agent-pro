@@ -2,6 +2,9 @@ package adapter
 
 import (
 	"context"
+	"time"
+
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
@@ -18,10 +21,26 @@ import (
 // DSH answers from the fold its own sources already feed, which is why this works
 // with no daemon running.
 func (a *Adapter) PumpEvents(ctx context.Context, fn func(sessiondata.Event)) {
-	if a.events == nil || fn == nil {
+	a.PumpEventsWithHealth(ctx, sessionadapter.PumpSink{Event: fn})
+}
+
+// PumpEventsWithHealth reports the DSH fold's delivery health: the pump reads
+// the process's own fold, so it is live while it runs. A source with no fold bus
+// answers Live=false rather than staying silent.
+func (a *Adapter) PumpEventsWithHealth(ctx context.Context, sink sessionadapter.PumpSink) {
+	if sink.Event == nil {
 		return
 	}
-	id := a.addPump(fn)
+	if a.events == nil {
+		if sink.State != nil {
+			sink.State(sessiondata.SourceState{Source: a.src, Live: false, Reason: "this source has no fold to read events from", AtMs: time.Now().UnixMilli()})
+		}
+		return
+	}
+	id := a.addPump(sink.Event)
+	if sink.State != nil {
+		sink.State(sessiondata.SourceState{Source: a.src, Live: true, AtMs: time.Now().UnixMilli()})
+	}
 	defer a.removePump(id)
 	a.seedPumpSessions(ctx)
 	<-ctx.Done()

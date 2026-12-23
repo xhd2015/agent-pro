@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/codex/appserver"
-	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -30,9 +29,29 @@ import (
 // than allowed to stall the watcher or the app-server's read loop.
 const subscriptionBuffer = 32
 
+// codexJoinsPerConnection is how many threads one watcher connection holds.
+//
+// The daemon closes a connection that has loaded about half a dozen threads
+// (measured: the 5th-7th resume), so this stays well below that. It is a margin,
+// not a contract: a connection that closes anyway is retired and its sessions
+// are re-leased on a fresh one.
+const codexJoinsPerConnection = 4
+
+// codexMaxWatcherConnections bounds the pool. A watch beyond it is refused with
+// ErrEventSourceUnavailable -- never a silent gap.
+const codexMaxWatcherConnections = 64
+
 type codexWatcher struct {
+	id string
+	// sessionID is the one thread this connection joined when it was opened for
+	// a single session. Empty for a pooled connection, which answers which
+	// thread a notification is about from the notification itself.
 	sessionID string
 	client    *appserver.Client
+	// joined is the set of threads resumed on this connection (bounded by
+	// codexJoinsPerConnection).
+	joined map[string]bool
+	closed bool
 	// subscriptions is the live set fed from this watcher.
 	subscriptions map[sessiondata.SubscriptionID]*codexSubscription
 	// attempts tracks turns that emitted a compaction.started event: turn id to
@@ -151,41 +170,122 @@ func (a *Adapter) Subscribe(ctx context.Context, sessionID string, opts sessiond
 // is the first subscription or command that needs live events. The caller holds
 // subMu, so two callers cannot create two connections for one session.
 func (a *Adapter) ensureWatcherLocked(ctx context.Context, sessionID string, allowStart bool) (*codexWatcher, error) {
-	if watcher := a.watchers[sessionID]; watcher != nil {
-		return watcher, nil
+	// A session already leased keeps its connection: two subscriptions for one
+	// session share the watcher, and a second resume would be a second join of
+	// the same thread.
+	if lease := a.leases[sessionID]; lease != nil && !lease.watcher.closed {
+		lease.refs++
+		return lease.watcher, nil
 	}
-	client, err := appserver.Dial(ctx, a.src.Home)
-	if err != nil && allowStart {
-		if !codexsessions.AppServerReady(ctx, a.src.Home, true) {
-			return nil, fmt.Errorf("codex app-server is not available: %w", err)
+	// Prefer a member that still has a slot. Resuming on it is what joins this
+	// session; a resume that the daemon refuses leaves that member alone (it may
+	// be the poisoned connection) and the pool opens a fresh one.
+	var target *codexWatcher
+	for _, watcher := range a.watchers {
+		if watcher.closed || len(watcher.joined) >= codexJoinsPerConnection {
+			continue
 		}
-		client, err = appserver.Dial(ctx, a.src.Home)
+		if target == nil || len(watcher.joined) < len(target.joined) {
+			target = watcher
+		}
 	}
-	if err != nil {
-		return nil, fmt.Errorf("codex app-server is not available: %w", err)
+	if target != nil {
+		if _, err := a.resumeThread(ctx, target.client, sessionID); err != nil {
+			target = nil
+		} else {
+			target.joined[sessionID] = true
+		}
 	}
-	client.SetServerRequestHandler(func(ctx context.Context, req appserver.ServerRequest) (any, error) {
-		return a.handleServerRequest(ctx, a.src, req)
-	})
-	// Joining the thread is what subscribes this connection to its
-	// notifications; an unloaded thread answers "thread not found".
-	if _, err := a.resumeThread(ctx, client, sessionID); err != nil {
-		_ = client.Close()
-		return nil, fmt.Errorf("subscribe codex thread: %w", err)
+	if target == nil {
+		if len(a.watchers) >= codexMaxWatcherConnections {
+			return nil, fmt.Errorf("%w: codex watcher pool is at capacity (%d connections)", sessiondata.ErrEventSourceUnavailable, len(a.watchers))
+		}
+		client, err := a.dialWatcher(ctx, allowStart)
+		if err != nil {
+			return nil, err
+		}
+		client.SetServerRequestHandler(func(ctx context.Context, req appserver.ServerRequest) (any, error) {
+			return a.handleServerRequest(ctx, a.src, req)
+		})
+		// Joining the thread is what subscribes this connection to its
+		// notifications; an unloaded thread answers "thread not found".
+		if _, err := a.resumeThread(ctx, client, sessionID); err != nil {
+			_ = client.Close()
+			return nil, fmt.Errorf("%w: subscribe codex thread: %v", sessiondata.ErrEventSourceUnavailable, err)
+		}
+		if a.watchers == nil {
+			a.watchers = map[string]*codexWatcher{}
+		}
+		a.watcherSeq++
+		watcher := &codexWatcher{
+			id:            fmt.Sprintf("codex-watcher-%d", a.watcherSeq),
+			client:        client,
+			joined:        map[string]bool{sessionID: true},
+			subscriptions: map[sessiondata.SubscriptionID]*codexSubscription{},
+			attempts:      map[string]compactionAttempt{},
+			errors:        map[string]string{},
+		}
+		a.watchers[watcher.id] = watcher
+		go a.watchSession(watcher)
+		target = watcher
 	}
-	watcher := &codexWatcher{
-		sessionID:     sessionID,
-		client:        client,
-		subscriptions: map[sessiondata.SubscriptionID]*codexSubscription{},
-		attempts:      map[string]compactionAttempt{},
-		errors:        map[string]string{},
+	if a.leases == nil {
+		a.leases = map[string]*watcherLease{}
 	}
-	if a.watchers == nil {
-		a.watchers = map[string]*codexWatcher{}
+	a.leases[sessionID] = &watcherLease{sessionID: sessionID, watcher: target, refs: 1}
+	return target, nil
+}
+
+// releaseLeaseLocked drops one session's claim on its watcher. The last claim
+// ends the connection when nothing is subscribed to it either.
+func (a *Adapter) releaseLeaseLocked(sessionID string) *codexWatcher {
+	lease := a.leases[sessionID]
+	if lease == nil {
+		return nil
 	}
-	a.watchers[sessionID] = watcher
-	go a.watchSession(watcher)
-	return watcher, nil
+	lease.refs--
+	if lease.refs > 0 {
+		return nil
+	}
+	delete(a.leases, sessionID)
+	if a.watcherUnusedLocked(lease.watcher) {
+		return lease.watcher
+	}
+	return nil
+}
+
+// watcherUnusedLocked reports whether a connection has neither a subscription
+// nor a lease: only then may it be closed.
+func (a *Adapter) watcherUnusedLocked(w *codexWatcher) bool {
+	if len(w.subscriptions) > 0 {
+		return false
+	}
+	for _, lease := range a.leases {
+		if lease.watcher == w && lease.refs > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// closeWatcher closes one connection the pool no longer needs. The caller holds
+// subMu.
+func (a *Adapter) closeWatcherLocked(w *codexWatcher) {
+	if w == nil || w.closed {
+		return
+	}
+	w.closed = true
+	delete(a.watchers, w.id)
+	for id, entry := range w.subscriptions {
+		delete(a.subscriptions, id)
+		entry.close()
+	}
+	for sessionID, lease := range a.leases {
+		if lease.watcher == w {
+			delete(a.leases, sessionID)
+		}
+	}
+	go func() { _ = w.client.Close() }()
 }
 
 // Unsubscribe ends one live subscription. It closes the subscription's event
@@ -201,20 +301,18 @@ func (a *Adapter) Unsubscribe(ctx context.Context, subscriptionID sessiondata.Su
 		return sessiondata.ErrSubscriptionNotFound
 	}
 	watcher := entry.watcher
+	sessionID := entry.sessionID
 	wantsActivity := entry.filter.Allows(sessiondata.EventKindActivityChanged)
 	delete(a.subscriptions, subscriptionID)
 	delete(watcher.subscriptions, subscriptionID)
 	entry.close()
-	last := len(watcher.subscriptions) == 0
-	if last && a.watchers[watcher.sessionID] == watcher {
-		delete(a.watchers, watcher.sessionID)
+	idle := a.releaseLeaseLocked(sessionID)
+	if idle != nil && a.watcherUnusedLocked(idle) {
+		a.closeWatcherLocked(idle)
 	}
 	a.subMu.Unlock()
 	if wantsActivity {
-		a.removeCodexExplicitActivitySession(watcher.sessionID)
-	}
-	if last {
-		_ = watcher.client.Close()
+		a.removeCodexExplicitActivitySession(sessionID)
 	}
 	return nil
 }
@@ -241,12 +339,18 @@ func (a *Adapter) watchSession(w *codexWatcher) {
 func (a *Adapter) retireWatcher(w *codexWatcher) {
 	a.subMu.Lock()
 	defer a.subMu.Unlock()
-	if a.watchers[w.sessionID] == w {
-		delete(a.watchers, w.sessionID)
+	w.closed = true
+	if a.watchers[w.id] == w {
+		delete(a.watchers, w.id)
 	}
 	for id, entry := range w.subscriptions {
 		delete(a.subscriptions, id)
 		entry.close()
+	}
+	for sessionID, lease := range a.leases {
+		if lease.watcher == w {
+			delete(a.leases, sessionID)
+		}
 	}
 	w.subscriptions = map[sessiondata.SubscriptionID]*codexSubscription{}
 	w.attempts = map[string]compactionAttempt{}
@@ -448,7 +552,7 @@ func (a *Adapter) emitLocked(w *codexWatcher, ev sessiondata.Event) bool {
 		delete(a.subscriptions, id)
 		entry.close()
 	}
-	return len(w.subscriptions) == 0
+	return a.watcherUnusedLocked(w)
 }
 
 // normalizeCodexError turns the app-server's error payload into one readable

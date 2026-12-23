@@ -205,6 +205,16 @@ type TurnSettledEvent struct {
 	// through. Zero means the row carried no time, which a subscriber must treat
 	// as unknown rather than as the epoch.
 	AtMs int64
+	// Turns is the session's closed-turn count after this turn, from the
+	// outcome fold -- the one identity a consumer compares two sightings of one
+	// ending by.
+	//
+	// It is deliberately not AtMs: AtMs is the newest event row's time, and a row
+	// written after the ending (a token-usage sample, a goal note) moves it, so
+	// the same ending read twice could look like two. Turns only moves when a
+	// turn closes. A source that cannot know it answers zero, which a consumer
+	// must read as "identity unknown" rather than as a turn numbered zero.
+	Turns int64
 }
 
 // Kind names the event kind.
@@ -256,4 +266,81 @@ type EventStream struct {
 	// stopped pumping. A caller that must not miss an event reads its current
 	// state again before it resubscribes.
 	Events <-chan Event
+	// State carries one source's delivery health whenever it changes.
+	//
+	// It is a second channel on purpose: an unhealthy source is not a session
+	// fact, and a consumer that had to switch on a session-less Event could no
+	// longer read Events as "one session's event". Nil for a stream whose
+	// adapters do not report health, which means "no signal" and never "healthy".
+	State <-chan SourceState
 }
+
+// SourceState reports whether one source's live event delivery is working.
+//
+// It exists so a dead event pipe is a fact a caller receives, not a silence it
+// infers from a missing event: "no turn finished" and "we could not hear a turn
+// finish" are different answers and only the caller that hears this can tell
+// them apart.
+type SourceState struct {
+	Source Source
+	// Live is false while this source is not delivering events.
+	Live bool
+	// Reason is a neutral sentence for a page to show. Callers branch on Live,
+	// never on this text.
+	Reason string
+	// Waiting is how many watched sessions are currently unserved.
+	Waiting int
+	// AtMs is when this state was observed.
+	AtMs int64
+}
+
+// SettlementCursor is one session's closed-turn state, as its runner's fold
+// knows it.
+//
+// It is a cursor, not a snapshot of a turn: a consumer compares Turns against
+// the number it last handled, and the difference is exactly the rounds it has
+// not handled. That is what lets a round survive an event the consumer never
+// received.
+type SettlementCursor struct {
+	SessionID string
+	// Turns is the outcome fold's closed-turn count. Monotone per session.
+	Turns int64
+	// Last is the newest closed turn's ending word (completed, aborted,
+	// interrupted, error, max-tokens).
+	Last string
+	// Paused says the newest closed turn was suspended rather than stopped.
+	Paused bool
+	// AtMs is the time of the row that closed that turn, in Unix milliseconds.
+	AtMs int64
+	// Known is false when this session's fold has not caught up or is stale.
+	// A caller must read it as "ask again", never as "no turn".
+	Known bool
+}
+
+// SettlementPage is one page of a source's settlement cursors.
+type SettlementPage struct {
+	Cursors []SettlementCursor
+	// Complete is whether this page covers the whole directory (or, with
+	// Since, everything changed since it). Absence proves "gone" only when it
+	// is true.
+	Complete bool
+	// Warming is a cold cache still being built: Cursors is empty, ask again.
+	Warming bool
+	// Next continues the listing after this page when Complete is false.
+	Next string
+}
+
+// SettlementQuery selects which settlement cursors a caller asks for.
+type SettlementQuery struct {
+	// Since limits the answer to sessions whose own record moved at or after
+	// this instant, in Unix milliseconds. Zero asks for every session.
+	Since int64
+	// Limit bounds one page. Zero asks for the whole listing.
+	Limit int
+	// After continues after the session id a previous page ended on.
+	After string
+}
+
+// ErrEventSourceUnavailable reports a runner whose live event source cannot be
+// reached or is at its capacity: a retryable refusal, never a silent gap.
+var ErrEventSourceUnavailable = errors.New("sessiondata: event source unavailable")

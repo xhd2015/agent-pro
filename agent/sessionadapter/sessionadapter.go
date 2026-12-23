@@ -594,6 +594,11 @@ type SubscriptionCapabilities struct {
 	// Subscribe: a runner can push turn events without observing non-turn
 	// Activity transitions. Adapters opt in through ActivityEventPublisher.
 	ActivityEvents bool
+	// EventHealth reports that this adapter reports its source's delivery
+	// health on the subscription (EventHealthPumper): it can tell a caller that
+	// its event source is not answering, instead of leaving that caller to
+	// infer it from an event that never came.
+	EventHealth bool
 }
 
 // ActivityEventPublisher is the optional capability of an adapter that
@@ -615,7 +620,34 @@ func SubscriptionCapabilitiesOf(adapter Adapter) SubscriptionCapabilities {
 	if publisher, ok := adapter.(ActivityEventPublisher); ok {
 		caps.ActivityEvents = publisher.PublishesActivityEvents()
 	}
+	_, caps.EventHealth = adapter.(EventHealthPumper)
 	return caps
+}
+
+// SettlementReader is the optional capability of a runner that can answer every
+// session's closed-turn cursor in one batch.
+//
+// It is the read side of the event source, not a second event source: a caller
+// that reconciles what it may have missed compares the cursor's Turns with the
+// number it last handled, and a round whose event never arrived is still found.
+// A runner whose fold cannot answer answers nothing here and is refused through
+// the Registry, never by a caller branching on runner kind.
+type SettlementReader interface {
+	Settlements(ctx context.Context, q sessiondata.SettlementQuery) (sessiondata.SettlementPage, error)
+}
+
+// SettlementCapabilities is the static capability set of one adapter for the
+// settlement read.
+type SettlementCapabilities struct {
+	// Read reports SettlementReader.
+	Read bool
+}
+
+// SettlementCapabilitiesOf answers whether an adapter implements the settlement
+// read.
+func SettlementCapabilitiesOf(adapter Adapter) SettlementCapabilities {
+	_, read := adapter.(SettlementReader)
+	return SettlementCapabilities{Read: read}
 }
 
 // CompactionSummaryReader is the optional capability of a runner that can

@@ -140,8 +140,8 @@ func commandRefusalOrError(err error) error {
 func (a *Adapter) watcherClient(sessionID string) *appserver.Client {
 	a.subMu.Lock()
 	defer a.subMu.Unlock()
-	if watcher := a.watchers[sessionID]; watcher != nil {
-		return watcher.client
+	if lease := a.leases[sessionID]; lease != nil && !lease.watcher.closed {
+		return lease.watcher.client
 	}
 	return nil
 }

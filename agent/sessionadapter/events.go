@@ -2,6 +2,7 @@ package sessionadapter
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
@@ -17,6 +18,29 @@ import (
 // narrows by source and session.
 type EventPumper interface {
 	PumpEvents(ctx context.Context, fn func(sessiondata.Event))
+}
+
+// PumpSink is what a pump reports into: the events it sees, and -- for a pump
+// that can tell -- whether its source is actually delivering.
+//
+// State is separate from Event because a dead source is not a session fact. A
+// pump that cannot report health leaves the caller no State calls, which reads
+// as "no signal", never as "healthy".
+type PumpSink struct {
+	Event func(sessiondata.Event)
+	// State reports source-scoped delivery health. Nil when a pump has nothing
+	// to say about its own health.
+	State func(sessiondata.SourceState)
+}
+
+// EventHealthPumper is an EventPumper that can report whether its source is
+// delivering: bad dial, connection lost, at capacity.
+//
+// It is optional for the same reason every other capability here is: a runner
+// whose events come from an always-on store has no pipe to fail, while one that
+// dials a service can lose it and must say so rather than go quiet.
+type EventHealthPumper interface {
+	PumpEventsWithHealth(ctx context.Context, sink PumpSink)
 }
 
 // Subscribe opens the one event stream a caller reads for every runner.
@@ -49,6 +73,19 @@ func (r *Registry) Subscribe(ctx context.Context, opts sessiondata.SubscribeOpti
 		if err != nil {
 			continue
 		}
+		src := src
+		if health, ok := adapter.(EventHealthPumper); ok {
+			go health.PumpEventsWithHealth(ctx, PumpSink{
+				Event: stream.send,
+				State: func(st sessiondata.SourceState) {
+					if st.Source.ID == "" {
+						st.Source = src
+					}
+					stream.sendState(st)
+				},
+			})
+			continue
+		}
 		pumper, ok := adapter.(EventPumper)
 		if !ok {
 			continue
@@ -58,21 +95,63 @@ func (r *Registry) Subscribe(ctx context.Context, opts sessiondata.SubscribeOpti
 	return stream.stream, nil
 }
 
+// Settlements answers one source's closed-turn cursors for a caller that
+// reconciles what it may have missed.
+//
+// A source whose adapter cannot answer is ErrUnsupportedRunner: a caller that
+// polls must be able to tell "this runner has no such read" from "no rounds".
+func (r *Registry) Settlements(ctx context.Context, sourceID string, q sessiondata.SettlementQuery) (sessiondata.SettlementPage, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.SettlementPage{}, err
+	}
+	reader, ok := adapter.(SettlementReader)
+	if !ok {
+		return sessiondata.SettlementPage{}, fmt.Errorf("%w: settlements for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return reader.Settlements(ctx, q)
+}
+
 // eventStream is one subscription's channel and its identity.
 type eventStream struct {
 	stream sessiondata.EventStream
 	opts   sessiondata.SubscribeOptions
 
-	ch chan sessiondata.Event
-	mu sync.Mutex
+	ch      chan sessiondata.Event
+	stateCh chan sessiondata.SourceState
+	mu      sync.Mutex
 }
 
 // newEventStream builds a stream and registers it.
 func newEventStream(opts sessiondata.SubscribeOptions) *eventStream {
 	ch := make(chan sessiondata.Event, eventStreamBuffer)
-	s := &eventStream{opts: opts, ch: ch}
-	s.stream = sessiondata.EventStream{Events: ch}
+	state := make(chan sessiondata.SourceState, 8)
+	s := &eventStream{opts: opts, ch: ch, stateCh: state}
+	s.stream = sessiondata.EventStream{Events: ch, State: state}
 	return s
+}
+
+// sendState publishes one source's health without ever blocking the pump: a
+// consumer that is behind on state loses an update, not the events behind it.
+// The source recovered or degraded is a state, not a queue.
+func (s *eventStream) sendState(st sessiondata.SourceState) {
+	if s.stateCh == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case s.stateCh <- st:
+	default:
+		select {
+		case <-s.stateCh:
+		default:
+		}
+		select {
+		case s.stateCh <- st:
+		default:
+		}
+	}
 }
 
 // eventStreamBuffer bounds one stream's queue. A subscriber that falls behind

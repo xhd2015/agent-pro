@@ -135,6 +135,10 @@ type TurnEnding struct {
 	AtMs int64
 	// Seq is that row's sequence number: the identity a watermark compares.
 	Seq int64
+	// Turns is the outcome fold's closed-turn count after this ending. It is
+	// the identity a consumer compares two sightings of one ending by -- a row
+	// time moves when a later row is written, a count does not.
+	Turns int64
 }
 
 // MainWrite is one turn's writes to the session's main checkout.
@@ -262,6 +266,7 @@ func (r *record) turnEnding() (TurnEnding, bool) {
 		// ended is the same one -- comparing positions would report every
 		// rebuild as a new ending, which is the failure the watermark exists to
 		// prevent.
-		Seq: state.Turn,
+		Seq:   state.Turn,
+		Turns: state.Turns,
 	}, true
 }
