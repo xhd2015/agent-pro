@@ -200,3 +200,13 @@ func TestTextOverlap(t *testing.T) {
 		t.Fatalf("unrelated = %v", got)
 	}
 }
+
+func TestCheckWritableAcceptEditsFooter(t *testing.T) {
+	screen := "❯\n────────────────────\n  ⏵⏵ accept edits on (shift+tab to cycle)"
+	if state := CheckWritable([]byte(screen + " · ← for agents")); !state.Ready || state.State != "idle" {
+		t.Fatalf("settled accept edits frame: %+v", state)
+	}
+	if state := CheckWritable([]byte(screen + " · esc to interrupt · ← for agents")); state.Ready || state.State != "busy" {
+		t.Fatalf("active accept edits frame: %+v", state)
+	}
+}

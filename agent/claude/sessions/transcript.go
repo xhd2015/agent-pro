@@ -60,6 +60,15 @@ func projectsDir(configHome string) string {
 // Found is false when no transcript exists yet, which is the normal state
 // before the first prompt of a session is submitted.
 func TranscriptPath(configHome, sessionID string) (path string, found bool) {
+	return transcriptPath(configHome, sessionID, false)
+}
+
+// UniqueTranscriptPath finds a transcript only when a single project has it.
+func UniqueTranscriptPath(configHome, sessionID string) (path string, found bool) {
+	return transcriptPath(configHome, sessionID, true)
+}
+
+func transcriptPath(configHome, sessionID string, requireUnique bool) (path string, found bool) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return "", false
@@ -75,10 +84,16 @@ func TranscriptPath(configHome, sessionID string) (path string, found bool) {
 		}
 		candidate := filepath.Join(projectsDir(configHome), d.Name(), name)
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate, true
+			if !requireUnique {
+				return candidate, true
+			}
+			if found {
+				return "", false
+			}
+			path, found = candidate, true
 		}
 	}
-	return "", false
+	return path, found
 }
 
 // ListTranscripts returns every transcript under the config home, newest first.

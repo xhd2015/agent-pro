@@ -24,7 +24,8 @@ const (
 	shortcutsHint = "?forshortcuts"
 	// bypassHint is the second idle footer shape. "for agents" alone is too
 	// weak (busy chrome prints it too), so this matches the mode banner.
-	bypassHint = "bypasspermissionson"
+	bypassHint      = "bypasspermissionson"
+	acceptEditsHint = "accepteditson(shift+tabtocycle)"
 )
 
 // WritableStatus is the registry's own readiness type. It is aliased from the
@@ -118,7 +119,7 @@ func idle(plain string) bool {
 	if strings.Contains(compact, interruptHint) {
 		return false
 	}
-	return strings.Contains(compact, shortcutsHint) || strings.Contains(compact, bypassHint)
+	return strings.Contains(compact, shortcutsHint) || strings.Contains(compact, bypassHint) || strings.Contains(compact, acceptEditsHint)
 }
 
 // compactText lowercases and drops all whitespace, so a hint matches whether the

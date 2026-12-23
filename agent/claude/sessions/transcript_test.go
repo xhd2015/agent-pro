@@ -132,3 +132,16 @@ func mtime(t *testing.T, unix int64) time.Time {
 	t.Helper()
 	return time.Unix(unix, 0)
 }
+
+func TestUniqueTranscriptPathRejectsDuplicateUUID(t *testing.T) {
+	home := t.TempDir()
+	const session = "ca0f0470-2c93-4244-8bff-cf02c0ed1c6f"
+	want := writeTranscript(t, home, "one", session, "{}")
+	if path, found := UniqueTranscriptPath(home, session); !found || path != want {
+		t.Fatalf("single transcript = %q, %v", path, found)
+	}
+	writeTranscript(t, home, "two", session, "{}")
+	if path, found := UniqueTranscriptPath(home, session); found || path != "" {
+		t.Fatalf("multiple transcripts = %q, %v", path, found)
+	}
+}
