@@ -108,16 +108,16 @@ type imageMeta struct {
 }
 
 type entry struct {
-	RequestID         string      `json:"requestId"`
-	Text              string      `json:"text,omitempty"`
-	Images            []imageMeta `json:"images,omitempty"`
-	Steer             bool        `json:"steer,omitempty"`
-	AcceptedAt        time.Time   `json:"acceptedAt"`
-	State             string      `json:"state"`
-	Attempts          int         `json:"attempts,omitempty"`
-	Error             string      `json:"error,omitempty"`
-	Retryable         bool        `json:"retryable,omitempty"`
-	DeliveredAt       time.Time   `json:"deliveredAt,omitempty"`
+	RequestID   string      `json:"requestId"`
+	Text        string      `json:"text,omitempty"`
+	Images      []imageMeta `json:"images,omitempty"`
+	Steer       bool        `json:"steer,omitempty"`
+	AcceptedAt  time.Time   `json:"acceptedAt"`
+	State       string      `json:"state"`
+	Attempts    int         `json:"attempts,omitempty"`
+	Error       string      `json:"error,omitempty"`
+	Retryable   bool        `json:"retryable,omitempty"`
+	DeliveredAt time.Time   `json:"deliveredAt,omitempty"`
 	// checkedAt is when this entry last asked the runner whether the message
 	// was committed. It throttles that question and is not persisted: the
 	// spool file's shape stays what an older build reads.
@@ -387,7 +387,12 @@ func (q *Queue) Steer(ctx context.Context, sourceID, sessionID, requestID string
 				q.finishCommitted(sourceID, sessionID, requestID, msg)
 				return sessiondata.SteerResult{RequestID: requestID, Status: sessiondata.SteerSent, Message: &msg}, nil
 			}
-			return sessiondata.SteerResult{}, fmt.Errorf("%w: %s", sessiondata.ErrPendingPromptNotFound, requestID)
+			// A message the runner's own queue holds is identified by the RPC id
+			// it carries, whether or not this queue has an entry for it: the
+			// runner may have accepted it elsewhere, or the spool may have lost
+			// it. Only the adapter can map the identity to its item, so ask it
+			// before refusing.
+			return q.steerUnqueued(ctx, sourceID, sessionID, requestID)
 		}
 		switch item.State {
 		case statePending:
@@ -429,6 +434,32 @@ func (q *Queue) Steer(ctx context.Context, sourceID, sessionID, requestID string
 			return sessiondata.SteerResult{}, fmt.Errorf("the prompt is in an unknown state")
 		}
 	}
+}
+
+// steerUnqueued asks the runner to steer a message this queue has no entry for.
+// The identity is still the adapter's to resolve; an identity it does not hold
+// answers ErrPendingPromptNotFound exactly as before.
+func (q *Queue) steerUnqueued(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.SteerResult, error) {
+	delivery, ok := q.bindDelivery()
+	if !ok || delivery.SteerPending == nil {
+		return sessiondata.SteerResult{}, fmt.Errorf("%w: %s", sessiondata.ErrPendingPromptNotFound, requestID)
+	}
+	result, err := delivery.SteerPending(ctx, sourceID, sessionID, requestID)
+	if err != nil {
+		return sessiondata.SteerResult{}, err
+	}
+	if result.RequestID == "" {
+		result.RequestID = requestID
+	}
+	if result.Status == sessiondata.SteerSent {
+		if result.Message != nil {
+			q.finishCommitted(sourceID, sessionID, requestID, *result.Message)
+		} else if msg, ok := q.lookupCommitted(ctx, sourceID, sessionID, requestID); ok {
+			result.Message = &msg
+			q.finishCommitted(sourceID, sessionID, requestID, msg)
+		}
+	}
+	return result, nil
 }
 
 func (q *Queue) steerDelivered(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.SteerResult, error) {
@@ -923,13 +954,14 @@ func (q *Queue) pendingView(item *entry, held map[string]sessiondata.QueueTarget
 	switch item.State {
 	case stateFailed:
 		state = sessiondata.PendingPromptFailed
-	case stateDelivered:
-		if target, ok := held[item.RequestID]; ok {
-			state = pendingHeldState(target)
-		}
 	default:
 		if target, ok := held[item.RequestID]; ok {
 			state = pendingHeldState(target)
+		} else if item.Steer {
+			// The runner accepted the steer: the queue report may still show
+			// the item where it was, or not report it at all yet. A failed
+			// entry is not steered, which the case above already keeps true.
+			state = sessiondata.PendingPromptSteered
 		}
 	}
 	out := sessiondata.PendingPrompt{

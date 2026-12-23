@@ -561,6 +561,38 @@ func TestSteerUpgradesALocalPendingEntry(t *testing.T) {
 	if calls := runner.calls(); len(calls) != 0 {
 		t.Fatalf("an upgraded entry was delivered twice: %+v", calls)
 	}
+	// A later read says steered, not sending: the runner's own report may not
+	// carry the item yet, and the accepted steer must not fall back.
+	pending := pendingOf(q)
+	if len(pending) != 1 || pending[0].RequestID != "req-1" || pending[0].State != sessiondata.PendingPromptSteered {
+		t.Fatalf("pending after steer = %+v, want req-1 steered", pending)
+	}
+}
+
+// A message the runner's own queue holds is steerable by the rpc id it carries
+// even when this queue never accepted it: the runner may have queued it from its
+// own page, or the spool may have lost it. The adapter resolves the identity.
+func TestSteerAnItemTheRunnerHoldsWithoutASpoolEntry(t *testing.T) {
+	q := Open(t.TempDir())
+	runner := &fakeRunner{steerPending: func(ctx context.Context, requestID string) (sessiondata.SteerResult, error) {
+		if requestID != "held-1" {
+			return sessiondata.SteerResult{}, sessiondata.ErrPendingPromptNotFound
+		}
+		return sessiondata.SteerResult{RequestID: requestID, Status: sessiondata.SteerSteered}, nil
+	}}
+	q.Bind(runner.delivery())
+
+	got, err := q.Steer(context.Background(), "dsh", "s-1", "held-1")
+	if err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	if got.Status != sessiondata.SteerSteered || got.RequestID != "held-1" {
+		t.Fatalf("steer result = %+v, want held-1 steered", got)
+	}
+	// The steer was asked of the runner, and no spool entry was invented for it.
+	if pending := pendingOf(q); len(pending) != 0 {
+		t.Fatalf("a steered runner-held item became a spool entry: %+v", pending)
+	}
 }
 
 func TestSteerWaitsForAnInFlightDeliveryThenSteersDeliveredEntry(t *testing.T) {

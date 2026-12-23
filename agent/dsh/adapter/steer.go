@@ -2,12 +2,9 @@ package adapter
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/folds"
-	"github.com/xhd2015/agent-pro/agent/dsh/web"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -86,31 +83,5 @@ func (a *Adapter) SteerPending(ctx context.Context, sessionID, requestID string)
 }
 
 func (a *Adapter) steerQueueItem(ctx context.Context, sessionID, itemID string) error {
-	if strings.TrimSpace(itemID) == "" {
-		return sessiondata.ErrPendingPromptNotFound
-	}
-	client, err := a.webClient()
-	if err != nil {
-		return err
-	}
-	err = client.Call(ctx, "session/updateQueue", map[string]any{
-		"request": map[string]any{
-			"sessionId": sessionID,
-			"itemId":    itemID,
-			"action":    map[string]any{"kind": "steer"},
-		},
-	}, nil)
-	if err == nil {
-		return nil
-	}
-	var rpcErr *web.RPCError
-	if errors.As(err, &rpcErr) {
-		switch strings.TrimSpace(rpcErr.Code) {
-		case "session/queue-item-not-found":
-			return sessiondata.ErrPendingPromptNotFound
-		case "session/steer-unavailable":
-			return fmt.Errorf("the session no longer accepts steering: %s", rpcErr.Code)
-		}
-	}
-	return err
+	return a.updateQueueItem(ctx, sessionID, itemID, map[string]any{"kind": "steer"})
 }

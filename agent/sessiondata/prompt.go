@@ -111,6 +111,15 @@ var (
 // queue does not hold: it was never accepted there, or it already became a row.
 var ErrPendingPromptNotFound = errors.New("no such pending prompt")
 
+// ErrPendingPromptUnavailable reports that the runner's own queue refused a
+// change for a state reason: the turn stopped taking steering messages, or the
+// queue no longer accepts edits.
+var ErrPendingPromptUnavailable = errors.New("the session's queue does not accept this change")
+
+// ErrPendingPromptRejected reports that the runner rejected the content of a
+// queue change (an empty edit, or an edit the queue row cannot carry).
+var ErrPendingPromptRejected = errors.New("the session's queue rejected this change")
+
 // Pending states one accepted prompt reports until the runner commits the row it
 // becomes. They are the neutral words every caller paints, whatever runner
 // carries the message.

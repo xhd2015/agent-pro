@@ -37,6 +37,11 @@ type PromptQueue interface {
 	// SteerPrompt steers a message already waiting for a next turn, addressed by
 	// its RequestID. A message that already became a row answers its row.
 	SteerPrompt(ctx context.Context, sourceID, sessionID, requestID string) (sessiondata.SteerResult, error)
+	// EditPrompt changes the text of one message the runner's own queue holds,
+	// addressed by the runner's item id.
+	EditPrompt(ctx context.Context, sourceID, sessionID, itemID, text string) error
+	// RemovePrompt drops one message the runner's own queue holds.
+	RemovePrompt(ctx context.Context, sourceID, sessionID, itemID string) error
 	// PendingPrompts answers the session's messages that have no committed row yet.
 	PendingPrompts(ctx context.Context, sourceID, sessionID string) ([]sessiondata.PendingPrompt, error)
 	// RetryPrompt delivers a failed message again under the identity it already has.
@@ -161,6 +166,34 @@ func (r *Registry) SteerPrompt(ctx context.Context, sourceID, sessionID, request
 		return sessiondata.SteerResult{}, fmt.Errorf("%w: steer pending for %s", ErrUnsupportedRunner, sourceID)
 	}
 	return r.prompts.Steer(ctx, sourceID, sessionID, requestID)
+}
+
+// EditPrompt changes one message the runner's own queue holds. An adapter without
+// PendingPromptEditor is refused before anything reaches the runner.
+func (r *Registry) EditPrompt(ctx context.Context, sourceID, sessionID, itemID, text string) error {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return err
+	}
+	editor, ok := adapter.(PendingPromptEditor)
+	if !ok {
+		return fmt.Errorf("%w: edit a queued message for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return editor.EditPendingPrompt(ctx, sessionID, itemID, text)
+}
+
+// RemovePrompt drops one message the runner's own queue holds. An adapter
+// without PendingPromptRemover is refused before anything reaches the runner.
+func (r *Registry) RemovePrompt(ctx context.Context, sourceID, sessionID, itemID string) error {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return err
+	}
+	remover, ok := adapter.(PendingPromptRemover)
+	if !ok {
+		return fmt.Errorf("%w: remove a queued message for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return remover.RemovePendingPrompt(ctx, sessionID, itemID)
 }
 
 // PromptCapabilities answers the prompt capability set derived from one source's

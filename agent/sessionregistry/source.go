@@ -126,6 +126,12 @@ type Capabilities struct {
 	// its pending message is drawn as a transcript bubble instead, and a queue
 	// read that cannot answer is not a failure for it.
 	Queue bool
+	// QueueEdit reports whether the adapter implements PendingPromptEditor: a
+	// message the runner's own queue holds can have its text changed.
+	QueueEdit bool
+	// QueueRemove reports whether the adapter implements PendingPromptRemover: a
+	// message the runner's own queue holds can be dropped.
+	QueueRemove bool
 	// PermissionPreset reports whether one send can borrow a different
 	// permission preset for the turn it starts, instead of sending under the
 	// session's own. It is a capability of the runner's gear, not of eluc: a
@@ -239,6 +245,8 @@ func (c Capabilities) WithPromptCapabilities(p sessionadapter.PromptCapabilities
 	c.Send = p.Send
 	c.SendSteer = p.SendSteer
 	c.SteerPending = p.SteerPending
+	c.QueueEdit = p.QueueEdit
+	c.QueueRemove = p.QueueRemove
 	return c
 }
 

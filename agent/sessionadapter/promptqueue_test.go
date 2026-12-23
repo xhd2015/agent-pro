@@ -194,7 +194,7 @@ func (f *steerPromptFactory) Open(src sessiondata.Source) (Adapter, error) {
 
 func TestPromptCapabilitiesDeriveFromAdapterInterfaces(t *testing.T) {
 	plain := PromptCapabilitiesOf(&promptAdapter{})
-	if !plain.Send || plain.SendSteer || plain.SteerPending {
+	if !plain.Send || plain.SendSteer || plain.SteerPending || plain.QueueEdit || plain.QueueRemove {
 		t.Fatalf("plain adapter capabilities = %+v, want send only", plain)
 	}
 	full := PromptCapabilitiesOf(&steerPromptAdapter{promptAdapter: &promptAdapter{}})
@@ -350,5 +350,80 @@ func TestRegistryRetiresAPendingPromptOutsideThePageWindow(t *testing.T) {
 	}
 	if len(pending) != 0 {
 		t.Fatalf("PendingPrompts = %+v, want none", pending)
+	}
+}
+
+// queuePromptAdapter is one runner whose own queue can be edited and dropped:
+// the two optional interfaces beyond PendingPromptSteerer.
+type queuePromptAdapter struct {
+	*promptAdapter
+	edited  []string
+	removed []string
+}
+
+func (a *queuePromptAdapter) EditPendingPrompt(ctx context.Context, sessionID, itemID, text string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.edited = append(a.edited, sessionID+"|"+itemID+"|"+text)
+	return nil
+}
+
+func (a *queuePromptAdapter) RemovePendingPrompt(ctx context.Context, sessionID, itemID string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.removed = append(a.removed, sessionID+"|"+itemID)
+	return nil
+}
+
+type queuePromptFactory struct {
+	kind    string
+	adapter *queuePromptAdapter
+}
+
+func (f *queuePromptFactory) Kind() string { return f.kind }
+func (f *queuePromptFactory) Open(src sessiondata.Source) (Adapter, error) {
+	f.adapter.promptAdapter.src = src
+	return f.adapter, nil
+}
+
+func TestQueueEditAndRemoveAreOptionalCapabilities(t *testing.T) {
+	if caps := PromptCapabilitiesOf(&queuePromptAdapter{promptAdapter: &promptAdapter{}}); !caps.QueueEdit || !caps.QueueRemove {
+		t.Fatalf("queue adapter capabilities = %+v, want edit and remove", caps)
+	}
+	plain, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Factories: []Factory{&promptFactory{kind: "dsh", adapter: &promptAdapter{}}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := plain.EditPrompt(context.Background(), "dsh", "s-1", "item-1", "text"); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("EditPrompt on a plain adapter = %v, want ErrUnsupportedRunner", err)
+	}
+	if err := plain.RemovePrompt(context.Background(), "dsh", "s-1", "item-1"); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("RemovePrompt on a plain adapter = %v, want ErrUnsupportedRunner", err)
+	}
+
+	adapter := &queuePromptAdapter{promptAdapter: &promptAdapter{}}
+	registry, err := New(Options{
+		Sources:   []sessiondata.Source{{ID: "dsh", Runner: "dsh"}},
+		Factories: []Factory{&queuePromptFactory{kind: "dsh", adapter: adapter}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := registry.EditPrompt(context.Background(), "dsh", "s-1", "item-1", "new words"); err != nil {
+		t.Fatalf("EditPrompt: %v", err)
+	}
+	if err := registry.RemovePrompt(context.Background(), "dsh", "s-1", "item-1"); err != nil {
+		t.Fatalf("RemovePrompt: %v", err)
+	}
+	adapter.mu.Lock()
+	defer adapter.mu.Unlock()
+	if len(adapter.edited) != 1 || adapter.edited[0] != "s-1|item-1|new words" {
+		t.Fatalf("edited = %+v", adapter.edited)
+	}
+	if len(adapter.removed) != 1 || adapter.removed[0] != "s-1|item-1" {
+		t.Fatalf("removed = %+v", adapter.removed)
 	}
 }

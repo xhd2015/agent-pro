@@ -215,6 +215,18 @@ type PendingPromptSteerer interface {
 	SteerPending(ctx context.Context, sessionID, requestID string) (sessiondata.SteerResult, error)
 }
 
+// PendingPromptEditor is the capability to change the text of one message the
+// runner's own queue holds, addressed by the runner's item id.
+type PendingPromptEditor interface {
+	EditPendingPrompt(ctx context.Context, sessionID, itemID, text string) error
+}
+
+// PendingPromptRemover is the capability to drop one message the runner's own
+// queue holds, addressed by the runner's item id.
+type PendingPromptRemover interface {
+	RemovePendingPrompt(ctx context.Context, sessionID, itemID string) error
+}
+
 // CommittedPromptFinder answers whether one RequestID already became a committed
 // user row. It is how the prompt queue keeps an accept or a steer idempotent
 // after its pending entry has retired.
@@ -232,6 +244,8 @@ type PromptCapabilities struct {
 	Send         bool
 	SendSteer    bool
 	SteerPending bool
+	QueueEdit    bool
+	QueueRemove  bool
 }
 
 // PromptCapabilitiesOf answers which prompt capabilities an adapter implements.
@@ -240,6 +254,8 @@ func PromptCapabilitiesOf(adapter Adapter) PromptCapabilities {
 	_, caps.Send = adapter.(PromptSender)
 	_, caps.SendSteer = adapter.(PromptSteerSender)
 	_, caps.SteerPending = adapter.(PendingPromptSteerer)
+	_, caps.QueueEdit = adapter.(PendingPromptEditor)
+	_, caps.QueueRemove = adapter.(PendingPromptRemover)
 	return caps
 }
 
