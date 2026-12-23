@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -587,5 +588,77 @@ func TestCodexSubscribeClosesASubscriberThatFallsBehind(t *testing.T) {
 	}
 	if err := a.Unsubscribe(context.Background(), sub.ID); !errors.Is(err, sessiondata.ErrSubscriptionNotFound) {
 		t.Fatalf("unsubscribe after overflow = %v, want ErrSubscriptionNotFound", err)
+	}
+}
+
+// One watcher connection holds a bounded number of threads: the daemon closes a
+// connection that has loaded too many, so twenty sessions must spread over
+// several connections rather than all joining one.
+func TestCodexSubscribeSpreadsThreadsOverBoundedConnections(t *testing.T) {
+	srv := newFakeEventServer(t)
+	a := newEventAdapter(t, srv)
+	const sessions = 20
+	subs := make([]sessiondata.Subscription, 0, sessions)
+	for i := 0; i < sessions; i++ {
+		sub, err := a.Subscribe(context.Background(), fmt.Sprintf("thread-%d", i), sessiondata.SubscribeOptions{})
+		if err != nil {
+			t.Fatalf("subscribe %d: %v", i, err)
+		}
+		subs = append(subs, sub)
+	}
+	// Each connection resumes at most codexJoinsPerConnection threads, so the
+	// sessions take at least ceil(20/4) connections and never one for each.
+	wantConnections := (sessions + codexJoinsPerConnection - 1) / codexJoinsPerConnection
+	a.subMu.Lock()
+	open := len(a.watchers)
+	mostJoined := 0
+	for _, w := range a.watchers {
+		if len(w.joined) > mostJoined {
+			mostJoined = len(w.joined)
+		}
+	}
+	a.subMu.Unlock()
+	if open < wantConnections {
+		t.Fatalf("%d watcher connections for %d sessions, want at least %d", open, sessions, wantConnections)
+	}
+	if mostJoined > codexJoinsPerConnection {
+		t.Fatalf("a watcher joined %d threads, want at most %d", mostJoined, codexJoinsPerConnection)
+	}
+	if srv.resumeCount() != sessions {
+		t.Fatalf("%d resumes for %d sessions, want one each", srv.resumeCount(), sessions)
+	}
+	for _, sub := range subs {
+		if err := a.Unsubscribe(context.Background(), sub.ID); err != nil {
+			t.Fatalf("unsubscribe: %v", err)
+		}
+	}
+	a.subMu.Lock()
+	left := len(a.watchers)
+	a.subMu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d watcher connections left after every unsubscribe", left)
+	}
+}
+
+// A watch beyond the pool's capacity is refused with a retryable error, never a
+// silent gap.
+func TestCodexSubscribeRefusesWhenThePoolIsFull(t *testing.T) {
+	srv := newFakeEventServer(t)
+	a := newEventAdapter(t, srv)
+	// Fill the pool to its bound with one session per connection.
+	for i := 0; i < codexMaxWatcherConnections; i++ {
+		if _, err := a.Subscribe(context.Background(), fmt.Sprintf("full-%d", i), sessiondata.SubscribeOptions{}); err != nil {
+			t.Fatalf("subscribe %d: %v", i, err)
+		}
+		// Occupying every slot of each connection keeps the next session out.
+		for j := 1; j < codexJoinsPerConnection; j++ {
+			if _, err := a.Subscribe(context.Background(), fmt.Sprintf("full-%d-%d", i, j), sessiondata.SubscribeOptions{}); err != nil {
+				t.Fatalf("subscribe %d/%d: %v", i, j, err)
+			}
+		}
+	}
+	_, err := a.Subscribe(context.Background(), "one-too-many", sessiondata.SubscribeOptions{})
+	if !errors.Is(err, sessiondata.ErrEventSourceUnavailable) {
+		t.Fatalf("a full pool answered %v, want ErrEventSourceUnavailable", err)
 	}
 }
