@@ -67,6 +67,9 @@ var (
 // is what callers branch on, so no caller matches an error string. A runner that
 // has no code leaves Code empty and the neutral error answers both questions.
 type Refusal struct {
+	// Class is the runner-neutral bucket a caller maps its own status and
+	// retry behaviour from. Empty means the wrapped Err is the whole answer.
+	Class FailureClass
 	// Code is the runner's own refusal code, e.g. "session/edit-rejected". It is
 	// short, stable and safe to show: it never quotes request content.
 	Code string
@@ -97,6 +100,12 @@ func (r *Refusal) Unwrap() error { return r.Err }
 // NewRefusal builds a refusal of one neutral error with the runner's own code.
 func NewRefusal(code, message string, err error) *Refusal {
 	return &Refusal{Code: code, Message: message, Err: err}
+}
+
+// NewClassRefusal builds a refusal that states its neutral class explicitly
+// beside the runner's own code and the neutral error it wraps.
+func NewClassRefusal(class FailureClass, code, message string, err error) *Refusal {
+	return &Refusal{Class: class, Code: code, Message: message, Err: err}
 }
 
 // ArchiveOptions adjusts one archive call.

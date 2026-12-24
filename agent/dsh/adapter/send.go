@@ -166,11 +166,16 @@ func (a *Adapter) FindCommittedPrompt(ctx context.Context, sessionID, requestID 
 // the method it was asked through.
 func dshPromptRefusal(err error) error {
 	var rpcErr *web.RPCError
-	if errors.As(err, &rpcErr) && strings.TrimSpace(rpcErr.Code) != "" {
-		if strings.TrimSpace(rpcErr.Code) == "session/not-found" {
-			return sessiondata.ErrPromptSessionNotFound
-		}
-		return fmt.Errorf("the session refused the message: %s", strings.TrimSpace(rpcErr.Code))
+	if !errors.As(err, &rpcErr) || strings.TrimSpace(rpcErr.Code) == "" {
+		return err
 	}
-	return err
+	switch strings.TrimSpace(rpcErr.Code) {
+	case "session/not-found":
+		return sessiondata.NewClassRefusal(sessiondata.FailureNotFound, rpcErr.Code, rpcErr.Message, sessiondata.ErrPromptSessionNotFound)
+	case "session/busy", "session/agent-busy":
+		return sessiondata.NewClassRefusal(sessiondata.FailureConflict, rpcErr.Code, rpcErr.Message, sessiondata.ErrPromptSessionBusy)
+	case "gateway/bad-request", "gateway/arguments-invalid":
+		return sessiondata.NewClassRefusal(sessiondata.FailureInvalidRequest, rpcErr.Code, rpcErr.Message, sessiondata.ErrRequestRefused)
+	}
+	return sessiondata.NewClassRefusal(rpcFailureClass(rpcErr, nil), rpcErr.Code, rpcErr.Message, nil)
 }

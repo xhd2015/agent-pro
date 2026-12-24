@@ -267,6 +267,10 @@ type RPCError struct {
 	Code string
 	// Message is the server's own sentence, when the caller may show it.
 	Message string
+	// Details is the machine-readable detail the daemon put beside the code
+	// (DSH's error.details). An adapter classifies by Code and Details, never
+	// by Message.
+	Details map[string]any
 }
 
 func (e *RPCError) Error() string {
@@ -686,8 +690,9 @@ func (c Client) rpcWithCookie(ctx context.Context, method string, args any, resu
 			OK    bool            `json:"ok"`
 			Value json.RawMessage `json:"value"`
 			Error *struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
+				Code    string         `json:"code"`
+				Message string         `json:"message"`
+				Details map[string]any `json:"details"`
 			} `json:"error"`
 		} `json:"result"`
 	}
@@ -703,7 +708,8 @@ func (c Client) rpcWithCookie(ctx context.Context, method string, args any, resu
 		// failure, without parsing this sentence. The server's own message stays
 		// off the error string: it may echo request content, and callers log this.
 		if envelope.Result.Error != nil {
-			return &RPCError{Method: method, Code: envelope.Result.Error.Code, Message: envelope.Result.Error.Message}
+			return &RPCError{Method: method, Code: envelope.Result.Error.Code, Message: envelope.Result.Error.Message,
+				Details: envelope.Result.Error.Details}
 		}
 		return fmt.Errorf("DSH RPC %s failed", method)
 	}

@@ -185,8 +185,19 @@ func (a *Adapter) RemovePendingPrompt(ctx context.Context, sessionID, itemID str
 func queueCallRefusal(sessionID string, err error) error {
 	var refusal *codexsessions.ProviderRefusalError
 	if errors.As(err, &refusal) {
-		return sessiondata.NewRefusal(refusal.Code, "this session's model route is not available to the Codex app-server",
-			fmt.Errorf("%w: %s", sessiondata.ErrModelUnavailable, refusal.Error()))
+		switch refusal.Code {
+		case codexsessions.ProviderRefusalNotConfigured:
+			return sessiondata.NewClassRefusal(sessiondata.FailureConflict, refusal.Code,
+				"this session's model route needs provider support Codex's app-server does not offer",
+				sessiondata.ErrModelProviderNotConfigured)
+		case codexsessions.ProviderRefusalChangeRefused:
+			return sessiondata.NewClassRefusal(sessiondata.FailureConflict, refusal.Code,
+				"this Codex thread cannot change provider mid-session",
+				sessiondata.ErrModelProviderFixed)
+		}
+		return sessiondata.NewClassRefusal(sessiondata.FailureConflict, refusal.Code,
+			"this session's model route is not available to the Codex app-server",
+			sessiondata.ErrModelUnavailable)
 	}
 	switch {
 	case errors.Is(err, codexsessions.ErrQueueSteerUnavailable):

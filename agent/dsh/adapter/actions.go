@@ -10,6 +10,7 @@ import (
 	dshfork "github.com/xhd2015/agent-pro/agent/dsh/fork"
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	"github.com/xhd2015/agent-pro/agent/dsh/web"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -332,6 +333,16 @@ func compactRefusal(err error) error {
 }
 
 func modelRefusal(err error) error {
+	if err == nil {
+		return nil
+	}
+	var rpc *web.RPCError
+	if errors.As(err, &rpc) {
+		switch rpcReason(rpc) {
+		case "NO_ADAPTER", "UNKNOWN_MODEL", "UNSUPPORTED_REASONING_EFFORT", "NO_MODEL_SELECTION", "NO_MODEL_CATALOG":
+			return sessiondata.NewClassRefusal(sessiondata.FailureInvalidRequest, rpc.Code, rpc.Message, sessiondata.ErrModelRouteUnknown)
+		}
+	}
 	return dshRefusal(err, map[string]error{
 		"session/not-found": sessiondata.ErrActionSessionMissing,
 	})
@@ -362,5 +373,40 @@ func dshRefusal(err error, byCode map[string]error) error {
 	if !errors.As(err, &rpc) {
 		return err
 	}
-	return sessiondata.NewRefusal(rpc.Code, rpc.Message, byCode[rpc.Code])
+	neutral := byCode[strings.TrimSpace(rpc.Code)]
+	return sessiondata.NewClassRefusal(rpcFailureClass(rpc, neutral), rpc.Code, rpc.Message, neutral)
+}
+
+// rpcFailureClass is the neutral class a daemon refusal maps to, read from its
+// structured code and the machine reason in details — never from Message.
+func rpcFailureClass(rpc *web.RPCError, neutral error) sessiondata.FailureClass {
+	if rpc != nil {
+		switch rpcReason(rpc) {
+		case "NO_ADAPTER", "UNKNOWN_MODEL", "UNSUPPORTED_REASONING_EFFORT", "NO_MODEL_SELECTION", "NO_MODEL_CATALOG":
+			return sessiondata.FailureInvalidRequest
+		}
+		switch strings.TrimSpace(rpc.Code) {
+		case "gateway/bad-request", "gateway/arguments-invalid":
+			return sessiondata.FailureInvalidRequest
+		case "session/not-found":
+			return sessiondata.FailureNotFound
+		case "session/busy", "session/agent-busy":
+			return sessiondata.FailureConflict
+		case "gateway/unimplemented", "unimplemented":
+			return sessiondata.FailureUnsupported
+		}
+	}
+	if neutral != nil {
+		return sessionadapter.FailureClassOf(neutral)
+	}
+	return sessiondata.FailureUnavailable
+}
+
+// rpcReason is the machine reason a daemon packed into the failure details.
+func rpcReason(rpc *web.RPCError) string {
+	if rpc == nil || rpc.Details == nil {
+		return ""
+	}
+	value, _ := rpc.Details["reason"].(string)
+	return strings.TrimSpace(value)
 }

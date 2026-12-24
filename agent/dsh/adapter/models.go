@@ -73,14 +73,14 @@ func (a *Adapter) SetModel(ctx context.Context, sessionID string, route sessiond
 	provider := strings.TrimSpace(route.Provider)
 	model := strings.TrimSpace(route.Model)
 	if provider == "" || model == "" {
-		return fmt.Errorf("a model route needs both a provider and a model")
+		return fmt.Errorf("%w: a model route needs both a provider and a model", sessiondata.ErrRequestRefused)
 	}
 	client, err := a.webClient()
 	if err != nil {
 		return err
 	}
 	if _, err := client.SelectModel(ctx, strings.TrimSpace(sessionID), provider, model, strings.TrimSpace(route.ReasoningEffort)); err != nil {
-		return err
+		return modelRefusal(err)
 	}
 	return nil
 }

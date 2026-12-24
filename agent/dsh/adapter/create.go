@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -71,7 +72,7 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 		}
 		created, err := client.CreateWithOptions(ctx, create)
 		if err != nil {
-			return sessiondata.CreatedSession{}, fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, err)
+			return sessiondata.CreatedSession{}, createRefusal(err)
 		}
 		sessionID = strings.TrimSpace(created.SessionID)
 	}
@@ -80,13 +81,13 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 		// the create call: the route is written here instead. A creation that
 		// names a model ends with that route in force, whichever door ran.
 		if err := a.SetModel(ctx, sessionID, *opts.Model, sessiondata.ModelOptions{}); err != nil {
-			return sessiondata.CreatedSession{}, fmt.Errorf("%w: session %s was created, but its model failed: %v",
+			return sessiondata.CreatedSession{}, fmt.Errorf("%w: session %s was created, but its model failed: %w",
 				sessiondata.ErrSessionCreateUnavailable, sessionID, err)
 		}
 	}
 	if preset := strings.TrimSpace(opts.PermissionPreset); preset != "" {
 		if _, err := client.PermissionPresetSet(ctx, sessionID, preset); err != nil {
-			return sessiondata.CreatedSession{}, fmt.Errorf("%w: session %s was created, but its permission failed: %v",
+			return sessiondata.CreatedSession{}, fmt.Errorf("%w: session %s was created, but its permission failed: %w",
 				sessiondata.ErrSessionCreateUnavailable, sessionID, err)
 		}
 	}
@@ -95,7 +96,7 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 	case prompt == "":
 	case opts.NoSubmit:
 		if err := a.setDraft(ctx, client, sessionID, opts.Prompt); err != nil {
-			return sessiondata.CreatedSession{}, fmt.Errorf("%w: session %s was created, but its draft failed: %v",
+			return sessiondata.CreatedSession{}, fmt.Errorf("%w: session %s was created, but its draft failed: %w",
 				sessiondata.ErrSessionCreateUnavailable, sessionID, err)
 		}
 	default:
@@ -104,6 +105,20 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 		}
 	}
 	return sessiondata.CreatedSession{SessionID: sessionID, SourceID: a.src.ID}, nil
+}
+
+// createRefusal classifies one daemon refusal of session creation: a request
+// the daemon refused is this caller's to fix, not a service that is down.
+func createRefusal(err error) error {
+	if err == nil {
+		return nil
+	}
+	var rpc *dshweb.RPCError
+	if !errors.As(err, &rpc) {
+		return fmt.Errorf("%w: %v", sessiondata.ErrSessionCreateUnavailable, err)
+	}
+	return sessiondata.NewClassRefusal(rpcFailureClass(rpc, sessiondata.ErrSessionCreateUnavailable),
+		rpc.Code, rpc.Message, sessiondata.ErrSessionCreateUnavailable)
 }
 
 // StageSessionDraft puts an unsent message in one session's composer. It is the
@@ -125,5 +140,5 @@ func (a *Adapter) setDraft(ctx context.Context, client dshweb.Client, sessionID,
 			return err
 		}
 	}
-	return client.SetDraft(ctx, sessionID, text)
+	return createRefusal(client.SetDraft(ctx, sessionID, text))
 }
