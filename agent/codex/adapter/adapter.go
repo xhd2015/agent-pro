@@ -88,6 +88,14 @@ type Adapter struct {
 	compactionProbed bool
 	compactionCaps   sessionadapter.CompactionRulesCapabilities
 
+	// promptMu guards the version probe behind the queue and steer
+	// capabilities: turn/steer and thread/queue/* arrived in a Codex build,
+	// and an older CLI must answer unsupported rather than offer a control
+	// that can only fail.
+	promptMu     sync.Mutex
+	promptProbed bool
+	promptCaps   sessionadapter.PromptCapabilities
+
 	// Source-wide event pumps and the shared Activity observer. The observer
 	// is source-level, like DSH's: one baseline per thread, one periodic
 	// fallback read for PID/rollout changes that have no app-server push.

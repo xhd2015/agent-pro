@@ -105,6 +105,16 @@ func (r *Registry) promptDelivery() sessionpromptqueue.Delivery {
 			if err != nil {
 				return nil
 			}
+			// A runner whose queue is live state answers through its own
+			// reader; the fold is the fallback for a runner that keeps the
+			// queue in its log.
+			if queueReader, ok := adapter.(QueueReader); ok {
+				read, err := queueReader.Queue(ctx, sessionID)
+				if err != nil || !read.Known {
+					return nil
+				}
+				return heldTargets(read.Items)
+			}
 			reader, ok := adapter.(FactsReader)
 			if !ok {
 				return nil
@@ -113,19 +123,24 @@ func (r *Registry) promptDelivery() sessionpromptqueue.Delivery {
 			if err != nil || !facts.QueueKnown {
 				return nil
 			}
-			held := map[string]sessiondata.QueueTarget{}
-			for _, item := range facts.Queue {
-				if id := strings.TrimSpace(item.RPCID); id != "" {
-					target := item.Target
-					if target == "" {
-						target = sessiondata.QueueTargetNextTurn
-					}
-					held[id] = target
-				}
-			}
-			return held
+			return heldTargets(facts.Queue)
 		},
 	}
+}
+
+// heldTargets maps the runner's own queue rows to the request ids they carry.
+func heldTargets(items []sessiondata.QueueMessage) map[string]sessiondata.QueueTarget {
+	held := map[string]sessiondata.QueueTarget{}
+	for _, item := range items {
+		if id := strings.TrimSpace(item.RPCID); id != "" {
+			target := item.Target
+			if target == "" {
+				target = sessiondata.QueueTargetNextTurn
+			}
+			held[id] = target
+		}
+	}
+	return held
 }
 
 // AcceptPrompt records one message for a session and answers the pending prompt

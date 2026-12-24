@@ -246,6 +246,14 @@ type Capabilities struct {
 // interface set answers. The static per-runner table stays the fallback for
 // runners with no adapter instance in hand; a caller holding one derives these
 // bits from the interfaces it implements rather than from its name.
+// WithQueueCapability overlays whether the runner really has a pending queue
+// of its own: a runner kind whose static table claims one can still have an
+// older build with no queue API, and the bit is what a control is drawn from.
+func (c Capabilities) WithQueueCapability(queue bool) Capabilities {
+	c.Queue = queue
+	return c
+}
+
 func (c Capabilities) WithPromptCapabilities(p sessionadapter.PromptCapabilities) Capabilities {
 	c.Send = p.Send
 	c.SendSteer = p.SendSteer

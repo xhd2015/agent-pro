@@ -249,7 +249,17 @@ type PromptCapabilities struct {
 	QueueRemove  bool
 }
 
-// PromptCapabilitiesOf answers which prompt capabilities an adapter implements.
+// PromptSupport lets an adapter narrow the prompt capabilities its interfaces
+// would claim, for a feature that depends on the runner's own version. Codex
+// implements the steer and queue interfaces, but only a build that speaks
+// turn/steer and thread/queue/* can honour them: an older build must neither
+// draw the controls nor accept the request.
+type PromptSupport interface {
+	SupportedPromptCapabilities() PromptCapabilities
+}
+
+// PromptCapabilitiesOf answers which prompt capabilities an adapter implements,
+// narrowed by the adapter's own PromptSupport when it declares one.
 func PromptCapabilitiesOf(adapter Adapter) PromptCapabilities {
 	var caps PromptCapabilities
 	_, caps.Send = adapter.(PromptSender)
@@ -257,7 +267,39 @@ func PromptCapabilitiesOf(adapter Adapter) PromptCapabilities {
 	_, caps.SteerPending = adapter.(PendingPromptSteerer)
 	_, caps.QueueEdit = adapter.(PendingPromptEditor)
 	_, caps.QueueRemove = adapter.(PendingPromptRemover)
+	if support, ok := adapter.(PromptSupport); ok {
+		declared := support.SupportedPromptCapabilities()
+		caps.SendSteer = caps.SendSteer && declared.SendSteer
+		caps.SteerPending = caps.SteerPending && declared.SteerPending
+		caps.QueueEdit = caps.QueueEdit && declared.QueueEdit
+		caps.QueueRemove = caps.QueueRemove && declared.QueueRemove
+	}
 	return caps
+}
+
+// QueueReader answers one session's own pending queue for a runner whose queue
+// is live state rather than a fold in its log. Codex keeps its queue in the
+// thread store and serves it through its app-server; a runner whose fold
+// already carries the queue (DSH) answers through Facts and needs none of this.
+type QueueReader interface {
+	Queue(ctx context.Context, sessionID string) (sessiondata.QueueState, error)
+}
+
+// QueueSupport lets an adapter narrow the queue bit its runner kind's static
+// table claims: a Codex older than the queue API has no queue at all, and the
+// bit must say so before a queue strip is drawn for it.
+type QueueSupport interface {
+	SupportedQueue() bool
+}
+
+// QueueSupportedBy answers whether adapter's runner has a queue of its own: an
+// adapter that declares QueueSupport decides, and one that does not keeps the
+// caller's fallback (the static table's bit).
+func QueueSupportedBy(adapter Adapter) bool {
+	if support, ok := adapter.(QueueSupport); ok {
+		return support.SupportedQueue()
+	}
+	return true
 }
 
 // QuestionReader is the ask-listing capability: what a session was asked, and

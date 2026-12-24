@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,13 +28,16 @@ func writeCodexRollout(t *testing.T, home, id string, lines ...string) {
 	}
 }
 
-// Codex implements only the send half of the prompt capabilities. The two steer
-// capabilities are absent interfaces, which is what makes them statically
-// unsupported instead of silently downgraded.
-func TestCodexPromptCapabilitiesAreSendOnly(t *testing.T) {
+// The queue and steer interfaces are implemented, but gated on the Codex CLI
+// version: a build older than the queue API must answer unsupported, so the
+// bits stay false and no control is drawn for it.
+func TestCodexPromptCapabilitiesFollowTheVersion(t *testing.T) {
 	codexsessions.ResetRolloutCatalogue()
 	t.Cleanup(codexsessions.ResetRolloutCatalogue)
-	adapter, err := NewFactory().Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: t.TempDir()})
+	home := t.TempDir()
+	adapter, err := NewFactory(Options{CodexVersion: func(context.Context) (string, error) {
+		return "codex-cli 0.180.0", nil
+	}}).Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: home})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,15 +47,39 @@ func TestCodexPromptCapabilitiesAreSendOnly(t *testing.T) {
 	if _, ok := adapter.(sessionadapter.CommittedPromptFinder); !ok {
 		t.Fatal("codex does not implement CommittedPromptFinder")
 	}
-	if _, ok := adapter.(sessionadapter.PromptSteerSender); ok {
-		t.Fatal("codex implements PromptSteerSender")
+	if _, ok := adapter.(sessionadapter.PromptSteerSender); !ok {
+		t.Fatal("codex does not implement PromptSteerSender")
 	}
-	if _, ok := adapter.(sessionadapter.PendingPromptSteerer); ok {
-		t.Fatal("codex implements PendingPromptSteerer")
+	if _, ok := adapter.(sessionadapter.PendingPromptSteerer); !ok {
+		t.Fatal("codex does not implement PendingPromptSteerer")
 	}
 	caps := sessionadapter.PromptCapabilitiesOf(adapter)
-	if !caps.Send || caps.SendSteer || caps.SteerPending {
-		t.Fatalf("codex prompt capabilities = %+v, want send only", caps)
+	if !caps.Send || !caps.SendSteer || !caps.SteerPending || !caps.QueueEdit || !caps.QueueRemove {
+		t.Fatalf("0.180.0 prompt capabilities = %+v, want all prompt bits", caps)
+	}
+	if !adapter.(*Adapter).SupportedQueue() {
+		t.Fatal("0.180.0 queue support is false")
+	}
+
+	// The oldest build that has the methods is supported; the build before it
+	// is not, and an unreadable version claims nothing.
+	older, err := NewFactory(Options{CodexVersion: func(context.Context) (string, error) {
+		return "codex-cli 0.178.0", nil
+	}}).Open(sessiondata.Source{ID: "codex", Runner: RunnerKind, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps := sessionadapter.PromptCapabilitiesOf(older); !caps.Send || caps.SendSteer || caps.SteerPending || caps.QueueEdit || caps.QueueRemove {
+		t.Fatalf("0.178.0 prompt capabilities = %+v, want send only", caps)
+	}
+	if older.(*Adapter).SupportedQueue() {
+		t.Fatal("0.178.0 queue support is true")
+	}
+	if _, err := older.(*Adapter).SendSteer(context.Background(), "sess", sessiondata.Prompt{Text: "hi"}); !errors.Is(err, sessionadapter.ErrUnsupportedRunner) {
+		t.Fatalf("old version steer err = %v, want ErrUnsupportedRunner", err)
+	}
+	if err := older.(*Adapter).EditPendingPrompt(context.Background(), "sess", "m1", "hi"); !errors.Is(err, sessionadapter.ErrUnsupportedRunner) {
+		t.Fatalf("old version edit err = %v, want ErrUnsupportedRunner", err)
 	}
 }
 

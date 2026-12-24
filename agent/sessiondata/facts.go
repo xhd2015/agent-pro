@@ -207,6 +207,17 @@ type QueueMessage struct {
 	RPCID  string      `json:"rpcId,omitempty"`
 }
 
+// QueueState is one session's own pending queue as its runner answered it.
+//
+// A runner whose queue is live state rather than a fold of its log (Codex
+// keeps it in the thread store and serves it over its app-server) answers
+// through a QueueReader. Known says the read happened at all: an unreachable
+// service is an unknown queue, never an empty one.
+type QueueState struct {
+	Known bool
+	Items []QueueMessage
+}
+
 // AgentReply is one agent sentence with the instant it was written.
 type AgentReply struct {
 	Seq  int64  `json:"seq,omitempty"`

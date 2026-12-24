@@ -4,44 +4,40 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 // Send delivers one message into a Codex session through the managed Codex
-// app-server: a home with no daemon gets one started, and the message (with its
-// pictures as data URLs) rides turn/start on the thread. There is no terminal
-// fallback; a service that cannot start or join answers neutrally.
+// app-server: a home with no daemon gets one started. A Codex build that has a
+// queue takes the message into it (thread/queue/add), so a message sent while a
+// turn runs waits for the next one instead of silently joining the current one
+// -- turn/start on an active turn steers it. Older builds, which have no queue
+// API, keep the bare turn/start. There is no terminal fallback; a service that
+// cannot start or join answers neutrally.
 func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error) {
 	if err := ctx.Err(); err != nil {
 		return sessiondata.PromptReceipt{}, err
 	}
-	d := codexsessions.Delivery{
-		Text:      strings.TrimSpace(p.Text),
-		RequestID: strings.TrimSpace(p.RequestID),
-	}
-	for _, image := range p.Images {
-		d.Images = append(d.Images, codexsessions.DeliveryImage{
-			Data:     image.Data,
-			MimeType: strings.TrimSpace(image.MimeType),
-		})
-	}
+	d := deliveryOfPrompt(p)
 	// The same request id never delivers twice: a message already committed
 	// under it answers that row instead of starting another turn or typing into
 	// the terminal again.
 	if committed, ok, err := a.FindCommittedPrompt(ctx, sessionID, d.RequestID); err == nil && ok {
 		return sessiondata.PromptReceipt{RequestID: committed.RequestID, TurnID: committed.TurnID}, nil
 	}
-	// Codex implements only PromptSender. Whether Codex can join a running turn
-	// is not promised here: the adapter deliberately does not implement
-	// PromptSteerSender or PendingPromptSteerer, so those capabilities are false
-	// by type assertion and a steer request is refused instead of silently
-	// downgraded to an ordinary send.
-	receipt, err := codexsessions.DeliverMessage(ctx, a.src.Home, sessionID, d, &codexsessions.DeliverOpts{
-		ThreadConfig: a.compactionThreadConfig(),
-	})
+	// The queue gate is the same version check: a build that speaks
+	// thread/queue/* takes a plain send as a queue submission, a build without
+	// it keeps the bare turn/start.
+	if a.SupportedQueue() {
+		receipt, err := codexsessions.DeliverQueuedMessage(ctx, a.src.Home, sessionID, d, a.deliverOpts())
+		if err != nil {
+			return sessiondata.PromptReceipt{}, queueCallRefusal(sessionID, err)
+		}
+		return sessiondata.PromptReceipt{RequestID: receipt.RequestID}, nil
+	}
+	receipt, err := codexsessions.DeliverMessage(ctx, a.src.Home, sessionID, d, a.deliverOpts())
 	if err != nil {
 		return sessiondata.PromptReceipt{}, submitRefusal(sessionID, err)
 	}
