@@ -217,6 +217,13 @@ type Capabilities struct {
 	// Archive reports whether a session can be moved in and out of the runner's
 	// archive set through the adapter (DSH today).
 	Archive bool
+	// Goal reports whether a session's goal can be changed through the adapter.
+	// The read half (the current goal) is a folded fact (SessionFacts.Goal); this
+	// bit is the write half, GoalWriter.
+	Goal bool
+	// DefaultModel reports whether the deployment's default model route can be
+	// set through the adapter (DefaultModelSelector).
+	DefaultModel bool
 	// Fork reports whether a session can be forked into another checkout through
 	// the adapter (DSH today).
 	Fork bool
@@ -397,6 +404,20 @@ func (c Capabilities) WithModelCapabilities(m sessionadapter.ModelCapabilities) 
 // the code that would have to serve it.
 func (c Capabilities) WithLLMProxyCapabilities(p sessionadapter.LLMProxyCapabilities) Capabilities {
 	c.LLMProxyModels = p.Models
+	return c
+}
+
+// WithGoalCapabilities overlays the goal write bit one adapter's interface set
+// answers.
+func (c Capabilities) WithGoalCapabilities(g sessionadapter.GoalCapabilities) Capabilities {
+	c.Goal = g.Read && g.Write
+	return c
+}
+
+// WithDefaultModelCapabilities overlays the default-model bit one adapter's
+// interface set answers.
+func (c Capabilities) WithDefaultModelCapabilities(d sessionadapter.DefaultModelCapabilities) Capabilities {
+	c.DefaultModel = d.Select
 	return c
 }
 

@@ -39,6 +39,14 @@ type SessionDraftStager interface {
 	StageSessionDraft(ctx context.Context, sessionID, text string) error
 }
 
+// SessionDraftClearer is the capability that empties a session's composer
+// draft: what a creation staged as a placeholder is cleared through before the
+// first real message is sent. A runner that stages a draft but cannot clear it
+// implements nothing here, and the caller leaves the draft in place.
+type SessionDraftClearer interface {
+	ClearSessionDraft(ctx context.Context, sessionID string) error
+}
+
 // SessionCreationCapabilities is the static answer of one adapter.
 type SessionCreationCapabilities struct {
 	Create bool
