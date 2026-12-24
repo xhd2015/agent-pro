@@ -468,13 +468,24 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 		// the settled event and the compaction events are exclusive here.
 		if !tracked {
 			if at := settledTurnAtMs(p.Turn.CompletedAt); at > 0 {
-				return a.emitLocked(w, sessiondata.TurnSettledEvent{
-					SessionID: w.threadOf(p.ThreadID),
+				sessionID := w.threadOf(p.ThreadID)
+				event := sessiondata.TurnSettledEvent{
+					SessionID: sessionID,
 					From:      a.src,
 					TurnID:    turnID,
 					Outcome:   status,
 					AtMs:      at,
-				})
+					Verdict:   codexRoundFromStatus(status),
+				}
+				// When the adapter has its fold, the narrow watch reports the
+				// same Turns identity and fold verdict the cursor read answers.
+				// Without one it reports only the status-derived verdict.
+				if a.fold != nil {
+					if snapshot, ok := a.fold(a.src, sessionID); ok {
+						event.Verdict, event.Turns = codexRoundAndTurns(snapshot)
+					}
+				}
+				return a.emitLocked(w, event)
 			}
 			return false
 		}

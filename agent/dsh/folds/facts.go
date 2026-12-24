@@ -53,7 +53,7 @@ func Facts(snap sessiondata.FoldSnapshot) sessiondata.SessionFacts {
 			Paused:  outcome.Paused,
 			Turns:   outcome.Turns,
 		}
-		facts.Round, facts.Dangling = classifyRound(facts.Outcome, facts.Tail, facts.SettledTail, facts.Fresh)
+		facts.Round, facts.Dangling = RoundOf(facts.Outcome, facts.Tail, facts.SettledTail, facts.Fresh)
 	}
 	var goal dshGoalState
 	if ValueOf(snap, GoalID, &goal) && goal.present() {
@@ -238,8 +238,10 @@ func ValueOf(snap sessiondata.FoldSnapshot, id string, dest any) bool {
 	return json.Unmarshal(raw, dest) == nil
 }
 
-// classifyRound answers the one neutral classification of the newest closed
-// turn, and whether this session is currently dangling.
+// RoundOf answers the one neutral classification of the newest closed turn,
+// and whether this session is currently dangling. It is exported so a runner's
+// own facts projection (Codex's chat-tail evidence) reads the same rule instead
+// of copying its word table.
 //
 // It is the single home of the dangling rule. The classification is decided
 // from what the fold fixed when the turn ended -- the outcome's last word and
@@ -254,7 +256,7 @@ func ValueOf(snap sessiondata.FoldSnapshot, id string, dest any) bool {
 // be fresh. A fold behind the log still points at the tool call of the round
 // that just ended; that is not a statement about now. It is a fact for display
 // and auto-continue, never for the round verdict.
-func classifyRound(outcome *sessiondata.Outcome, tail, settled *sessiondata.TailFacts, fresh bool) (sessiondata.RoundVerdict, bool) {
+func RoundOf(outcome *sessiondata.Outcome, tail, settled *sessiondata.TailFacts, fresh bool) (sessiondata.RoundVerdict, bool) {
 	if outcome == nil {
 		return sessiondata.RoundUnknown, false
 	}

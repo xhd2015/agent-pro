@@ -1,5 +1,7 @@
 package consumers
 
+import "strings"
+
 // ChatTailID is the fold that keeps the last chat row kind a chat-shaped runner
 // (Codex, Grok) wrote.
 //
@@ -16,6 +18,13 @@ type ChatTailState struct {
 	Kind string `json:"kind,omitempty"`
 	// Tool is the tool name for a tool row, empty for every other kind.
 	Tool string `json:"tool,omitempty"`
+	// SettledKind is Kind as it stood when the newest completed turn/end
+	// closed: the chat row that turn settled on. It does not follow later rows
+	// (a user message, a new turn's thinking or tool call); the next completed
+	// turn/end replaces it. It is what tells a round that concluded (response)
+	// from one that ended mid-work (thinking or tool) without reading the log at
+	// a later time.
+	SettledKind string `json:"settledKind,omitempty"`
 }
 
 // ChatTail folds the rows a chat transcript draws.
@@ -26,7 +35,10 @@ type ChatTailState struct {
 func ChatTail() Consumer {
 	return &Typed[ChatTailState]{
 		Name: ChatTailID,
-		Ver:  1,
+		// Version 2 adds SettledKind: a record cached by the previous build
+		// would have no settled kind and would read a completed turn that
+		// stopped on a reasoning block or a tool call as a conclusion.
+		Ver: 2,
 		Watch: []string{
 			"user/message",
 			"assistant/message",
@@ -34,6 +46,7 @@ func ChatTail() Consumer {
 			"tool/call",
 			"turn/rollback",
 			"compaction/summary",
+			"turn/end",
 		},
 		Apply: func(state *ChatTailState, ev Event, _ Point) error {
 			switch ev.Type {
@@ -50,6 +63,10 @@ func ChatTail() Consumer {
 				state.Kind, state.Tool = "rollback", ""
 			case "compaction/summary":
 				state.Kind, state.Tool = "compaction", ""
+			case "turn/end":
+				if turnEndCompleted(ev.Data) {
+					state.SettledKind = state.Kind
+				}
 			}
 			return nil
 		},
@@ -61,4 +78,18 @@ func (s Snapshot) ChatTail() ChatTailState {
 	var state ChatTailState
 	_ = s.Value(ChatTailID, &state)
 	return state
+}
+
+// turnEndCompleted reports whether one turn/end payload records a completed
+// turn: an absent reason.kind is the log's own completed default.
+func turnEndCompleted(raw []byte) bool {
+	fields := decodeObject(raw)
+	if fields == nil {
+		return false
+	}
+	kind := ""
+	if reason := objectField(fields, "reason"); reason != nil {
+		kind = strings.TrimSpace(text(reason, "kind"))
+	}
+	return kind == "" || kind == "completed"
 }

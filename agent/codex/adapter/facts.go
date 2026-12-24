@@ -32,6 +32,7 @@ func codexFacts(snapshot sessiondata.FoldSnapshot, sessionID string) sessiondata
 	if out := folds.OutcomeOf(snapshot); out != nil {
 		facts.Outcome = out
 	}
+	facts.Round = codexRoundOf(snapshot)
 	var ctx consumers.ChatContextState
 	if ValueOf(snapshot, consumers.ChatContextID, &ctx) {
 		if ctx.CWD != "" {
@@ -146,4 +147,52 @@ func projectUserRows(rows []sessiondata.Message) sessiondata.UserRowsFacts {
 	}
 	facts.Total = int64(len(facts.Rows))
 	return facts
+}
+
+// codexChatTail projects the chat-tail fold onto the two neutral facts the
+// shared round classifier reads: the newest chat row's kind and the kind the
+// newest completed turn settled on (ChatTail records it at that turn/end, so a
+// later row cannot move it).
+func codexChatTail(snapshot sessiondata.FoldSnapshot) (tail, settled *sessiondata.TailFacts) {
+	var state consumers.ChatTailState
+	if !ValueOf(snapshot, consumers.ChatTailID, &state) || state.Kind == "" {
+		return nil, nil
+	}
+	tail = &sessiondata.TailFacts{Kind: state.Kind}
+	if state.SettledKind != "" {
+		settled = &sessiondata.TailFacts{Kind: state.SettledKind}
+	}
+	return tail, settled
+}
+
+// codexRoundOf is Codex's one classification of the newest closed turn: the
+// shared rule over Codex's own evidence -- the outcome fold's last word and the
+// chat kind the completed turn settled on (thinking or tool means the model
+// stopped mid-work and the round is Incomplete). It reads no clock: the settled
+// kind is fixed at the turn/end row by ChatTail, so the first read and a later
+// one answer the same.
+func codexRoundOf(snapshot sessiondata.FoldSnapshot) sessiondata.RoundVerdict {
+	tail, settled := codexChatTail(snapshot)
+	round, _ := folds.RoundOf(folds.OutcomeOf(snapshot), tail, settled, snapshot.Fresh)
+	return round
+}
+
+// codexRoundAndTurns answers the round verdict and the closed-turn count from
+// one fold snapshot: the narrow subscription path reports both when the fold is
+// in hand, and they must be the numbers the cursor reports.
+func codexRoundAndTurns(snapshot sessiondata.FoldSnapshot) (sessiondata.RoundVerdict, int64) {
+	var turns int64
+	if state := folds.OutcomeOf(snapshot); state != nil {
+		turns = state.Turns
+	}
+	return codexRoundOf(snapshot), turns
+}
+
+// codexRoundFromStatus classifies an app-server turn status alone, for the
+// narrow subscription path that reports a turn notification without reading
+// the chat-tail fold. Status is Codex's lifecycle word (completed / failed /
+// interrupted), mapped to the shared ending vocabulary first.
+func codexRoundFromStatus(status string) sessiondata.RoundVerdict {
+	round, _ := folds.RoundOf(&sessiondata.Outcome{Last: turnOutcome(status)}, nil, nil, false)
+	return round
 }

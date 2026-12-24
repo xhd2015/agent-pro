@@ -2,7 +2,9 @@ package adapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -120,11 +122,29 @@ func (a *Adapter) onFoldChange(change consumers.Change) {
 			Paused:    change.Settled.Paused,
 			AtMs:      change.Settled.AtMs,
 			Turns:     change.Settled.Turns,
+			Verdict:   a.roundForChange(change),
 		})
 	}
 	if change.Advanced || change.Settled != nil {
 		a.signalCodexActivity(change.SessionID)
 	}
+}
+
+// roundForChange answers the settled round's verdict from the same fold facts
+// the cursor read answers (facts.Round), so a push and a cursor sighting of one
+// round cannot disagree. With no injected fold the change's own ending word is
+// the only evidence in hand.
+func (a *Adapter) roundForChange(change consumers.Change) sessiondata.RoundVerdict {
+	if a.fold != nil {
+		if snapshot, ok := a.fold(a.src, change.SessionID); ok {
+			return codexFacts(snapshot, change.SessionID).Round
+		}
+	}
+	round, _ := folds.RoundOf(&sessiondata.Outcome{
+		Last:   change.Settled.Outcome,
+		Paused: change.Settled.Paused,
+	}, nil, nil, false)
+	return round
 }
 
 func (a *Adapter) dispatchFoldEvent(ev sessiondata.Event) {
@@ -166,6 +186,12 @@ func (a *Adapter) seedPumpSessions(ctx context.Context) {
 // a steady-state poll reads only what changed, and a startup sweep with Since 0
 // reads the directory once). A session whose fold has not caught up answers
 // Known=false, which a caller must read as "ask again".
+//
+// The listing is the home's whole catalogue (RecentRollouts, no limit) with a
+// stable session-id order: After continues strictly past the anchor and Limit
+// cuts a page, so a session created or updated between two pages cannot make
+// the next page repeat or skip one. A home with no state index (or no fold to
+// read) answers Warming: ask again, never "no sessions".
 func (a *Adapter) Settlements(ctx context.Context, q sessiondata.SettlementQuery) (sessiondata.SettlementPage, error) {
 	if err := ctx.Err(); err != nil {
 		return sessiondata.SettlementPage{}, err
@@ -175,30 +201,44 @@ func (a *Adapter) Settlements(ctx context.Context, q sessiondata.SettlementQuery
 	}
 	rollouts, err := codexsessions.RecentRollouts(a.src.Home, 0, nil)
 	if err != nil {
-		return sessiondata.SettlementPage{Warming: true}, nil
+		if errors.Is(err, codexsessions.ErrStateMissing) || errors.Is(err, codexsessions.ErrStateSchema) {
+			return sessiondata.SettlementPage{Warming: true}, nil
+		}
+		return sessiondata.SettlementPage{}, err
+	}
+	ids := make([]string, 0, len(rollouts))
+	seen := make(map[string]bool, len(rollouts))
+	for _, rollout := range rollouts {
+		id := strings.TrimSpace(rollout.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	after := strings.TrimSpace(q.After)
+	start := 0
+	if after != "" {
+		start = sort.SearchStrings(ids, after)
+		for start < len(ids) && ids[start] <= after {
+			start++
+		}
 	}
 	page := sessiondata.SettlementPage{Complete: true, Cursors: []sessiondata.SettlementCursor{}}
-	started := strings.TrimSpace(q.After) == ""
-	for _, rollout := range rollouts {
-		if !started {
-			if rollout.ID == strings.TrimSpace(q.After) {
-				started = true
-			}
-			continue
-		}
-		if q.Since > 0 && rollout.UpdatedAt > 0 && rollout.UpdatedAt < q.Since {
-			continue
-		}
-		if q.Limit > 0 && len(page.Cursors) >= q.Limit {
-			page.Complete = false
-			page.Next = page.Cursors[len(page.Cursors)-1].SessionID
-			break
-		}
-		page.Cursors = append(page.Cursors, a.settlementOf(rollout.ID))
-	}
-	if q.Limit > 0 && page.Complete && len(page.Cursors) == q.Limit && len(rollouts) > q.Limit {
+	remaining := ids[start:]
+	if q.Limit > 0 && len(remaining) > q.Limit {
+		remaining = remaining[:q.Limit]
 		page.Complete = false
-		page.Next = page.Cursors[len(page.Cursors)-1].SessionID
+		page.Next = remaining[len(remaining)-1]
+	}
+	for _, id := range remaining {
+		cursor := a.settlementOf(id)
+		if q.Since > 0 && cursor.Known && cursor.AtMs > 0 && cursor.AtMs < q.Since {
+			continue
+		}
+		page.Cursors = append(page.Cursors, cursor)
 	}
 	return page, nil
 }
@@ -209,13 +249,19 @@ func (a *Adapter) settlementOf(sessionID string) sessiondata.SettlementCursor {
 	if !ok {
 		return cursor
 	}
-	cursor.Known = snapshot.CaughtUp && snapshot.Fresh
+	if !snapshot.CaughtUp || !snapshot.Fresh {
+		// Not known is "ask again", never "no round": carry nothing a caller
+		// could mistake for an answer.
+		return cursor
+	}
+	cursor.Known = true
 	cursor.AtMs = snapshot.LastEventAt
 	if state := folds.OutcomeOf(snapshot); state != nil {
 		cursor.Turns = state.Turns
 		cursor.Last = state.Last
 		cursor.Paused = state.Paused
 	}
+	cursor.Verdict = codexRoundOf(snapshot)
 	return cursor
 }
 

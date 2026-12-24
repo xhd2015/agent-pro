@@ -81,3 +81,87 @@ func TestChatTailFollowsTheLastDrawnRow(t *testing.T) {
 		})
 	}
 }
+
+// The chat tail keeps the newest row, and a completed turn/end records the row
+// the turn settled on: the later rows (a new prompt, a new turn's reasoning or
+// tool call) move Kind but not SettledKind. That fixed kind is what tells a
+// round that concluded from one that stopped mid-work, at any read time.
+func TestChatTailSettlesTheKindAtACompletedTurnEnd(t *testing.T) {
+	f := newFixture(t)
+	cases := []struct {
+		name       string
+		rows       string
+		wantKind   string
+		wantSettle string
+	}{
+		{
+			name: "a response settled, a later prompt does not move it",
+			rows: row("assistant/message", 1, `{"text":"hello"}`) +
+				row("turn/end", 2, `{"reason":{"kind":"completed"}}`) +
+				row("user/message", 3, `{"text":"again"}`),
+			wantKind:   "user",
+			wantSettle: "response",
+		},
+		{
+			name: "a reasoning tail settled",
+			rows: row("reasoning/message", 1, `{"text":"hmm","encrypted":false}`) +
+				row("turn/end", 2, `{"reason":{"kind":"completed"}}`),
+			wantKind:   "thinking",
+			wantSettle: "thinking",
+		},
+		{
+			name: "a tool call settled",
+			rows: row("tool/call", 1, `{"tool":"shell","callId":"c1"}`) +
+				row("turn/end", 2, `{"reason":{"kind":"completed"}}`),
+			wantKind:   "tool",
+			wantSettle: "tool",
+		},
+		{
+			name: "an absent kind is the completed default",
+			rows: row("assistant/message", 1, `{"text":"hello"}`) +
+				row("turn/end", 2, `{}`),
+			wantKind:   "response",
+			wantSettle: "response",
+		},
+		{
+			name: "an error ending does not settle the tail",
+			rows: row("reasoning/message", 1, `{"text":"hmm","encrypted":false}`) +
+				row("turn/end", 2, `{"reason":{"kind":"error"}}`),
+			wantKind:   "thinking",
+			wantSettle: "",
+		},
+		{
+			name: "an aborted ending does not settle the tail",
+			rows: row("tool/call", 1, `{"tool":"shell","callId":"c1"}`) +
+				row("turn/end", 2, `{"reason":{"kind":"aborted"}}`),
+			wantKind:   "tool",
+			wantSettle: "",
+		},
+		{
+			name: "a max-tokens ending does not settle the tail",
+			rows: row("reasoning/message", 1, `{"text":"hmm","encrypted":false}`) +
+				row("turn/end", 2, `{"reason":{"kind":"max-tokens"}}`),
+			wantKind:   "thinking",
+			wantSettle: "",
+		},
+		{
+			name: "the next completed turn replaces the settled kind",
+			rows: row("reasoning/message", 1, `{"text":"hmm","encrypted":false}`) +
+				row("turn/end", 2, `{"reason":{"kind":"completed"}}`) +
+				row("user/message", 3, `{"text":"again"}`) +
+				row("assistant/message", 4, `{"text":"done"}`) +
+				row("turn/end", 5, `{"reason":{"kind":"completed"}}`),
+			wantKind:   "response",
+			wantSettle: "response",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "session-chat-tail-settled-" + strings.ReplaceAll(tc.name, " ", "-")
+			state := chatTailOf(t, f, id, headerAt(id, 3)+tc.rows).ChatTail()
+			if state.Kind != tc.wantKind || state.SettledKind != tc.wantSettle {
+				t.Fatalf("tail = %+v, want kind=%q settled=%q", state, tc.wantKind, tc.wantSettle)
+			}
+		})
+	}
+}
