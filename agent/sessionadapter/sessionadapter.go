@@ -683,14 +683,30 @@ func SubscriptionCapabilitiesOf(adapter Adapter) SubscriptionCapabilities {
 	return caps
 }
 
-// SettlementReader is the optional capability of a runner that can answer every
+// SettlementReader is the capability of a runner that can answer every
 // session's closed-turn cursor in one batch.
 //
-// It is the read side of the event source, not a second event source: a caller
-// that reconciles what it may have missed compares the cursor's Turns with the
-// number it last handled, and a round whose event never arrived is still found.
-// A runner whose fold cannot answer answers nothing here and is refused through
-// the Registry, never by a caller branching on runner kind.
+// It is what makes the unified subscription a guarantee rather than a courtesy:
+// the Registry's settlement driver reads this cursor on an interval and
+// publishes every advancing round, so a caller never has to read a session (or
+// open a page) for a round to become an event, and an adapter's own EventPumper
+// only makes the same round arrive earlier. Because of that the capability is
+// required for a verification round (VerifyCapabilitiesOf): a runner that
+// cannot answer its cursor cannot promise a completion trigger.
+//
+// The contract of a read:
+//
+//  1. It answers every session of the source, including sessions created since
+//     the previous call -- the caller does not list or read sessions first.
+//  2. The read catches the source's own evidence up to now (sync its fold,
+//     stat its rollouts, ask its daemon); it must not depend on a caller
+//     having read that session before.
+//  3. Known=false is "ask again" (warming, not caught up, unreachable), never
+//     "no turn". Warming is a page-level form of the same answer.
+//  4. One round reads the same (Turns, Verdict) on every call; Turns is monotone
+//     per session and is the round's identity (never AtMs).
+//  5. Verdict is the adapter's own classification of how the turn ended; it is
+//     the only ending fact a consumer reads (no runner word, no log tail).
 type SettlementReader interface {
 	Settlements(ctx context.Context, q sessiondata.SettlementQuery) (sessiondata.SettlementPage, error)
 }
@@ -921,8 +937,9 @@ type TurnOutcomeReporter interface {
 
 // VerifyCapabilities is what one verification round needs from one runner: the
 // session's own user rows (the words the prompt quotes), its transcript (the
-// rows a run presents) and the ending of its turns (when the round is over). A
-// runner that answers all three can be verified and can host a verifier, so a
+// rows a run presents), the ending of its turns (when the round is over) and
+// the settlement cursor that delivers that ending as a subscription event. A
+// runner that answers all four can be verified and can host a verifier, so a
 // caller asks this instead of accepting a runner's name.
 type VerifyCapabilities struct {
 	// Round reports that a verification round can start, be awaited and be
@@ -940,7 +957,8 @@ func VerifyCapabilitiesOf(adapter Adapter) VerifyCapabilities {
 	_, rows := adapter.(UserRowsReader)
 	_, transcript := adapter.(TranscriptReader)
 	reporter, reports := adapter.(TurnOutcomeReporter)
-	return VerifyCapabilities{Round: rows && transcript && reports && reporter.ReportsTurnOutcome()}
+	_, cursor := adapter.(SettlementReader)
+	return VerifyCapabilities{Round: rows && transcript && reports && reporter.ReportsTurnOutcome() && cursor}
 }
 
 // FactsFolder is Facts with the fold caught up first: the read for a caller that

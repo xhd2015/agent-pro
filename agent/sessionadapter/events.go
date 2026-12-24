@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
@@ -45,16 +46,23 @@ type EventHealthPumper interface {
 
 // Subscribe opens the one event stream a caller reads for every runner.
 //
-// It fans out to each source whose adapter can pump, and answers one stream: a
-// caller does not learn how many runners there are, and adding one is a new
-// EventPumper rather than a new branch here.
+// It is the framework's trigger door, not a fan-out of whatever an adapter
+// happens to push: for every source whose adapter answers SettlementReader the
+// Registry starts a settlement driver, which reads that source's closed-turn
+// cursor on an interval and publishes each advancing round as a
+// TurnSettledEvent. The read is what guarantees an event -- no caller has to
+// read a session first and no page has to be open -- and an adapter's own
+// EventPumper, when it has one, is started beside the driver and only makes the
+// same round arrive earlier. A round is one event under (source, session,
+// Turns), whichever path saw it first.
 //
-// A source whose adapter cannot pump contributes nothing. That is not a
-// degradation to hide -- Grok keeps no fold this process can watch, so it reports
-// no events, and a caller that needs them does not get them for a Grok session.
+// A source whose adapter answers neither contributes nothing. That is not a
+// degradation to hide -- a runner that cannot answer the cursor read cannot
+// promise a round, and VerifyCapabilitiesOf refuses it as a verification host.
 //
-// It is live-only: what happened before this call is not replayed. A caller that
-// must not miss one reads its current state once at start.
+// It is live-only by default: what happened before this call is not replayed.
+// SubscribeOptions.ReplayWindow asks for a bounded catch-up of recent rounds,
+// which a caller restarting with a persisted baseline uses.
 func (r *Registry) Subscribe(ctx context.Context, opts sessiondata.SubscribeOptions) (sessiondata.EventStream, error) {
 	if err := ctx.Err(); err != nil {
 		return sessiondata.EventStream{}, err
@@ -68,31 +76,85 @@ func (r *Registry) Subscribe(ctx context.Context, opts sessiondata.SubscribeOpti
 		}
 	}
 	r.mu.Unlock()
+	poll := r.settlementPollInterval
+	if poll <= 0 {
+		poll = DefaultSettlementPollInterval
+	}
+	now := r.settlementNow
+	if now == nil {
+		now = time.Now
+	}
+	wantSettled := opts.Allows(sessiondata.EventKindTurnSettled)
 	for _, src := range sources {
 		adapter, err := r.Adapter(src.ID)
 		if err != nil {
 			continue
 		}
 		src := src
-		if health, ok := adapter.(EventHealthPumper); ok {
-			go health.PumpEventsWithHealth(ctx, PumpSink{
-				Event: stream.send,
-				State: func(st sessiondata.SourceState) {
-					if st.Source.ID == "" {
-						st.Source = src
-					}
-					stream.sendState(st)
-				},
-			})
+		reader, settles := adapter.(SettlementReader)
+		_, pumps := adapter.(EventPumper)
+		if !pumps {
+			_, pumps = adapter.(EventHealthPumper)
+		}
+		if settles && wantSettled {
+			d := &settlementDriver{
+				stream:   stream,
+				src:      src,
+				adapter:  adapter,
+				reader:   reader,
+				hasPump:  pumps,
+				interval: poll,
+				replay:   opts.ReplayWindow,
+				now:      now,
+			}
+			go d.run(ctx)
 			continue
 		}
-		pumper, ok := adapter.(EventPumper)
-		if !ok {
+		if !pumps {
 			continue
 		}
-		go pumper.PumpEvents(ctx, stream.send)
+		// No settlement cursor to drive: this source contributes only what its
+		// own pump reports, and the legacy ending word is normalized so a
+		// consumer reads one verdict vocabulary.
+		fn := func(ev sessiondata.Event) { stream.send(normalizeEvent(ev)) }
+		state := func(st sessiondata.SourceState) {
+			if st.Source.ID == "" {
+				st.Source = src
+			}
+			stream.sendState(st)
+		}
+		startEventPump(ctx, adapter, fn, state)
 	}
 	return stream.stream, nil
+}
+
+// startEventPump starts an adapter's source-wide pump, the health-carrying
+// form first, and reports whether there was one to start. A caller that owns
+// the source's health itself (the settlement driver) passes a no-op state so
+// the pump's own reports are dropped.
+func startEventPump(ctx context.Context, adapter Adapter, fn func(sessiondata.Event), state func(sessiondata.SourceState)) bool {
+	if health, ok := adapter.(EventHealthPumper); ok {
+		go health.PumpEventsWithHealth(ctx, PumpSink{Event: fn, State: state})
+		return true
+	}
+	if pumper, ok := adapter.(EventPumper); ok {
+		go pumper.PumpEvents(ctx, fn)
+		return true
+	}
+	return false
+}
+
+// normalizeEvent fills the neutral verdict on a turn-ending event a producer
+// still reports only with its legacy ending word.
+func normalizeEvent(ev sessiondata.Event) sessiondata.Event {
+	ts, ok := ev.(sessiondata.TurnSettledEvent)
+	if !ok {
+		return ev
+	}
+	if ts.Verdict == "" {
+		ts.Verdict = RoundVerdictOf(ts.Outcome, ts.Paused)
+	}
+	return ts
 }
 
 // Settlements answers one source's closed-turn cursors for a caller that

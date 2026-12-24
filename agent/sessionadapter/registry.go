@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
@@ -94,6 +95,12 @@ type Options struct {
 	// queue in memory only, which is what a caller with no data dir of its own
 	// (and a test) wants.
 	PromptQueueDir string
+	// SettlementPollInterval is how often the unified subscription driver
+	// reads one source's settlement cursors. Zero uses
+	// DefaultSettlementPollInterval. A subscription reads a cursor, not a log:
+	// the adapter's settlement read catches its own fold up and answers from
+	// what changed, so the cadence is the trigger's latency and nothing more.
+	SettlementPollInterval time.Duration
 }
 
 // Registry resolves an agent runner id to the adapter bound to that source.
@@ -119,6 +126,9 @@ type Registry struct {
 	legacyConsumers map[string][]string
 	warmer          *sessiontranscript.Warmer
 	prompts         *sessionpromptqueue.Queue
+
+	settlementPollInterval time.Duration
+	settlementNow          func() time.Time
 }
 
 // New builds a registry from sources and factories. Duplicate source ids,
@@ -126,16 +136,18 @@ type Registry struct {
 // are refused here instead of surfacing as a wrong adapter later.
 func New(opts Options) (*Registry, error) {
 	r := &Registry{
-		sources:   make(map[string]sessiondata.Source, len(opts.Sources)),
-		factories: make(map[string]Factory, len(opts.Factories)),
-		adapters:  map[string]Adapter{},
-		activity:  opts.Activity,
-		fold:      opts.Fold,
-		peekFold:  opts.PeekFold,
-		lister:    opts.SessionLister,
-		events:    opts.EventSource,
-		setTitle:  opts.SetTitle,
-		warmer:    sessiontranscript.NewWarmer(opts.Warm),
+		sources:                make(map[string]sessiondata.Source, len(opts.Sources)),
+		factories:              make(map[string]Factory, len(opts.Factories)),
+		adapters:               map[string]Adapter{},
+		activity:               opts.Activity,
+		fold:                   opts.Fold,
+		peekFold:               opts.PeekFold,
+		lister:                 opts.SessionLister,
+		events:                 opts.EventSource,
+		setTitle:               opts.SetTitle,
+		warmer:                 sessiontranscript.NewWarmer(opts.Warm),
+		settlementPollInterval: opts.SettlementPollInterval,
+		settlementNow:          time.Now,
 	}
 	for _, factory := range opts.Factories {
 		if factory == nil {

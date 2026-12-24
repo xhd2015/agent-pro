@@ -1,6 +1,9 @@
 package sessiondata
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // EventKind is the closed vocabulary of live session events a subscription can
 // receive. It is a defined type on purpose: callers filter and branch by these
@@ -64,6 +67,13 @@ type SubscribeOptions struct {
 	// events start it before dialing (Codex's managed app-server). A runner
 	// whose events come from an always-on store ignores it.
 	AllowServiceStart bool
+	// ReplayWindow lets the unified subscription driver report rounds whose
+	// ending row is at most this old when the subscription is established. It
+	// is the restart catch-up a caller asks for explicitly: a round that
+	// settled while no process was subscribed is still delivered once, and a
+	// round older than the window is history and stays silent. Zero reports
+	// only rounds that settle after the subscription is live.
+	ReplayWindow time.Duration
 }
 
 // Allows reports whether one event kind passes this filter.
@@ -182,6 +192,35 @@ var (
 	ErrSubscriptionNotFound = errors.New("sessiondata: subscription not found")
 )
 
+// RoundVerdict is how one closed turn ended, in one runner-agnostic vocabulary.
+//
+// It is the ending fact a decision reads, and the only one: a runner maps its
+// own ending words and its own log-tail evidence onto this set, so no caller
+// learns whether a runner said "completed", "max-tokens" or "aborted", nor
+// inspects a log tail to tell a concluded turn from one that stopped mid-work.
+// Only RoundCompleted is a turn a verification is owed for; every other value
+// is an ending the caller may record as spent without asking what it meant.
+type RoundVerdict string
+
+const (
+	// RoundCompleted: the turn ended normally and produced a final answer.
+	RoundCompleted RoundVerdict = "completed"
+	// RoundFailed: the turn ended because the agent or its provider failed.
+	RoundFailed RoundVerdict = "failed"
+	// RoundStopped: the turn was cancelled, interrupted, or its process died.
+	RoundStopped RoundVerdict = "stopped"
+	// RoundSuspended: somebody suspended the turn; Continue resumes the same
+	// conversation. A suspended round is neither finished nor abandoned.
+	RoundSuspended RoundVerdict = "suspended"
+	// RoundIncomplete: the turn closed without a conclusion -- it stopped on a
+	// tool call or a reasoning block (dangling), ran out of tokens, or recorded
+	// an ending with no cause. The work is not done, so nothing is owed.
+	RoundIncomplete RoundVerdict = "incomplete"
+	// RoundUnknown: the runner has no evidence of how the turn ended. It is
+	// neither a completion nor an absence of a turn.
+	RoundUnknown RoundVerdict = "unknown"
+)
+
 // TurnSettledEvent reports one closed turn.
 type TurnSettledEvent struct {
 	SessionID string
@@ -215,6 +254,16 @@ type TurnSettledEvent struct {
 	// turn closes. A source that cannot know it answers zero, which a consumer
 	// must read as "identity unknown" rather than as a turn numbered zero.
 	Turns int64
+	// Verdict is the neutral ending classification of this turn -- the one
+	// ending fact a decision reads. Empty means the producer only reported its
+	// legacy Outcome word; the unified subscription driver fills it from that
+	// word before the event leaves.
+	Verdict RoundVerdict
+	// Reconciled says the unified subscription driver produced this event from
+	// the source's settlement cursor rather than an adapter's live pump. It is
+	// a timeliness fact only: the identity is still (source, session, Turns),
+	// so a push and a reconciliation of the same round are one round.
+	Reconciled bool
 }
 
 // Kind names the event kind.
@@ -310,6 +359,10 @@ type SettlementCursor struct {
 	Last string
 	// Paused says the newest closed turn was suspended rather than stopped.
 	Paused bool
+	// Verdict is the neutral ending classification of the newest closed turn.
+	// Empty means the adapter only filled the legacy Last/Paused pair; the
+	// unified subscription driver maps those before it acts on the cursor.
+	Verdict RoundVerdict
 	// AtMs is the time of the row that closed that turn, in Unix milliseconds.
 	AtMs int64
 	// Known is false when this session's fold has not caught up or is stale.
