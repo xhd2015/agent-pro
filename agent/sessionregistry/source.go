@@ -170,6 +170,11 @@ type Capabilities struct {
 	// CompactionRulesWriter). The two halves are separate: a caller that needs
 	// the distinction asks the adapter's CompactionRulesCapabilities.
 	CompactionRules bool
+	// ApprovalTimeout reports whether this runner's approval wait window can be
+	// read or set through the adapter (ApprovalTimeoutReader /
+	// ApprovalTimeoutWriter). The two halves are separate: a caller that needs
+	// the distinction asks the adapter's ApprovalTimeoutCapabilities.
+	ApprovalTimeout bool
 	// SessionPage reports whether this runner has its own session page the
 	// preview can embed.
 	//
@@ -323,6 +328,13 @@ func (c Capabilities) WithCompactionSummaryCapabilities(s sessionadapter.Compact
 // adapter's interface set answers, on the same terms as the overlays above.
 func (c Capabilities) WithCompactionRulesCapabilities(s sessionadapter.CompactionRulesCapabilities) Capabilities {
 	c.CompactionRules = s.Read || s.Write
+	return c
+}
+
+// WithApprovalTimeoutCapabilities overlays the approval timeout capability one
+// adapter's interface set answers, on the same terms as the overlays above.
+func (c Capabilities) WithApprovalTimeoutCapabilities(s sessionadapter.ApprovalTimeoutCapabilities) Capabilities {
+	c.ApprovalTimeout = s.Read || s.Write
 	return c
 }
 

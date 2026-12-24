@@ -73,9 +73,9 @@ func ClassifyLog(events []Event) Activity {
 }
 
 type classifyState struct {
-	kind        ActivityKind
-	detail      string
-	turnOpen    bool
+	kind     ActivityKind
+	detail   string
+	turnOpen bool
 	// commandOpen marks a slash command between command/run and command/done.
 	// It is deliberately not a turn: commands run inline, emit no turn/end, and
 	// must not make the log look like a session that died mid-turn.
@@ -133,6 +133,26 @@ func (s *classifyState) add(event Event) {
 			s.kind = ActivityToolCalling
 		}
 		s.detail = name
+	case "approval/asked":
+		// A sandbox escalation is the session waiting on a person, the same way an
+		// ask_user_question call is: the tool call is blocked until the page
+		// answers (or a configured window expires, or the turn is cancelled). The
+		// detail keeps the tool the question is about, so the board names it.
+		s.open(event.Time)
+		s.pendingUser = false
+		s.kind = ActivityWaiting
+		if name := approvalToolName(event); name != "" {
+			s.detail = name
+		} else {
+			s.detail = "approval"
+		}
+	case "approval/decided":
+		// The question is over; the call resumes under the decided outcome, and its
+		// result lands as a tool/result row later. Until then it is tool calling
+		// again, not waiting.
+		if s.turnOpen {
+			s.kind = ActivityToolCalling
+		}
 	case "command/run":
 		// A slash command is not a turn. It runs inline and `command/done` closes
 		// it, and commands never emit `turn/end` -- so opening a turn here left
@@ -182,6 +202,17 @@ func (s *classifyState) add(event Event) {
 			s.detail = ""
 		}
 	}
+}
+
+// approvalToolName reads the tool an approval/asked event names.
+func approvalToolName(event Event) string {
+	var payload struct {
+		ToolName string `json:"toolName"`
+	}
+	if json.Unmarshal(event.Data, &payload) != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.ToolName)
 }
 
 // open records that a turn is open at the log instant at, keeping the earliest

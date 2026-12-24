@@ -53,6 +53,7 @@ func NormalizeSource(s sessiondata.Source) sessiondata.Source {
 	normalized.LLMProxy = sessiondata.LLMProxyEndpoint{BaseURL: strings.TrimSpace(s.LLMProxy.BaseURL)}
 	normalized.CommandModelSelection = s.CommandModelSelection
 	normalized.CompactionRules = s.CompactionRules
+	normalized.ApprovalTimeout = s.ApprovalTimeout
 	return normalized
 }
 

@@ -59,6 +59,29 @@ func TestClassifyDSHActivity(t *testing.T) {
 			wantDet:  "ask_user_question",
 		},
 		{
+			name: "approval asked waits on a person",
+			events: []Event{
+				ev("turn/start", turnStart),
+				ev("tool/call", toolCall),
+				ev("approval/asked", `{"id":"approval-1","toolName":"bash","callId":"c1","reason":"Retry wider"}`),
+			},
+			live:     true,
+			wantKind: ActivityWaiting,
+			wantDet:  "bash",
+		},
+		{
+			name: "approval decided resumes tool calling",
+			events: []Event{
+				ev("turn/start", turnStart),
+				ev("tool/call", toolCall),
+				ev("approval/asked", `{"id":"approval-1","toolName":"bash","callId":"c1","reason":"Retry wider"}`),
+				ev("approval/decided", `{"id":"approval-1","outcome":"unavailable"}`),
+			},
+			live:     true,
+			wantKind: ActivityToolCalling,
+			wantDet:  "bash",
+		},
+		{
 			name:     "dead ask user question stays an error",
 			events:   []Event{ev("turn/start", turnStart), ev("tool/call", `{"name":"ask_user_question"}`)},
 			live:     false,

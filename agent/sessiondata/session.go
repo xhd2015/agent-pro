@@ -36,6 +36,11 @@ type Source struct {
 	// adapter serves both dsh and dsh-go sources, and only the caller knows
 	// which binary a source points at.
 	CompactionRules bool
+	// ApprovalTimeout reports whether this source's backend serves the
+	// approval/timeout endpoints, which configure how long an unanswered
+	// approval waits before failing closed. dsh-go does; Node dsh has no such
+	// endpoint. Set by the caller for the same reason as CompactionRules.
+	ApprovalTimeout bool
 }
 
 // Endpoint is one runner instance's reachable address, as configured by the

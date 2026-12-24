@@ -698,6 +698,58 @@ func (r *Registry) CompactionRulesCapabilities(sourceID string) CompactionRulesC
 	return CompactionRulesCapabilitiesOf(adapter)
 }
 
+// ApprovalTimeout reads one session's approval wait window through the adapter
+// bound to that source. An empty session id asks for the source default. A
+// runner without the capability answers ErrUnsupportedRunner; an unconfigured
+// id is ErrUnknownSource.
+func (r *Registry) ApprovalTimeout(ctx context.Context, sourceID, sessionID string) (sessiondata.ApprovalTimeout, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.ApprovalTimeout{}, err
+	}
+	caps := ApprovalTimeoutCapabilitiesOf(adapter)
+	if !caps.Read {
+		return sessiondata.ApprovalTimeout{}, fmt.Errorf("%w: approval timeout for %s", ErrUnsupportedRunner, sourceID)
+	}
+	reader, ok := adapter.(ApprovalTimeoutReader)
+	if !ok {
+		return sessiondata.ApprovalTimeout{}, fmt.Errorf("%w: approval timeout for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return reader.ApprovalTimeout(ctx, strings.TrimSpace(sessionID))
+}
+
+// SetApprovalTimeout applies one approval wait window through the adapter bound
+// to that source. Invalid windows are refused before the adapter is consulted. A
+// runner without the capability answers ErrUnsupportedRunner.
+func (r *Registry) SetApprovalTimeout(ctx context.Context, sourceID, sessionID string, timeout sessiondata.ApprovalTimeout) error {
+	if err := sessiondata.ValidateApprovalTimeout(timeout); err != nil {
+		return err
+	}
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return err
+	}
+	if caps := ApprovalTimeoutCapabilitiesOf(adapter); !caps.Write {
+		return fmt.Errorf("%w: approval timeout for %s", ErrUnsupportedRunner, sourceID)
+	}
+	writer, ok := adapter.(ApprovalTimeoutWriter)
+	if !ok {
+		return fmt.Errorf("%w: approval timeout for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return writer.SetApprovalTimeout(ctx, strings.TrimSpace(sessionID), timeout)
+}
+
+// ApprovalTimeoutCapabilities answers how one source's adapter can read or set
+// the approval wait window. An unknown source or an adapter without the
+// capability answers the zero set.
+func (r *Registry) ApprovalTimeoutCapabilities(sourceID string) ApprovalTimeoutCapabilities {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return ApprovalTimeoutCapabilities{}
+	}
+	return ApprovalTimeoutCapabilitiesOf(adapter)
+}
+
 // ControlSession applies one control verb (pause, continue, cancel) to a live
 // session through the adapter that owns it. A runner that implements no
 // SessionController answers ErrUnsupportedRunner.
