@@ -28,12 +28,16 @@ const DefaultSettlementPollInterval = 2 * time.Second
 //     and incomplete alike. The consumer spends every one of them and its own
 //     rule decides whether a verification is owed; the driver never decides
 //     that and never reads an ending word.
-//   - A round both a cursor read and the adapter's pump report is one event:
-//     whichever sees the higher Turns first records it, the other is dropped.
+//   - The adapter's pump never produces a round event here: a turn ending it
+//     reports only wakes the cursor read, so a round's Turns and Verdict always
+//     come from one read (the adapter's own classification, which sees the
+//     tail a round settled on). A pushed ending that arrived first cannot spend
+//     Turns under a verdict the cursor would have disagreed with.
 //   - A cursor that is not Known, or a page still Warming, reports nothing and
 //     leaves the baseline where it is: unknown is not "no round".
-//   - The pump starts only after the baseline read, so a push that merely
-//     re-reports a round that predates the subscription cannot slip it through.
+//   - The pump starts only after the baseline read, and a wake only makes the
+//     driver read the cursor: a round that predates the subscription is already
+//     in the baseline and is never delivered by a wake.
 //   - The driver owns the source's health: Live=false on a failing read (it
 //     keeps polling), Live=true once a read answers.
 type settlementDriver struct {
@@ -45,6 +49,9 @@ type settlementDriver struct {
 	interval time.Duration
 	replay   time.Duration
 	now      func() time.Time
+	// wake is signalled when the adapter's pump reports a turn ending: the
+	// cursor is read now instead of waiting for the next tick.
+	wake chan struct{}
 
 	mu        sync.Mutex
 	baselined bool
@@ -85,6 +92,8 @@ func (d *settlementDriver) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-d.wake:
+			d.poll(ctx)
 		case <-ticker.C:
 			d.poll(ctx)
 		}
@@ -185,46 +194,27 @@ func (d *settlementDriver) poll(ctx context.Context) {
 	}
 }
 
-// push handles one event from the adapter's pump: a turn ending goes through
-// the same identity check as a cursor advance, every other kind is forwarded.
+// push handles one event from the adapter's pump.
+//
+// For a source with a settlement cursor a turn ending is a hint that a round
+// may have settled: it only wakes the cursor read, which is the one producer of
+// a TurnSettledEvent and the only authority for its Verdict. The pump does not
+// know the tail a round settled on (a dangling round closes completed), so a
+// pushed ending that arrived first would spend the round's Turns under a
+// verdict the later cursor read could never correct. Every other event kind is
+// forwarded as it comes.
 func (d *settlementDriver) push(ev sessiondata.Event) {
 	if ev == nil {
 		return
 	}
-	ts, ok := ev.(sessiondata.TurnSettledEvent)
-	if !ok {
+	if _, ok := ev.(sessiondata.TurnSettledEvent); !ok {
 		d.stream.send(ev)
 		return
 	}
-	if ts.SessionID == "" {
-		return
+	select {
+	case d.wake <- struct{}{}:
+	default:
 	}
-	d.mu.Lock()
-	if !d.baselined {
-		d.mu.Unlock()
-		return
-	}
-	prev, known := d.seen[ts.SessionID]
-	if !known {
-		d.seen[ts.SessionID] = settlementSeen{turns: ts.Turns, atMs: ts.AtMs}
-		d.mu.Unlock()
-		// The pump only starts after the baseline read, so a session it names
-		// that the baseline did not hold was created since: the round is news.
-		d.stream.send(normalizeTurnSettled(ts, false))
-		return
-	}
-	if ts.Turns > 0 {
-		if ts.Turns <= prev.turns {
-			d.mu.Unlock()
-			return
-		}
-	} else if ts.AtMs <= prev.atMs {
-		d.mu.Unlock()
-		return
-	}
-	d.seen[ts.SessionID] = advanceSeen(prev, sessiondata.SettlementCursor{Turns: ts.Turns, AtMs: ts.AtMs})
-	d.mu.Unlock()
-	d.stream.send(normalizeTurnSettled(ts, false))
 }
 
 // read reads every page of one source's settlement cursors.
@@ -306,16 +296,6 @@ func settledEventFromCursor(src sessiondata.Source, c sessiondata.SettlementCurs
 		Verdict:    verdict,
 		Reconciled: reconciled,
 	}
-}
-
-// normalizeTurnSettled fills the neutral verdict on an event whose producer
-// still reported only its legacy ending word.
-func normalizeTurnSettled(ts sessiondata.TurnSettledEvent, reconciled bool) sessiondata.TurnSettledEvent {
-	if ts.Verdict == "" {
-		ts.Verdict = RoundVerdictOf(ts.Outcome, ts.Paused)
-	}
-	ts.Reconciled = reconciled
-	return ts
 }
 
 // RoundVerdictOf maps the ending vocabulary a producer still reports as a word

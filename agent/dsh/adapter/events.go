@@ -53,12 +53,23 @@ func (a *Adapter) PumpEventsWithHealth(ctx context.Context, sink sessionadapter.
 func (a *Adapter) eventsOf(change consumers.Change) []sessiondata.Event {
 	var out []sessiondata.Event
 	if change.Settled != nil {
+		// The ending is the fold's own neutral classification, fixed when the
+		// turn closed (dangling included). With no fold injected (a bare test
+		// fixture) the documented outcome word is the only evidence there is.
+		verdict := sessionadapter.RoundVerdictOf(change.Settled.Outcome, change.Settled.Paused)
+		if a.fold != nil {
+			if facts := a.factsFrom(a.fold, change.SessionID); facts.HaveRecord {
+				verdict = facts.Round
+			}
+		}
 		out = append(out, sessiondata.TurnSettledEvent{
 			SessionID: change.SessionID,
 			From:      a.src,
 			TurnID:    change.Settled.TurnID,
 			Outcome:   change.Settled.Outcome,
 			Paused:    change.Settled.Paused,
+			Turns:     change.Settled.Turns,
+			Verdict:   verdict,
 			AtMs:      change.Settled.AtMs,
 		})
 	}

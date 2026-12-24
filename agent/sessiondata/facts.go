@@ -81,12 +81,32 @@ type SessionFacts struct {
 	LastEventAt  int64
 	ModifiedAt   int64
 	Tail         *TailFacts
-	Presence     *PresenceFacts
-	Outcome      *Outcome
-	Goal         *GoalFacts
-	Permission   *PermissionFacts
-	Steering     *SteeringFacts
-	TouchMain    *TouchMainFacts
+	// SettledTail is the tail (seq and kind) the newest completed turn settled
+	// on: the fold records it at that turn/end and no later row moves it. It is
+	// the evidence behind Round and Dangling, and a reader that shows why a
+	// round was incomplete.
+	SettledTail *TailFacts
+	Presence    *PresenceFacts
+	Outcome     *Outcome
+	// Round is the newest closed turn's neutral ending classification, fixed by
+	// the fold when that turn closed: Completed unless the turn settled on a
+	// tool call or a reasoning block (the model stopped mid-work), which is
+	// Incomplete. A suspended, failed, stopped or token-truncated turn is
+	// Suspended, Failed, Stopped or Incomplete; a session with no closed turn
+	// reads Unknown. It is what a verification decision reads instead of an
+	// ending word.
+	Round RoundVerdict
+	// Dangling is "this session is stopped mid-work right now": the newest
+	// closed turn ended completed on a tool call or reasoning block, the fold is
+	// fresh, no turn is running, and the newest message is still that settled
+	// one (the fold's tail seq equals SettledTail's). A later message -- the
+	// reader's own, an auto-continue, or a new tool call -- clears it; so does a
+	// fold that is behind the log.
+	Dangling   bool
+	Goal       *GoalFacts
+	Permission *PermissionFacts
+	Steering   *SteeringFacts
+	TouchMain  *TouchMainFacts
 	// QueueKnown reports that the runner could read the pending queue. An
 	// unreadable splice leaves the queue unknown, which is not the empty queue a
 	// composer shows as ready.

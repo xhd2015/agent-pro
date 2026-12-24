@@ -29,10 +29,16 @@ func Facts(snap sessiondata.FoldSnapshot) sessiondata.SessionFacts {
 		LastSeq:      snap.LastSeq,
 		LastEventAt:  snap.LastEventAt,
 		ModifiedAt:   snap.ModifiedAt,
+		// No fold record of an ending yet: Unknown is "no evidence", not a
+		// completion.
+		Round: sessiondata.RoundUnknown,
 	}
 	var tail dshTailState
 	if ValueOf(snap, TailID, &tail) && tail.Seq > 0 {
 		facts.Tail = &sessiondata.TailFacts{Seq: tail.Seq, Kind: tail.Kind, At: tail.At}
+	}
+	if tail.SettledSeq > 0 {
+		facts.SettledTail = &sessiondata.TailFacts{Seq: tail.SettledSeq, Kind: tail.SettledKind}
 	}
 	var presence dshPresenceState
 	if ValueOf(snap, PresenceID, &presence) && presence.Rows > 0 {
@@ -47,6 +53,7 @@ func Facts(snap sessiondata.FoldSnapshot) sessiondata.SessionFacts {
 			Paused:  outcome.Paused,
 			Turns:   outcome.Turns,
 		}
+		facts.Round, facts.Dangling = classifyRound(facts.Outcome, facts.Tail, facts.SettledTail, facts.Fresh)
 	}
 	var goal dshGoalState
 	if ValueOf(snap, GoalID, &goal) && goal.present() {
@@ -229,4 +236,49 @@ func ValueOf(snap sessiondata.FoldSnapshot, id string, dest any) bool {
 		return false
 	}
 	return json.Unmarshal(raw, dest) == nil
+}
+
+// classifyRound answers the one neutral classification of the newest closed
+// turn, and whether this session is currently dangling.
+//
+// It is the single home of the dangling rule. The classification is decided
+// from what the fold fixed when the turn ended -- the outcome's last word and
+// the SettledTail recorded by dsh/tail at that completed turn/end -- never from
+// a clock read at the time somebody asks: a cursor is a one-shot latch (its
+// Turns advances once), so the verdict must be the same on the first read and
+// an hour later. A completed turn whose settled tail is a tool call or a
+// reasoning block stopped mid-work without concluding and is Incomplete.
+//
+// Dangling is narrower: the settled tail must still be the newest message
+// (same seq -- no later row since), no turn may be running, and the fold must
+// be fresh. A fold behind the log still points at the tool call of the round
+// that just ended; that is not a statement about now. It is a fact for display
+// and auto-continue, never for the round verdict.
+func classifyRound(outcome *sessiondata.Outcome, tail, settled *sessiondata.TailFacts, fresh bool) (sessiondata.RoundVerdict, bool) {
+	if outcome == nil {
+		return sessiondata.RoundUnknown, false
+	}
+	if outcome.Paused {
+		return sessiondata.RoundSuspended, false
+	}
+	midWork := func(t *sessiondata.TailFacts) bool {
+		return t != nil && (t.Kind == "thinking" || t.Kind == "tool")
+	}
+	switch strings.ToLower(strings.TrimSpace(outcome.Last)) {
+	case "completed", "complete":
+		if !midWork(settled) {
+			return sessiondata.RoundCompleted, false
+		}
+		dangling := !outcome.Running && fresh && tail != nil &&
+			tail.Seq == settled.Seq && midWork(tail)
+		return sessiondata.RoundIncomplete, dangling
+	case "error", "failed", "failure":
+		return sessiondata.RoundFailed, false
+	case "aborted", "interrupted", "stopped", "cancelled", "canceled":
+		return sessiondata.RoundStopped, false
+	case "max-tokens", "max_tokens", "maxtokens", "incomplete", "truncated":
+		return sessiondata.RoundIncomplete, false
+	default:
+		return sessiondata.RoundUnknown, false
+	}
 }

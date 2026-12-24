@@ -399,6 +399,24 @@ func turnEndReason(raw json.RawMessage) (kind, message, code string) {
 	return kind, message, code
 }
 
+// TurnEndKind answers the ending word one turn/end event records, normalized:
+// an absent reason.kind is completed (the log's own default). A non-turn/end
+// event, or data that does not parse as an object, answers "".
+func TurnEndKind(ev Event) string {
+	if ev.Type != "turn/end" {
+		return ""
+	}
+	var data map[string]json.RawMessage
+	if json.Unmarshal(ev.Data, &data) != nil || data == nil {
+		return ""
+	}
+	kind, _, _ := turnEndReason(ev.Data)
+	if kind = strings.TrimSpace(kind); kind == "" {
+		return "completed"
+	}
+	return kind
+}
+
 func jsonString(raw json.RawMessage) string {
 	var value string
 	if json.Unmarshal(raw, &value) == nil {

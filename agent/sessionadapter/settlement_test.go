@@ -315,18 +315,24 @@ func TestPumpAndCursorReportOneRoundOnce(t *testing.T) {
 	stream := subscribeRounds(t, r, sessiondata.SubscribeOptions{})
 	waitUntilSettledTest(t, "the baseline to be read", func() bool { return adapter.callsCount() >= 2 })
 
-	// The pump pushes the round before the cursor read sees it.
+	// The pump reports a turn ending the cursor has not advanced to. The pump
+	// only wakes the read: its Turns and Verdict are not trusted, so no round
+	// is emitted.
+	adapter.events <- sessiondata.TurnSettledEvent{
+		SessionID: "main", Turns: 2, Verdict: sessiondata.RoundCompleted, AtMs: 1002,
+	}
+	waitUntilSettledTest(t, "the wake to trigger a cursor read", func() bool { return adapter.callsCount() >= 4 })
+	assertNoSettled(t, stream, 20*time.Millisecond)
+
+	// The cursor advances and the wake makes the read emit the round at once.
+	setTurns(2)
 	adapter.events <- sessiondata.TurnSettledEvent{
 		SessionID: "main", Turns: 2, Verdict: sessiondata.RoundCompleted, AtMs: 1002,
 	}
 	ev := nextSettled(t, stream)
-	if ev.Turns != 2 || ev.Reconciled {
-		t.Fatalf("push event = %+v", ev)
+	if ev.Turns != 2 || !ev.Reconciled {
+		t.Fatalf("event = %+v, want the cursor-derived round", ev)
 	}
-	// The cursor confirms the same round: no second event.
-	setTurns(2)
-	waitUntilSettledTest(t, "the cursor to confirm the round", func() bool { return adapter.callsCount() >= 4 })
-	assertNoSettled(t, stream, 20*time.Millisecond)
 
 	// A later round the cursor sees first, then the pump re-reports: one event.
 	setTurns(3)

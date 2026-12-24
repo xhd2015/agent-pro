@@ -52,9 +52,11 @@ type EventHealthPumper interface {
 // cursor on an interval and publishes each advancing round as a
 // TurnSettledEvent. The read is what guarantees an event -- no caller has to
 // read a session first and no page has to be open -- and an adapter's own
-// EventPumper, when it has one, is started beside the driver and only makes the
-// same round arrive earlier. A round is one event under (source, session,
-// Turns), whichever path saw it first.
+// EventPumper, when it has one, is started beside the driver: a turn ending it
+// reports only wakes the driver's cursor read, so a round's Turns and Verdict
+// always come from one read (the adapter's own classification, which sees the
+// tail the round settled on). A round is one event under (source, session,
+// Turns).
 //
 // A source whose adapter answers neither contributes nothing. That is not a
 // degradation to hide -- a runner that cannot answer the cursor read cannot
@@ -106,6 +108,7 @@ func (r *Registry) Subscribe(ctx context.Context, opts sessiondata.SubscribeOpti
 				interval: poll,
 				replay:   opts.ReplayWindow,
 				now:      now,
+				wake:     make(chan struct{}, 1),
 			}
 			go d.run(ctx)
 			continue

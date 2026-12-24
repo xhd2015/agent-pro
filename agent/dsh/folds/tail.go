@@ -32,6 +32,15 @@ type dshTailState struct {
 	Seq  int64  `json:"seq,omitempty"`
 	Kind string `json:"kind,omitempty"`
 	At   int64  `json:"at,omitempty"`
+	// SettledSeq and SettledKind are the tail as it stood when the newest
+	// completed turn/end closed: what the model's last act was when the turn
+	// settled. They do not follow later rows; the next completed turn/end
+	// replaces them. They are what separates a turn that concluded (assistant
+	// text) from one that stopped mid-work (a tool call or a reasoning block),
+	// and they are fixed at fold time so a reader that arrives later cannot
+	// change the answer with a wall-clock window.
+	SettledSeq  int64  `json:"settledSeq,omitempty"`
+	SettledKind string `json:"settledKind,omitempty"`
 }
 
 // Tail folds the last projected message kind.
@@ -43,11 +52,11 @@ type dshTailState struct {
 func Tail() consumers.Consumer {
 	return &consumers.Typed[dshTailState]{
 		Name: TailID,
-		// The version moved to 2 when the tail started carrying its own time.
-		// Without the bump a state cached by the previous build would rehydrate
-		// with At == 0 and read as "before the window opened" for every session
-		// that was already idle.
-		Ver: 2,
+		// Version 2 added the tail's own time. Version 3 adds the settled tail:
+		// a record cached by the previous build has no Settled* and would read a
+		// dangling turn as a clean finish (it cannot tell which row was the last
+		// completed one), so the bump rebuilds it from the log.
+		Ver: 3,
 		Watch: []string{
 			"user/message",
 			"assistant/message",
@@ -64,6 +73,13 @@ func Tail() consumers.Consumer {
 // row, so the tail becomes error/aborted and the session stops looking like a
 // mid-work stop.
 func foldDshTail(state *dshTailState, ev consumers.Event, _ consumers.Point) error {
+	// A completed turn/end projects no row (see sessions.Project), so the tail
+	// would otherwise stay on whatever row came last. Record that tail as this
+	// round's settled one before the row pass, and leave Tail itself alone: a
+	// later tool call or a new turn's rows move Tail, not Settled*.
+	if sessions.TurnEndKind(sessions.Event{Type: ev.Type, Seq: ev.Seq, Time: ev.Time, Data: ev.Data}) == "completed" {
+		state.SettledSeq, state.SettledKind = state.Seq, state.Kind
+	}
 	rows := sessions.Project([]sessions.Event{{
 		Type: ev.Type,
 		Seq:  ev.Seq,
