@@ -619,3 +619,48 @@ func TestClaudeAdapterE2ESteer(t *testing.T) {
 		t.Fatalf("steer requests = %d, want at least 2", got)
 	}
 }
+
+// TestClaudeAdapterE2EIdleKillDefaultTenMinuteSoak runs the real Claude CLI
+// against the production 10-minute idle timeout. It is env-gated because a real
+// wall-clock soak is not part of the per-change suite:
+//
+//	CLAUDE_SOAK=1 go test ./agent/claude/adapter -run TestClaudeAdapterE2EIdleKillDefaultTenMinuteSoak -count=1 -timeout 20m
+func TestClaudeAdapterE2EIdleKillDefaultTenMinuteSoak(t *testing.T) {
+	if os.Getenv("CLAUDE_SOAK") != "1" {
+		t.Skip("set CLAUDE_SOAK=1 to run the real 10-minute idle-kill soak")
+	}
+	a, local, work := newRealClaudeAdapterForTools(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Minute)
+	defer cancel()
+	created, err := a.CreateSession(ctx, sessiondata.SessionCreateOptions{Dir: work, Prompt: "soak first turn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 30*time.Second, "soak first turn", func() bool {
+		snap, err := a.Activity(ctx, created.SessionID)
+		return err == nil && !snap.Live && snap.Outcome == "completed"
+	})
+	started := time.Now()
+	waitFor(t, 13*time.Minute, "production idle timeout closes the process", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.sessions[created.SessionID] == nil
+	})
+	if elapsed := time.Since(started); elapsed < 9*time.Minute {
+		t.Fatalf("idle-kill closed after %s, want the default 10m window", elapsed)
+	}
+	if _, err := a.Send(ctx, created.SessionID, sessiondata.Prompt{Text: "soak after resume", RequestID: "soak-resume"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 45*time.Second, "soak resume turn", func() bool {
+		snap, err := a.Activity(ctx, created.SessionID)
+		if err != nil || snap.Live || snap.Outcome != "completed" {
+			return false
+		}
+		page, err := a.Transcript(ctx, created.SessionID, sessiondata.Query{Limit: 50})
+		return err == nil && pageHasText(page, "assistant", "FAKE_REPLY_2")
+	})
+	if local.requestCount() != 2 {
+		t.Fatalf("soak request count = %d, want 2", local.requestCount())
+	}
+}
