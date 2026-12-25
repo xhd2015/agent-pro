@@ -766,6 +766,12 @@ func (a *Adapter) prepareTurn(sessionID, messageUUID, text string, images []sess
 		model = m
 	}
 	a.mu.Unlock()
+	if model == "" && a.settings != nil {
+		model = a.settings.get(sessionID).Model
+	}
+	if model == "" && a.modelFromTranscriptCommand(sessionID) != "" {
+		model = a.modelFromTranscriptCommand(sessionID)
+	}
 	if m := a.selectedPermission(sessionID); m != "" {
 		permissionMode = m
 	}
@@ -779,9 +785,10 @@ func (a *Adapter) ReportsTurnOutcome() bool { return true }
 
 func (a *Adapter) selectedPermission(sessionID string) string {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.sessionPermissions == nil {
-		return ""
+	m := a.sessionPermissions[strings.TrimSpace(sessionID)]
+	a.mu.Unlock()
+	if m == "" && a.settings != nil {
+		m = a.settings.get(sessionID).Permission
 	}
-	return a.sessionPermissions[strings.TrimSpace(sessionID)]
+	return m
 }

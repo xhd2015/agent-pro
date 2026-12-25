@@ -78,6 +78,16 @@ func runFakeClaude() error {
 		return err
 	}
 	workspace := os.Getenv("CLAUDE_FAKE_WORKSPACE")
+	model := "claude-sonnet-4-5"
+	permissionMode := "bypassPermissions"
+	for i := 0; i+1 < len(args); i++ {
+		switch args[i] {
+		case "--model":
+			model = args[i+1]
+		case "--permission-mode":
+			permissionMode = args[i+1]
+		}
+	}
 	transcriptPath := filepath.Join(transcriptDir, sessionID+".jsonl")
 	delay := time.Duration(0)
 	if raw := strings.TrimSpace(os.Getenv("CLAUDE_FAKE_TURN_DELAY_MS")); raw != "" {
@@ -95,6 +105,39 @@ func runFakeClaude() error {
 		if len(line) == 0 {
 			continue
 		}
+		var top struct {
+			Type      string `json:"type"`
+			RequestID string `json:"request_id"`
+			Request   struct {
+				Subtype string `json:"subtype"`
+				Model   string `json:"model"`
+				Mode    string `json:"mode"`
+			} `json:"request"`
+		}
+		if err := json.Unmarshal(line, &top); err != nil {
+			return err
+		}
+		switch top.Type {
+		case "control_request":
+			resp := map[string]any{}
+			switch top.Request.Subtype {
+			case "set_model":
+				model = top.Request.Model
+				resp["model"] = model
+			case "set_permission_mode":
+				permissionMode = top.Request.Mode
+				resp["mode"] = permissionMode
+			case "interrupt":
+				resp["still_queued"] = []any{}
+			default:
+				_ = enc.Encode(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "error", "request_id": top.RequestID, "error": "unsupported fake control"}})
+				continue
+			}
+			_ = enc.Encode(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": top.RequestID, "response": resp}})
+			continue
+		case "control_response":
+			continue
+		}
 		var in struct {
 			UUID    string          `json:"uuid"`
 			Message json.RawMessage `json:"message"`
@@ -110,7 +153,7 @@ func runFakeClaude() error {
 			"timestamp":      timestamp,
 			"cwd":            workspace,
 			"sessionId":      sessionID,
-			"permissionMode": "bypassPermissions",
+			"permissionMode": permissionMode,
 			"message":        json.RawMessage(in.Message),
 		}
 		if err := appendTranscript(transcriptPath, userRow); err != nil {
@@ -127,8 +170,8 @@ func runFakeClaude() error {
 			"type":           "system",
 			"subtype":        "init",
 			"session_id":     sessionID,
-			"model":          "claude-sonnet-4-5",
-			"permissionMode": "bypassPermissions",
+			"model":          model,
+			"permissionMode": permissionMode,
 		})
 		if delay > 0 {
 			time.Sleep(delay)
@@ -138,7 +181,7 @@ func runFakeClaude() error {
 			"id":          fmt.Sprintf("msg_fake_%d", turnNo),
 			"type":        "message",
 			"role":        "assistant",
-			"model":       "claude-sonnet-4-5",
+			"model":       model,
 			"stop_reason": "end_turn",
 			"content":     []any{map[string]any{"type": "text", "text": reply}},
 		}
@@ -148,7 +191,7 @@ func runFakeClaude() error {
 			"timestamp":      time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 			"cwd":            workspace,
 			"sessionId":      sessionID,
-			"permissionMode": "bypassPermissions",
+			"permissionMode": permissionMode,
 			"message":        assistantMessage,
 		}
 		if err := appendTranscript(transcriptPath, assistantRow); err != nil {
@@ -421,4 +464,73 @@ func TestLiveSessionCrashSettlesTurnAndResumes(t *testing.T) {
 func addDelayEnv(t *testing.T, ms int) {
 	t.Helper()
 	t.Setenv("CLAUDE_FAKE_TURN_DELAY_MS", fmt.Sprintf("%d", ms))
+}
+
+func newFakeClaudeAdapterAt(t *testing.T, configDir, work string, opts Options) *Adapter {
+	t.Helper()
+	opts.Binary = fakeClaudeWrapper(t)
+	return newTestAdapterAt(t, configDir, opts)
+}
+
+func TestRegularModelAndPermissionPersistAcrossAdapterRestart(t *testing.T) {
+	a, work, logPath := newFakeClaudeAdapter(t, Options{})
+	created := createFakeSession(t, a, work)
+	waitCompleted(t, a, created.SessionID)
+	if err := a.SetModel(context.Background(), created.SessionID, sessiondata.ModelSelection{Model: "opus"}, sessiondata.ModelOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.SetPermission(context.Background(), created.SessionID, "acceptEdits", sessiondata.PermissionOptions{}); err != nil || got != "acceptEdits" {
+		t.Fatalf("SetPermission = %q, %v", got, err)
+	}
+	_ = a.Close()
+	a2 := newFakeClaudeAdapterAt(t, a.home, work, Options{})
+	if _, err := a2.Send(context.Background(), created.SessionID, sessiondata.Prompt{Text: "after restart", RequestID: "after-restart"}); err != nil {
+		t.Fatal(err)
+	}
+	waitCompleted(t, a2, created.SessionID)
+	log := invocationLog(t, logPath)
+	lines := strings.Split(strings.TrimSpace(log), "\n")
+	last := lines[len(lines)-1]
+	if !strings.Contains(last, "--model opus") || !strings.Contains(last, "--permission-mode acceptEdits") || !strings.Contains(last, "--resume") {
+		t.Fatalf("restart did not reuse persisted settings: %q", last)
+	}
+	path, found := claudesessions.TranscriptPath(a2.home, created.SessionID)
+	if !found {
+		t.Fatal("transcript missing after restart")
+	}
+	rows, err := readRawTranscript(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := ""
+	for _, r := range rows {
+		if r["type"] == "assistant" {
+			if m, _ := r["message"].(map[string]any); m != nil {
+				model, _ = m["model"].(string)
+			}
+		}
+	}
+	if model != "opus" {
+		t.Fatalf("restart turn model = %q, want opus", model)
+	}
+}
+
+func TestRegularModelPersistsAcrossIdleKill(t *testing.T) {
+	a, work, logPath := newFakeClaudeAdapter(t, Options{IdleTimeout: 300 * time.Millisecond, IdleSweepInterval: 20 * time.Millisecond})
+	created := createFakeSession(t, a, work)
+	waitCompleted(t, a, created.SessionID)
+	if err := a.SetModel(context.Background(), created.SessionID, sessiondata.ModelSelection{Model: "opus"}, sessiondata.ModelOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "idle process closed", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.sessions[created.SessionID] == nil })
+	if _, err := a.Send(context.Background(), created.SessionID, sessiondata.Prompt{Text: "after idle", RequestID: "after-idle-model"}); err != nil {
+		t.Fatal(err)
+	}
+	waitCompleted(t, a, created.SessionID)
+	log := invocationLog(t, logPath)
+	lines := strings.Split(strings.TrimSpace(log), "\n")
+	last := lines[len(lines)-1]
+	if !strings.Contains(last, "--model opus") || !strings.Contains(last, "--resume") {
+		t.Fatalf("idle-kill resume lost model: %q", last)
+	}
 }

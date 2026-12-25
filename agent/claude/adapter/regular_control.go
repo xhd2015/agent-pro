@@ -430,6 +430,9 @@ func (a *Adapter) SetPermission(ctx context.Context, sessionID, preset string, o
 	}
 	a.sessionPermissions[strings.TrimSpace(sessionID)] = preset
 	a.mu.Unlock()
+	if a.settings != nil {
+		a.settings.set(sessionID, func(s *sessionSetting) { s.Permission = preset })
+	}
 	return preset, nil
 }
 
@@ -456,6 +459,9 @@ func (a *Adapter) SetModel(ctx context.Context, sessionID string, route sessiond
 	}
 	a.sessionModels[sessionID] = model
 	a.mu.Unlock()
+	if a.settings != nil {
+		a.settings.set(sessionID, func(s *sessionSetting) { s.Model = model })
+	}
 	return nil
 }
 
@@ -467,6 +473,12 @@ func (a *Adapter) SessionModel(ctx context.Context, sessionID string) (sessionda
 	a.mu.Lock()
 	selected := a.sessionModels[sessionID]
 	a.mu.Unlock()
+	if selected == "" && a.settings != nil {
+		selected = a.settings.get(sessionID).Model
+	}
+	if selected == "" {
+		selected = a.modelFromTranscriptCommand(sessionID)
+	}
 	if selected != "" {
 		routes.Next = &sessiondata.ModelSelection{Model: selected}
 	}

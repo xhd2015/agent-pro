@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -43,5 +44,20 @@ func TestRegularReadSideFromTranscript(t *testing.T) {
 	}
 	if rev, err := a.TranscriptRevision("regular-s1"); err != nil || rev == "" {
 		t.Fatalf("revision = %q err=%v", rev, err)
+	}
+}
+
+func TestUnsupportedRegularInterfacesAbsent(t *testing.T) {
+	a := newTestAdapter(t)
+	var anyAdapter any = a
+	for name, ok := range map[string]bool{
+		"SequenceAddresser":    func() bool { _, ok := anyAdapter.(sessionadapter.SequenceAddresser); return ok }(),
+		"PendingPromptSteerer": func() bool { _, ok := anyAdapter.(sessionadapter.PendingPromptSteerer); return ok }(),
+		"PendingPromptEditor":  func() bool { _, ok := anyAdapter.(sessionadapter.PendingPromptEditor); return ok }(),
+		"PendingPromptRemover": func() bool { _, ok := anyAdapter.(sessionadapter.PendingPromptRemover); return ok }(),
+	} {
+		if ok {
+			t.Fatalf("claude adapter should not implement %s", name)
+		}
 	}
 }

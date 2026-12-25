@@ -135,6 +135,7 @@ func (f factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
 		leases:             map[string]*lease{},
 		lastActivity:       map[string]sessiondata.ActivityState{},
 		identities:         newIdentityStore(cacheDir),
+		settings:           newSessionSettingsStore(home, cacheDir),
 		hub:                newEventHub(),
 		idleTimeout:        defaultIdleTimeout,
 		idleSweepInterval:  defaultIdleSweepInterval,
@@ -162,6 +163,7 @@ type Adapter struct {
 	sessionModels      map[string]string
 	sessionPermissions map[string]string
 	settlements        map[string]settlementRecord
+	settings           *sessionSettingsStore
 	leases             map[string]*lease
 	lastActivity       map[string]sessiondata.ActivityState
 	idleTimeout        time.Duration

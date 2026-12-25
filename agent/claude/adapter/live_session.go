@@ -52,6 +52,8 @@ type liveSession struct {
 	controls  map[string]*pendingControl
 	waiters   map[string]chan hostControlResult
 	pending   atomic.Int64
+
+	compactionActive bool
 }
 
 func (s *liveSession) alive() bool {
@@ -260,6 +262,8 @@ func (s *liveSession) handleLine(line []byte) {
 		s.handleControlRequest(line)
 	case "control_response":
 		s.handleControlResponseLine(line)
+	case "system":
+		s.handleSystemLine(line)
 	}
 }
 
@@ -421,4 +425,61 @@ func (a *Adapter) waitForIdleTurn(ctx context.Context, sessionID string) error {
 		case <-t.done:
 		}
 	}
+}
+
+func (s *liveSession) handleSystemLine(line []byte) {
+	var raw struct {
+		Type          string `json:"type"`
+		Subtype       string `json:"subtype"`
+		Status        string `json:"status"`
+		CompactResult string `json:"compact_result"`
+		UUID          string `json:"uuid"`
+	}
+	if err := json.Unmarshal(line, &raw); err != nil {
+		return
+	}
+	at := nowMs()
+	switch raw.Subtype {
+	case "status":
+		if raw.Status == "compacting" {
+			s.mu.Lock()
+			was := s.compactionActive
+			s.compactionActive = true
+			s.mu.Unlock()
+			if !was {
+				s.adapter.hub.publish(sessiondata.CompactionStartedEvent{SessionID: s.sessionID, From: s.adapter.src, TurnID: s.activeTurnID(), ItemID: raw.UUID, AtMs: at})
+			}
+			return
+		}
+		if raw.Status == "" && raw.CompactResult != "" {
+			s.finishCompaction(raw.CompactResult == "success", raw.CompactResult, raw.UUID, at)
+		}
+	case "compact_boundary":
+		s.finishCompaction(true, "", raw.UUID, at)
+	}
+}
+
+func (s *liveSession) finishCompaction(success bool, reason, itemID string, at int64) {
+	s.mu.Lock()
+	active := s.compactionActive
+	s.compactionActive = false
+	s.mu.Unlock()
+	if !active {
+		return
+	}
+	if success {
+		s.adapter.hub.publish(sessiondata.CompactionCompletedEvent{SessionID: s.sessionID, From: s.adapter.src, TurnID: s.activeTurnID(), ItemID: itemID, AtMs: at})
+	} else {
+		if reason == "" {
+			reason = "compaction failed"
+		}
+		s.adapter.hub.publish(sessiondata.CompactionFailedEvent{SessionID: s.sessionID, From: s.adapter.src, TurnID: s.activeTurnID(), ItemID: itemID, AtMs: at, Error: reason})
+	}
+}
+
+func (s *liveSession) activeTurnID() string {
+	if t := s.activeTurn(); t != nil {
+		return t.messageUUID
+	}
+	return ""
 }
