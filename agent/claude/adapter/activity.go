@@ -61,6 +61,17 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessiondata.S
 	if found {
 		snap.Kind = sessiondata.Idle
 		snap.Outcome = meta.Outcome
+		if snap.Outcome == "" {
+			// A process that died before writing any result leaves no outcome
+			// in the transcript; the settlement ledger recorded the crash for
+			// this turn, so the pane reads that instead of an empty state.
+			a.mu.Lock()
+			rec, ok := a.settlements[sessionID]
+			a.mu.Unlock()
+			if ok && rec.outcome != "" {
+				snap.Outcome = rec.outcome
+			}
+		}
 		return snap, nil
 	}
 	if lease != nil {

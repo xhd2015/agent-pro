@@ -185,6 +185,12 @@ func runFakeClaude() error {
 			"model":          model,
 			"permissionMode": permissionMode,
 		})
+		if scenario == "crash" {
+			return fmt.Errorf("fake claude crashed mid-turn")
+		}
+		if scenario == "partialline" {
+			_, _ = fmt.Fprintln(os.Stdout, `{"type":"assistant",`)
+		}
 		if scenario == "approval" || scenario == "question" {
 			requestID := fmt.Sprintf("fake-ctl-%d", turnNo)
 			request := map[string]any{"subtype": "can_use_tool"}
@@ -239,6 +245,7 @@ func runFakeClaude() error {
 			_ = enc.Encode(map[string]any{"type": "system", "subtype": "status", "status": "", "compact_result": resultText})
 			if scenario == "compaction" {
 				_ = enc.Encode(map[string]any{"type": "system", "subtype": "compact_boundary", "uuid": fmt.Sprintf("boundary-%d", turnNo), "compactMetadata": map[string]any{"trigger": "manual"}})
+				_ = enc.Encode(map[string]any{"type": "system", "subtype": "compact_boundary", "uuid": fmt.Sprintf("boundary-dup-%d", turnNo), "compactMetadata": map[string]any{"trigger": "manual"}})
 			}
 		}
 		if delay > 0 {

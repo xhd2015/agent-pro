@@ -31,6 +31,7 @@ type fakeAnthropic struct {
 	toolUseOn int
 	toolName  string
 	toolInput map[string]any
+	dropOn    int
 }
 
 func (f *fakeAnthropic) useToolOn(n int, name string, input map[string]any) {
@@ -38,6 +39,12 @@ func (f *fakeAnthropic) useToolOn(n int, name string, input map[string]any) {
 	f.toolUseOn = n
 	f.toolName = name
 	f.toolInput = input
+	f.mu.Unlock()
+}
+
+func (f *fakeAnthropic) dropNext() {
+	f.mu.Lock()
+	f.dropOn = f.count + 1
 	f.mu.Unlock()
 }
 
@@ -60,12 +67,16 @@ func (f *fakeAnthropic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.requests = append(f.requests, body)
 	block := f.blockOn == n && f.unblock != nil
 	ch := f.unblock
+	drop := f.dropOn == n
 	toolUse := f.toolUseOn == n && f.toolName != ""
 	toolName := f.toolName
 	toolInput := f.toolInput
 	f.mu.Unlock()
 	if block {
 		<-ch
+	}
+	if drop {
+		panic(http.ErrAbortHandler)
 	}
 	model, _ := body["model"].(string)
 	if model == "" {
@@ -662,5 +673,47 @@ func TestClaudeAdapterE2EIdleKillDefaultTenMinuteSoak(t *testing.T) {
 	})
 	if local.requestCount() != 2 {
 		t.Fatalf("soak request count = %d, want 2", local.requestCount())
+	}
+}
+
+// TestClaudeAdapterE2EProviderStreamDropRecovers interrupts the fake
+// provider's HTTP response before the CLI can read a complete SSE stream and
+// proves the turn settles (failed, or completed if the CLI retries) and the
+// next user turn still lands on the same session.
+func TestClaudeAdapterE2EProviderStreamDropRecovers(t *testing.T) {
+	a, local, work := newRealClaudeAdapterForTools(t)
+	local.dropNext()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	created, err := a.CreateSession(ctx, sessiondata.SessionCreateOptions{
+		Dir:    work,
+		Prompt: "provider drop first",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first sessiondata.Snapshot
+	waitFor(t, 30*time.Second, "the dropped provider turn to settle", func() bool {
+		snap, err := a.Activity(ctx, created.SessionID)
+		if err != nil || snap.Live || snap.Outcome == "" {
+			return false
+		}
+		first = snap
+		return true
+	})
+	t.Logf("first turn after provider drop: outcome=%q detail=%q", first.Outcome, first.Detail)
+	if _, err := a.Send(ctx, created.SessionID, sessiondata.Prompt{Text: "after provider drop", RequestID: "after-provider-drop"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 45*time.Second, "the turn after provider drop", func() bool {
+		snap, err := a.Activity(ctx, created.SessionID)
+		if err != nil || snap.Live || snap.Outcome != "completed" {
+			return false
+		}
+		page, err := a.Transcript(ctx, created.SessionID, sessiondata.Query{Limit: 80})
+		return err == nil && pageHasText(page, "user", "after provider drop")
+	})
+	if local.requestCount() < 2 {
+		t.Fatalf("provider requests = %d, want at least 2", local.requestCount())
 	}
 }

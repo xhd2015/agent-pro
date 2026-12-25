@@ -484,6 +484,12 @@ func (t *turn) handleExit(waitErr error, stderr string) {
 		if tail := strings.TrimSpace(stderr); tail != "" {
 			msg += ": " + tail
 		}
+		// The process can die after the prompt row was committed but before any
+		// assistant/result line accepted the turn. That is still a failed turn:
+		// settle it and tell subscribers rather than leaving the pane with no
+		// outcome and no ledger entry.
+		t.setState(sessiondata.ErrorKind, msg, false, "failed", msg)
+		t.publishSettled("failed")
 		t.accept(fmt.Errorf("%w: %s", sessiondata.ErrPromptServiceUnavailable, msg))
 		return
 	}
@@ -525,6 +531,7 @@ func (t *turn) publishSettled(outcome string) {
 		turns = meta.Turns
 		atMs = meta.LastEventAt
 	}
+	t.adapter.recordSettlement(t.sessionID, outcome, atMs)
 	t.adapter.hub.publish(sessiondata.TurnSettledEvent{
 		SessionID: t.sessionID,
 		From:      t.adapter.src,
@@ -534,5 +541,4 @@ func (t *turn) publishSettled(outcome string) {
 		Turns:     turns,
 		Verdict:   roundVerdictForOutcome(outcome),
 	})
-	t.adapter.recordSettlement(t.sessionID, outcome, atMs)
 }
