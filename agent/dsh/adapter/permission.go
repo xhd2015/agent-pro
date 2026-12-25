@@ -17,10 +17,10 @@ var (
 	_ sessionadapter.PermissionSupport = (*Adapter)(nil)
 )
 
-// SupportedPermission reports this source's permission capability. Node dsh
-// accepts a gear change while a turn runs and applies it to the remaining tool
-// calls; dsh-go answers session/busy, so its source declares no while-running
-// effect.
+// SupportedPermission reports this source's permission capability. The source
+// carries what a gear change while a turn runs does: PermissionChangeImmediate
+// applies it to the remaining tool calls and is what Node dsh and dsh-go
+// accept; the zero value refuses the write mid-turn.
 func (a *Adapter) SupportedPermission() sessionadapter.PermissionCapabilities {
 	return sessionadapter.PermissionCapabilities{
 		Read:         true,

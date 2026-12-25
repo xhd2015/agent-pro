@@ -51,10 +51,10 @@ type Source struct {
 	// source's session has a turn running: PermissionChangeImmediate applies
 	// the new gear to the remaining tool calls, PermissionChangeNextTurn
 	// applies it from the next turn, and the zero value means the runner
-	// refuses the write mid-turn. Node dsh accepts it; dsh-go answers
-	// session/busy. The caller sets it for the same reason as CompactionRules:
-	// dsh and dsh-go share one runner kind and one adapter, and only the caller
-	// knows which binary a source points at.
+	// refuses the write mid-turn. Node dsh and dsh-go both accept it. The caller
+	// sets it for the same reason as CompactionRules: dsh and dsh-go share one
+	// runner kind and one adapter, and only the caller knows which binary a
+	// source points at.
 	PermissionWhileRunning PermissionChangeEffect
 }
 
