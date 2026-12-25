@@ -25,7 +25,7 @@ import (
 )
 
 // RunnerKind is the runner kind this adapter serves.
-const RunnerKind = "claude"
+const RunnerKind = "claude-code"
 
 // defaultPermissionMode is what a Claude turn runs under when the caller named
 // no gear: non-interactive -p has no human to approve a prompt, so a mode that

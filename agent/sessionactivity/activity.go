@@ -29,7 +29,7 @@ const (
 	RunnerGrok  = "grok"
 	RunnerCodex = "codex"
 	// RunnerClaude is the Claude Code runner (stream-json subprocess).
-	RunnerClaude = "claude"
+	RunnerClaude = "claude-code"
 )
 
 // Kind is the live phase of one session. The definition lives in sessiondata.

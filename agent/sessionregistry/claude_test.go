@@ -8,7 +8,7 @@ import (
 )
 
 func TestClaudeCapabilitiesAndSessionListing(t *testing.T) {
-	caps := CapsForRunner("claude")
+	caps := CapsForRunner("claude-code")
 	if !caps.List || !caps.Live || !caps.Transcript || !caps.Send || !caps.SendImages ||
 		!caps.ModelCatalog || !caps.Create || !caps.Subscribe || !caps.ActivityEvents {
 		t.Fatalf("claude core capabilities missing: %+v", caps)
@@ -30,10 +30,10 @@ func TestClaudeCapabilitiesAndSessionListing(t *testing.T) {
 	}
 
 	reg := New(Options{
-		Sources:   []Source{{ID: "claude", Runner: "claude", Home: home}},
+		Sources:   []Source{{ID: "claude-code", Runner: "claude-code", Home: home}},
 		CacheRoot: t.TempDir(),
 	})
-	lister, ok := reg.SessionLister("claude")
+	lister, ok := reg.SessionLister("claude-code")
 	if !ok {
 		t.Fatal("claude source has no SessionLister")
 	}
@@ -47,7 +47,7 @@ func TestClaudeCapabilitiesAndSessionListing(t *testing.T) {
 	if len(items) != 1 || items[0].ID != "claude-session" || items[0].Workspace != "/work" || items[0].Title != "hello claude" {
 		t.Fatalf("items = %+v", items)
 	}
-	rows, warming, err := reg.ListWarming("claude", 10)
+	rows, warming, err := reg.ListWarming("claude-code", 10)
 	if err != nil || warming {
 		t.Fatalf("ListWarming: warming=%v err=%v", warming, err)
 	}
@@ -55,19 +55,19 @@ func TestClaudeCapabilitiesAndSessionListing(t *testing.T) {
 		t.Fatalf("ListWarming rows = %+v", rows)
 	}
 
-	recent, err := RecentSessions("claude", home, 10)
+	recent, err := RecentSessions("claude-code", home, 10)
 	if err != nil || len(recent) != 1 || recent[0].ID != "claude-session" {
 		t.Fatalf("RecentSessions = %+v err=%v", recent, err)
 	}
-	exists, err := SessionExists("claude", home, "claude-session")
+	exists, err := SessionExists("claude-code", home, "claude-session")
 	if err != nil || !exists {
 		t.Fatalf("SessionExists = %v, %v", exists, err)
 	}
-	item, ok, err := SessionItem("claude", home, "claude-session")
+	item, ok, err := SessionItem("claude-code", home, "claude-session")
 	if err != nil || !ok || item.Title != "hello claude" {
 		t.Fatalf("SessionItem = %+v ok=%v err=%v", item, ok, err)
 	}
-	if err := HomeReadable("claude", home); err != nil {
+	if err := HomeReadable("claude-code", home); err != nil {
 		t.Fatalf("HomeReadable: %v", err)
 	}
 }
