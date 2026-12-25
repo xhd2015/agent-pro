@@ -5,7 +5,7 @@ import (
 	"sort"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
-	dshsession "github.com/xhd2015/deepseek-harness-go/session"
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionformat"
 )
 
 // The gear a session runs under, folded from the same three records dsh-go
@@ -45,18 +45,18 @@ func Permission() consumers.Consumer {
 		Name: PermissionID,
 		Ver:  1,
 		Watch: []string{
-			dshsession.EventPermissionPreset,
-			dshsession.EventSandboxMode,
-			dshsession.EventApprovalPolicy,
+			sessionformat.EventPermissionPreset,
+			sessionformat.EventSandboxMode,
+			sessionformat.EventApprovalPolicy,
 		},
 		Apply: func(state *dshPermissionState, ev consumers.Event, _ consumers.Point) error {
 			event := &dshPermissionEvent{Seq: ev.Seq, Time: ev.Time, Type: ev.Type, Data: ev.Data}
 			switch ev.Type {
-			case dshsession.EventPermissionPreset:
+			case sessionformat.EventPermissionPreset:
 				state.Preset = event
-			case dshsession.EventSandboxMode:
+			case sessionformat.EventSandboxMode:
 				state.Sandbox = event
-			case dshsession.EventApprovalPolicy:
+			case sessionformat.EventApprovalPolicy:
 				state.Approval = event
 			}
 			return nil
@@ -67,16 +67,16 @@ func Permission() consumers.Consumer {
 // permissionStateOf re-folds the three records through dsh-go's rule, in the
 // order they were written. Keeping the raw rows instead of the folded result is
 // what stops this package from owning a second copy of that rule.
-func permissionStateOf(state dshPermissionState) dshsession.PermissionState {
-	events := make([]dshsession.Event, 0, 3)
+func permissionStateOf(state dshPermissionState) sessionformat.PermissionState {
+	events := make([]sessionformat.Event, 0, 3)
 	for _, event := range []*dshPermissionEvent{state.Preset, state.Sandbox, state.Approval} {
 		if event == nil {
 			continue
 		}
-		events = append(events, dshsession.Event{Type: event.Type, Seq: event.Seq, Time: event.Time, Data: event.Data})
+		events = append(events, sessionformat.Event{Type: event.Type, Seq: event.Seq, Time: event.Time, Data: event.Data})
 	}
 	sort.Slice(events, func(i, j int) bool { return events[i].Seq < events[j].Seq })
-	return dshsession.FoldPermission(events)
+	return sessionformat.FoldPermission(events)
 }
 
 // dshPermissionView is what the message pane reads.

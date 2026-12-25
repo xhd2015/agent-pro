@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionformat"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,14 +81,14 @@ func seedMemSession(t *testing.T, store *memStore, home, sourceCwd string) (sess
 }
 
 // lastEvent decodes the newest event of a stored session's log.
-func lastEvent(t *testing.T, logBytes []byte, encoding string) Event {
+func lastEvent(t *testing.T, logBytes []byte, encoding string) sessionformat.Event {
 	t.Helper()
-	plain, err := DecodeLog(logBytes, encoding)
+	plain, err := sessionformat.DecodeLog(logBytes, encoding)
 	if err != nil {
-		t.Fatalf("DecodeLog: %v", err)
+		t.Fatalf("sessionformat.DecodeLog: %v", err)
 	}
 	lines := splitLogLines(plain)
-	var event Event
+	var event sessionformat.Event
 	if err := json.Unmarshal(lines[len(lines)-1], &event); err != nil {
 		t.Fatalf("decode last event: %v", err)
 	}

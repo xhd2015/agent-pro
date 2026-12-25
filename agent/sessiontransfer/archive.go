@@ -16,6 +16,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionformat"
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionlayout"
 )
 
 // One session travels as one complete gzip-compressed tar (.tar.gz):
@@ -68,13 +71,13 @@ type Manifest struct {
 
 // HeaderValue decodes the manifest's header through the DSH header validation,
 // so an archive cannot carry a header the store would refuse.
-func (m Manifest) HeaderValue() (Header, error) {
+func (m Manifest) HeaderValue() (sessionformat.Header, error) {
 	if len(bytes.TrimSpace(m.Header)) == 0 {
-		return Header{}, fmt.Errorf("%w: manifest has no header", ErrArchiveInvalid)
+		return sessionformat.Header{}, fmt.Errorf("%w: manifest has no header", ErrArchiveInvalid)
 	}
-	header, err := DecodeHeader(m.Header)
+	header, err := sessionformat.DecodeHeader(m.Header)
 	if err != nil {
-		return Header{}, fmt.Errorf("%w: manifest header: %v", ErrArchiveInvalid, err)
+		return sessionformat.Header{}, fmt.Errorf("%w: manifest header: %v", ErrArchiveInvalid, err)
 	}
 	return header, nil
 }
@@ -236,7 +239,7 @@ func parseManifest(raw []byte) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	if NormalizeSessionID(header.ID) != NormalizeSessionID(manifest.SourceSessionID) {
+	if sessionlayout.NormalizeSessionID(header.ID) != sessionlayout.NormalizeSessionID(manifest.SourceSessionID) {
 		return Manifest{}, fmt.Errorf("%w: manifest header id %q does not match source session %q", ErrArchiveInvalid, header.ID, manifest.SourceSessionID)
 	}
 	if manifest.SourceCwd != "" && !filepath.IsAbs(manifest.SourceCwd) {

@@ -3,6 +3,7 @@ package sessiontransfer
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionformat"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,13 +89,13 @@ func TestPlanImportLogRewritesIdentityCwdAndAppendsContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second planImportLog: %v", err)
 	}
-	planPlain, err := DecodeLog(plan.log, "zstd")
+	planPlain, err := sessionformat.DecodeLog(plan.log, "zstd")
 	if err != nil {
-		t.Fatalf("DecodeLog plan: %v", err)
+		t.Fatalf("sessionformat.DecodeLog plan: %v", err)
 	}
-	againPlain, err := DecodeLog(again.log, "zstd")
+	againPlain, err := sessionformat.DecodeLog(again.log, "zstd")
 	if err != nil {
-		t.Fatalf("DecodeLog again: %v", err)
+		t.Fatalf("sessionformat.DecodeLog again: %v", err)
 	}
 	planLines := splitLogLines(planPlain)
 	againLines := splitLogLines(againPlain)
@@ -118,14 +119,14 @@ func TestPlanImportLogRewritesIdentityCwdAndAppendsContext(t *testing.T) {
 	if inspect.header.Cwd != "/tmp/proj" {
 		t.Fatalf("header cwd = %q, want the creation cwd", inspect.header.Cwd)
 	}
-	plain, err := DecodeLog(plan.log, "zstd")
+	plain, err := sessionformat.DecodeLog(plan.log, "zstd")
 	if err != nil {
-		t.Fatalf("DecodeLog: %v", err)
+		t.Fatalf("sessionformat.DecodeLog: %v", err)
 	}
 	lines := splitLogLines(plain)
-	originalPlain, err := DecodeLog(original, "zstd")
+	originalPlain, err := sessionformat.DecodeLog(original, "zstd")
 	if err != nil {
-		t.Fatalf("DecodeLog original: %v", err)
+		t.Fatalf("sessionformat.DecodeLog original: %v", err)
 	}
 	originalLines := splitLogLines(originalPlain)
 	if len(lines) != len(originalLines)+1 {
@@ -135,7 +136,7 @@ func TestPlanImportLogRewritesIdentityCwdAndAppendsContext(t *testing.T) {
 	if !bytes.Equal(lines[2], originalLines[2]) {
 		t.Fatalf("user/message changed: %s -> %s", originalLines[2], lines[2])
 	}
-	cwdEvent, err := DecodeEvent(lines[3], 2)
+	cwdEvent, err := sessionformat.DecodeEvent(lines[3], 2)
 	if err != nil {
 		t.Fatalf("decode cwd event: %v", err)
 	}
@@ -149,7 +150,7 @@ func TestPlanImportLogRewritesIdentityCwdAndAppendsContext(t *testing.T) {
 		t.Fatalf("cwd event = %+v %q", cwdEvent, cwdPayload.Cwd)
 	}
 	// The context event is last, on seq 3, dated now, with append surface op.
-	contextEvent, err := DecodeEvent(lines[4], 3)
+	contextEvent, err := sessionformat.DecodeEvent(lines[4], 3)
 	if err != nil {
 		t.Fatalf("decode context event: %v", err)
 	}
@@ -225,9 +226,9 @@ func TestPlanImportLogSameCwdIsContextFreeAndRewritesCreationCwd(t *testing.T) {
 	if inspect.id != "session-new" || inspect.header.Cwd != "/tmp/same" {
 		t.Fatalf("inspect = %+v", inspect)
 	}
-	plain, err := DecodeLog(plan.log, "none")
+	plain, err := sessionformat.DecodeLog(plan.log, "none")
 	if err != nil {
-		t.Fatalf("DecodeLog: %v", err)
+		t.Fatalf("sessionformat.DecodeLog: %v", err)
 	}
 	if got := len(splitLogLines(plain)); got != 3 {
 		t.Fatalf("lines = %d, want 3 (header + 2 events)", got)

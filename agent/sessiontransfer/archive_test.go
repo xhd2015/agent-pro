@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionformat"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,25 +18,25 @@ import (
 
 // testLog builds one DSH session log (in the requested encoding) from a header
 // and event JSON lines.
-func testLog(t *testing.T, encoding string, header Header, eventLines ...string) []byte {
+func testLog(t *testing.T, encoding string, header sessionformat.Header, eventLines ...string) []byte {
 	t.Helper()
-	headerLine, err := EncodeHeader(header)
+	headerLine, err := sessionformat.EncodeHeader(header)
 	if err != nil {
-		t.Fatalf("EncodeHeader: %v", err)
+		t.Fatalf("sessionformat.EncodeHeader: %v", err)
 	}
 	lines := make([][]byte, 0, len(eventLines))
 	for _, line := range eventLines {
 		lines = append(lines, []byte(line))
 	}
-	out, err := encodeLogLines(headerLine, lines, encoding)
+	out, err := sessionformat.EncodeLogLines(headerLine, lines, encoding)
 	if err != nil {
-		t.Fatalf("encodeLogLines: %v", err)
+		t.Fatalf("sessionformat.EncodeLogLines: %v", err)
 	}
 	return out
 }
 
-func testHeader(id, cwd string) Header {
-	return Header{Type: "session", Version: 4, ID: id, CreatedAt: 1700000000000, Cwd: cwd, IsSeeded: true}
+func testHeader(id, cwd string) sessionformat.Header {
+	return sessionformat.Header{Type: "session", Version: 4, ID: id, CreatedAt: 1700000000000, Cwd: cwd, IsSeeded: true}
 }
 
 // testEventLine renders one event line the way a session store writes it.
@@ -45,7 +46,7 @@ func testEventLine(t *testing.T, typ string, seq int64, data any) string {
 	if err != nil {
 		t.Fatalf("marshal data: %v", err)
 	}
-	line, err := json.Marshal(Event{Type: typ, Seq: seq, Time: 1700000000000 + seq, Data: raw})
+	line, err := json.Marshal(sessionformat.Event{Type: typ, Seq: seq, Time: 1700000000000 + seq, Data: raw})
 	if err != nil {
 		t.Fatalf("marshal event: %v", err)
 	}
@@ -65,9 +66,9 @@ func sampleManifest(t *testing.T) (manifest Manifest, logBytes []byte, objects [
 			"role": "tool", "content": []any{map[string]any{"type": "text", "text": "ref " + attachmentID}},
 		}}),
 	)
-	headerLine, err := EncodeHeader(header)
+	headerLine, err := sessionformat.EncodeHeader(header)
 	if err != nil {
-		t.Fatalf("EncodeHeader: %v", err)
+		t.Fatalf("sessionformat.EncodeHeader: %v", err)
 	}
 	manifest = Manifest{
 		Format:          FormatV1,

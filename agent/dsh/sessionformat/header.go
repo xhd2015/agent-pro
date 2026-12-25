@@ -1,50 +1,12 @@
-package sessiontransfer
+package sessionformat
 
 import (
-	"crypto/rand"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
-	"strings"
-	"time"
 
 	"github.com/xhd2015/dot-pkgs/go-pkgs/pathfmt"
 )
-
-// SessionPrefix starts every canonical DeepSeek Harness session id.
-const SessionPrefix = "session-"
-
-// NormalizeSessionID prefixes a bare UUID the way DSH mints ids. Ids that
-// already carry the canonical prefix are returned unchanged.
-func NormalizeSessionID(id string) string {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return ""
-	}
-	if strings.HasPrefix(id, SessionPrefix) {
-		return id
-	}
-	return SessionPrefix + id
-}
-
-// newSessionID returns a random lowercase UUID v4 string, minted the way
-// dsh-go's session package mints an id.
-func newSessionID() string {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		// crypto/rand is effectively infallible here; stay useful if it is not.
-		binary.BigEndian.PutUint64(raw[0:8], uint64(time.Now().UnixNano()))
-		binary.BigEndian.PutUint64(raw[8:16], uint64(os.Getpid()))
-	}
-	raw[6] = (raw[6] & 0x0f) | 0x40
-	raw[8] = (raw[8] & 0x3f) | 0x80
-	return fmt.Sprintf(
-		"%x-%x-%x-%x-%x",
-		raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:16],
-	)
-}
 
 // Header is the first line of a DeepSeek Harness session log: the JSON wire
 // form every reader (Node dsh, dsh-go) writes and reads.
@@ -223,19 +185,4 @@ func DecodeEvent(raw []byte, expectedSeq int64) (Event, error) {
 		return Event{}, fmt.Errorf("session: event seq must not be negative")
 	}
 	return event, nil
-}
-
-// normalizeCwd expands a leading "~" and trims surrounding space while leaving
-// an absolute path otherwise as written.
-func normalizeCwd(cwd string) string {
-	cwd = strings.TrimSpace(cwd)
-	if cwd == "" {
-		return ""
-	}
-	return pathfmt.ExpandHome(cwd)
-}
-
-// sameCwd reports whether two cwd spellings name the same directory.
-func sameCwd(a, b string) bool {
-	return filepath.Clean(normalizeCwd(a)) == filepath.Clean(normalizeCwd(b))
 }

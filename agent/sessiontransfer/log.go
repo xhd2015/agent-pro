@@ -6,20 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-)
 
-// Event types the transfer core interprets while inspecting or rewriting a DSH
-// log. Everything else is copied byte for byte.
-const (
-	eventWorkingDirectoryChange = "working-directory/change"
-	eventTurnStart              = "turn/start"
-	eventSystemMessage          = "system/message"
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionformat"
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionlayout"
 )
 
 // validateEncoding reports whether encoding names a DSH session log encoding.
 func validateEncoding(encoding string) error {
-	switch encoding {
-	case "zstd", "none":
+	switch sessionlayout.Compression(encoding) {
+	case sessionlayout.CompressionZstd, sessionlayout.CompressionNone:
 		return nil
 	}
 	return fmt.Errorf("session: unsupported encoding %q", encoding)
@@ -27,7 +22,7 @@ func validateEncoding(encoding string) error {
 
 // inspectResult is what the export side needs to know about a source log.
 type inspectResult struct {
-	header        Header
+	header        sessionformat.Header
 	id            string
 	cwd           string
 	lastSeq       int64
@@ -42,7 +37,7 @@ func inspectLog(logBytes []byte, encoding string) (inspectResult, error) {
 	if err := validateEncoding(encoding); err != nil {
 		return inspectResult{}, err
 	}
-	plain, err := DecodeLog(logBytes, encoding)
+	plain, err := sessionformat.DecodeLog(logBytes, encoding)
 	if err != nil {
 		return inspectResult{}, err
 	}
@@ -50,26 +45,26 @@ func inspectLog(logBytes []byte, encoding string) (inspectResult, error) {
 	if len(lines) == 0 {
 		return inspectResult{}, errors.New("session: empty session log")
 	}
-	header, err := DecodeHeader(lines[0])
+	header, err := sessionformat.DecodeHeader(lines[0])
 	if err != nil {
 		return inspectResult{}, err
 	}
 	result := inspectResult{
 		header:  header,
-		id:      NormalizeSessionID(header.ID),
+		id:      sessionlayout.NormalizeSessionID(header.ID),
 		cwd:     header.Cwd,
 		lastSeq: -1,
 	}
 	eventData := make([][]byte, 0, len(lines)-1)
 	next := int64(0)
 	for index := 1; index < len(lines); index++ {
-		event, err := DecodeEvent(lines[index], next)
+		event, err := sessionformat.DecodeEvent(lines[index], next)
 		if err != nil {
 			return inspectResult{}, err
 		}
 		next++
 		result.lastSeq = event.Seq
-		if event.Type == eventWorkingDirectoryChange {
+		if event.Type == sessionformat.EventWorkingDirectoryChange {
 			var payload struct {
 				Cwd string `json:"cwd"`
 			}
@@ -108,7 +103,7 @@ func rewriteCwdEventLine(line []byte, sourceCwd, newCwd string) []byte {
 		return line
 	}
 	var typ string
-	if err := json.Unmarshal(envelope["type"], &typ); err != nil || typ != eventWorkingDirectoryChange {
+	if err := json.Unmarshal(envelope["type"], &typ); err != nil || typ != sessionformat.EventWorkingDirectoryChange {
 		return line
 	}
 	var data map[string]json.RawMessage
@@ -119,7 +114,7 @@ func rewriteCwdEventLine(line []byte, sourceCwd, newCwd string) []byte {
 	if err := json.Unmarshal(data["cwd"], &cwd); err != nil || cwd == "" {
 		return line
 	}
-	if !sameCwd(cwd, sourceCwd) || sameCwd(cwd, newCwd) {
+	if !sessionlayout.SameCwd(cwd, sourceCwd) || sessionlayout.SameCwd(cwd, newCwd) {
 		return line
 	}
 	enc, err := json.Marshal(newCwd)
@@ -148,7 +143,7 @@ func contextEventLine(seq, nowMillis int64, note string, turn int) ([]byte, erro
 		"step": 1,
 		"message": map[string]any{
 			"role": "system",
-			"id":   newSessionID(),
+			"id":   sessionlayout.NewID(),
 			"content": []any{
 				map[string]any{"type": "text", "text": note},
 			},
@@ -158,12 +153,12 @@ func contextEventLine(seq, nowMillis int64, note string, turn int) ([]byte, erro
 	if err != nil {
 		return nil, fmt.Errorf("session: encode context message: %w", err)
 	}
-	event := Event{
-		Type:      eventSystemMessage,
+	event := sessionformat.Event{
+		Type:      sessionformat.EventSystemMessage,
 		Seq:       seq,
 		Time:      nowMillis,
 		Data:      data,
-		SurfaceOp: SplitSurface,
+		SurfaceOp: sessionformat.SplitSurface,
 	}
 	line, err := json.Marshal(event)
 	if err != nil {
@@ -198,15 +193,15 @@ func planImportLog(logBytes []byte, encoding, sourceCwd, newID, newCwd string, n
 	if err := validateEncoding(encoding); err != nil {
 		return importPlan{}, err
 	}
-	newID = NormalizeSessionID(newID)
+	newID = sessionlayout.NormalizeSessionID(newID)
 	if newID == "" {
 		return importPlan{}, errors.New("session: new session id is required")
 	}
-	newCwd = normalizeCwd(newCwd)
+	newCwd = sessionlayout.NormalizeCwd(newCwd)
 	if newCwd == "" || !filepath.IsAbs(newCwd) {
 		return importPlan{}, fmt.Errorf("%w: %q", ErrCwdInvalid, newCwd)
 	}
-	plain, err := DecodeLog(logBytes, encoding)
+	plain, err := sessionformat.DecodeLog(logBytes, encoding)
 	if err != nil {
 		return importPlan{}, err
 	}
@@ -214,23 +209,23 @@ func planImportLog(logBytes []byte, encoding, sourceCwd, newID, newCwd string, n
 	if len(lines) == 0 {
 		return importPlan{}, errors.New("session: empty session log")
 	}
-	header, err := DecodeHeader(lines[0])
+	header, err := sessionformat.DecodeHeader(lines[0])
 	if err != nil {
 		return importPlan{}, err
 	}
-	resolvedSource := normalizeCwd(sourceCwd)
+	resolvedSource := sessionlayout.NormalizeCwd(sourceCwd)
 	if resolvedSource == "" {
-		resolvedSource = normalizeCwd(header.Cwd)
+		resolvedSource = sessionlayout.NormalizeCwd(header.Cwd)
 	}
-	changed := !sameCwd(resolvedSource, newCwd)
+	changed := !sessionlayout.SameCwd(resolvedSource, newCwd)
 	// The header's cwd is the creation directory; rewrite it only when it is
 	// the source cwd. A session that moved after creation keeps its creation
 	// directory as history, while its newest cwd event carries the target cwd.
-	if sameCwd(header.Cwd, resolvedSource) || (header.Cwd == "" && resolvedSource == "") {
+	if sessionlayout.SameCwd(header.Cwd, resolvedSource) || (header.Cwd == "" && resolvedSource == "") {
 		header.Cwd = newCwd
 	}
 	header.ID = newID
-	encodedHeader, err := EncodeHeader(header)
+	encodedHeader, err := sessionformat.EncodeHeader(header)
 	if err != nil {
 		return importPlan{}, err
 	}
@@ -252,7 +247,7 @@ func planImportLog(logBytes []byte, encoding, sourceCwd, newID, newCwd string, n
 			continue
 		}
 		lastSeq = fields.Seq
-		if fields.Type == eventTurnStart {
+		if fields.Type == sessionformat.EventTurnStart {
 			var payload struct {
 				Turn int `json:"turn"`
 			}
@@ -269,7 +264,7 @@ func planImportLog(logBytes []byte, encoding, sourceCwd, newID, newCwd string, n
 		eventLines = append(eventLines, eventLine)
 		lastSeq++
 	}
-	encoded, err := encodeLogLines(encodedHeader, eventLines, encoding)
+	encoded, err := sessionformat.EncodeLogLines(encodedHeader, eventLines, encoding)
 	if err != nil {
 		return importPlan{}, err
 	}
@@ -279,50 +274,6 @@ func planImportLog(logBytes []byte, encoding, sourceCwd, newID, newCwd string, n
 		cwdChanged: changed,
 		lastSeq:    lastSeq,
 	}, nil
-}
-
-// encodeLogLines re-encodes a rewritten log with its original encoding: the
-// header alone in the first zstd frame and later frames carrying cut batches of
-// at most 256 KiB plaintext, or plain jsonl.
-func encodeLogLines(headerLine []byte, eventLines [][]byte, encoding string) ([]byte, error) {
-	if encoding != "zstd" && encoding != "none" {
-		return nil, fmt.Errorf("session: unsupported encoding %q", encoding)
-	}
-	var out bytes.Buffer
-	if encoding == "zstd" {
-		encoder, err := NewFrameEncoder()
-		if err != nil {
-			return nil, err
-		}
-		defer encoder.Close()
-		// Header alone in the first frame, matching the store's own layout.
-		out.Write(encoder.CompressFrame(append(append([]byte(nil), headerLine...), '\n')))
-		const maxFramePlain = 256 << 10
-		var batch bytes.Buffer
-		flush := func() {
-			if batch.Len() == 0 {
-				return
-			}
-			out.Write(encoder.CompressFrame(batch.Bytes()))
-			batch.Reset()
-		}
-		for _, line := range eventLines {
-			batch.Write(line)
-			batch.WriteByte('\n')
-			if batch.Len() >= maxFramePlain {
-				flush()
-			}
-		}
-		flush()
-		return out.Bytes(), nil
-	}
-	out.Write(headerLine)
-	out.WriteByte('\n')
-	for _, line := range eventLines {
-		out.Write(line)
-		out.WriteByte('\n')
-	}
-	return out.Bytes(), nil
 }
 
 // contextMessage is the cwd-change note injected on import.

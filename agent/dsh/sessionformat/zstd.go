@@ -1,4 +1,4 @@
-package sessiontransfer
+package sessionformat
 
 import (
 	"bytes"
@@ -192,6 +192,50 @@ func DecodeLog(raw []byte, encoding string) ([]byte, error) {
 			return nil, err
 		}
 		out.Write(plain)
+	}
+	return out.Bytes(), nil
+}
+
+// EncodeLogLines encodes a rewritten log: the header line alone in the first
+// zstd frame and later frames carrying cut batches of at most 256 KiB plaintext,
+// or plain jsonl lines. encoding is "zstd" or "none".
+func EncodeLogLines(headerLine []byte, eventLines [][]byte, encoding string) ([]byte, error) {
+	if encoding != "zstd" && encoding != "none" {
+		return nil, fmt.Errorf("session: unsupported encoding %q", encoding)
+	}
+	var out bytes.Buffer
+	if encoding == "zstd" {
+		encoder, err := NewFrameEncoder()
+		if err != nil {
+			return nil, err
+		}
+		defer encoder.Close()
+		// Header alone in the first frame, matching the store's own layout.
+		out.Write(encoder.CompressFrame(append(append([]byte(nil), headerLine...), '\n')))
+		const maxFramePlain = 256 << 10
+		var batch bytes.Buffer
+		flush := func() {
+			if batch.Len() == 0 {
+				return
+			}
+			out.Write(encoder.CompressFrame(batch.Bytes()))
+			batch.Reset()
+		}
+		for _, line := range eventLines {
+			batch.Write(line)
+			batch.WriteByte('\n')
+			if batch.Len() >= maxFramePlain {
+				flush()
+			}
+		}
+		flush()
+		return out.Bytes(), nil
+	}
+	out.Write(headerLine)
+	out.WriteByte('\n')
+	for _, line := range eventLines {
+		out.Write(line)
+		out.WriteByte('\n')
 	}
 	return out.Bytes(), nil
 }

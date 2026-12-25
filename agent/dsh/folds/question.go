@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	dshsession "github.com/xhd2015/deepseek-harness-go/session"
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionformat"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
@@ -93,12 +93,12 @@ func QuestionLog() consumers.Consumer {
 		// asks it to be. The version bump is the rebuild.
 		Ver: 2,
 		Watch: []string{
-			dshsession.EventQuestionInterrupted,
-			dshsession.EventApprovalAsked,
-			dshsession.EventApprovalDecided,
-			dshsession.EventCompactionEnd,
+			sessionformat.EventQuestionInterrupted,
+			sessionformat.EventApprovalAsked,
+			sessionformat.EventApprovalDecided,
+			sessionformat.EventCompactionEnd,
 			// A tool call is watched only to date the approval that governs it.
-			dshsession.EventToolCall,
+			sessionformat.EventToolCall,
 		},
 		Init: func(state *questionLogState) {
 			state.Interrupted = map[string]string{}
@@ -109,7 +109,7 @@ func QuestionLog() consumers.Consumer {
 
 func foldQuestionLog(state *questionLogState, ev consumers.Event, point consumers.Point) error {
 	switch ev.Type {
-	case dshsession.EventQuestionInterrupted:
+	case sessionformat.EventQuestionInterrupted:
 		var payload struct {
 			CallID string `json:"callId"`
 			Cause  string `json:"cause"`
@@ -127,7 +127,7 @@ func foldQuestionLog(state *questionLogState, ev consumers.Event, point consumer
 			state.Interrupted = map[string]string{}
 		}
 		state.Interrupted[payload.CallID] = cause
-	case dshsession.EventToolCall:
+	case sessionformat.EventToolCall:
 		var payload struct {
 			CallID string `json:"callId"`
 		}
@@ -138,7 +138,7 @@ func foldQuestionLog(state *questionLogState, ev consumers.Event, point consumer
 			state.ToolCallSeq = map[string]int64{}
 		}
 		state.ToolCallSeq[payload.CallID] = point.Seq
-	case dshsession.EventApprovalAsked:
+	case sessionformat.EventApprovalAsked:
 		var payload struct {
 			ID               string `json:"id"`
 			ToolName         string `json:"toolName"`
@@ -166,7 +166,7 @@ func foldQuestionLog(state *questionLogState, ev consumers.Event, point consumer
 			EffectiveSandbox: payload.EffectiveSandbox,
 			Command:          payload.Command,
 		})
-	case dshsession.EventApprovalDecided:
+	case sessionformat.EventApprovalDecided:
 		var payload struct {
 			ID      string `json:"id"`
 			Outcome string `json:"outcome"`
@@ -177,7 +177,7 @@ func foldQuestionLog(state *questionLogState, ev consumers.Event, point consumer
 		if at := questionLogApprovalAt(state.Approvals, payload.ID); at >= 0 {
 			state.Approvals[at].Outcome = payload.Outcome
 		}
-	case dshsession.EventCompactionEnd:
+	case sessionformat.EventCompactionEnd:
 		var payload struct {
 			Error string `json:"error"`
 			// RawResponse is what the provider actually sent, when the attempt

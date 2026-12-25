@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	dshsession "github.com/xhd2015/deepseek-harness-go/session"
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionformat"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
@@ -47,7 +47,7 @@ func foldQuestion(t *testing.T, events ...consumers.Event) questionLogState {
 // A recorded interruption reaches the lookup the card reads, with the cause the
 // log wrote rather than a word this build picked.
 func TestQuestionLogFoldsAnInterruptionWithItsCause(t *testing.T) {
-	state := foldQuestion(t, questionEvent(t, dshsession.EventQuestionInterrupted, 10,
+	state := foldQuestion(t, questionEvent(t, sessionformat.EventQuestionInterrupted, 10,
 		map[string]any{"callId": "call-ask", "cause": "steer"}))
 	if got := state.Interrupted["call-ask"]; got != "steer" {
 		t.Fatalf("cause = %q, want steer", got)
@@ -57,7 +57,7 @@ func TestQuestionLogFoldsAnInterruptionWithItsCause(t *testing.T) {
 // A row written before the event carried `cause` still names the one thing an
 // interruption has ever meant.
 func TestQuestionLogDefaultsTheCauseForAnOlderRow(t *testing.T) {
-	state := foldQuestion(t, questionEvent(t, dshsession.EventQuestionInterrupted, 10,
+	state := foldQuestion(t, questionEvent(t, sessionformat.EventQuestionInterrupted, 10,
 		map[string]any{"callId": "call-old"}))
 	if got := state.Interrupted["call-old"]; got != "steer" {
 		t.Fatalf("cause = %q, want the default", got)
@@ -77,7 +77,7 @@ func TestQuestionLogLeavesAnOrdinaryAskAlone(t *testing.T) {
 // The two approval events join on the approval id, and the outcome arrives second.
 func TestQuestionLogJoinsApprovalAskedAndDecided(t *testing.T) {
 	state := foldQuestion(t,
-		questionEvent(t, dshsession.EventApprovalAsked, 10, map[string]any{
+		questionEvent(t, sessionformat.EventApprovalAsked, 10, map[string]any{
 			"id": "approval-1", "toolName": "bash", "callId": "call-b",
 			"reason": "wider access", "requestedSandbox": "danger-full-access",
 			"effectiveSandbox": "workspace-write", "command": "npm run build",
@@ -96,8 +96,8 @@ func TestQuestionLogJoinsApprovalAskedAndDecided(t *testing.T) {
 	}
 
 	state = foldQuestion(t,
-		questionEvent(t, dshsession.EventApprovalAsked, 10, map[string]any{"id": "approval-1", "toolName": "bash"}),
-		questionEvent(t, dshsession.EventApprovalDecided, 20, map[string]any{"id": "approval-1", "outcome": "interrupted"}),
+		questionEvent(t, sessionformat.EventApprovalAsked, 10, map[string]any{"id": "approval-1", "toolName": "bash"}),
+		questionEvent(t, sessionformat.EventApprovalDecided, 20, map[string]any{"id": "approval-1", "outcome": "interrupted"}),
 	)
 	if len(state.Approvals) != 1 {
 		t.Fatalf("a decision created a second record: %d", len(state.Approvals))
@@ -109,7 +109,7 @@ func TestQuestionLogJoinsApprovalAskedAndDecided(t *testing.T) {
 
 // A duplicate asked row is one card, not two.
 func TestQuestionLogKeepsOneRecordPerApproval(t *testing.T) {
-	asked := questionEvent(t, dshsession.EventApprovalAsked, 10,
+	asked := questionEvent(t, sessionformat.EventApprovalAsked, 10,
 		map[string]any{"id": "approval-1", "toolName": "bash"})
 	state := foldQuestion(t, asked, asked)
 	if len(state.Approvals) != 1 {
@@ -120,7 +120,7 @@ func TestQuestionLogKeepsOneRecordPerApproval(t *testing.T) {
 // A decision for an approval whose question was never seen changes nothing: a
 // decided row without its content cannot be drawn honestly.
 func TestQuestionLogIgnoresADecisionWithoutItsQuestion(t *testing.T) {
-	state := foldQuestion(t, questionEvent(t, dshsession.EventApprovalDecided, 10,
+	state := foldQuestion(t, questionEvent(t, sessionformat.EventApprovalDecided, 10,
 		map[string]any{"id": "missing", "outcome": "interrupted"}))
 	if len(state.Approvals) != 0 {
 		t.Fatalf("approvals = %d, want 0", len(state.Approvals))
@@ -131,10 +131,10 @@ func TestQuestionLogIgnoresADecisionWithoutItsQuestion(t *testing.T) {
 // cards whose wait already ended, and those are exactly the ones a live list drops.
 func TestQuestionLogKeepsEveryApprovalAfterItsDecision(t *testing.T) {
 	state := foldQuestion(t,
-		questionEvent(t, dshsession.EventApprovalAsked, 10, map[string]any{"id": "a-1", "toolName": "bash"}),
-		questionEvent(t, dshsession.EventApprovalAsked, 11, map[string]any{"id": "a-2", "toolName": "edit"}),
-		questionEvent(t, dshsession.EventApprovalDecided, 20, map[string]any{"id": "a-1", "outcome": "approved"}),
-		questionEvent(t, dshsession.EventApprovalDecided, 21, map[string]any{"id": "a-2", "outcome": "interrupted"}),
+		questionEvent(t, sessionformat.EventApprovalAsked, 10, map[string]any{"id": "a-1", "toolName": "bash"}),
+		questionEvent(t, sessionformat.EventApprovalAsked, 11, map[string]any{"id": "a-2", "toolName": "edit"}),
+		questionEvent(t, sessionformat.EventApprovalDecided, 20, map[string]any{"id": "a-1", "outcome": "approved"}),
+		questionEvent(t, sessionformat.EventApprovalDecided, 21, map[string]any{"id": "a-2", "outcome": "interrupted"}),
 	)
 	if len(state.Approvals) != 2 {
 		t.Fatalf("approvals = %d, want both, decided or not", len(state.Approvals))
@@ -147,7 +147,7 @@ func TestQuestionLogKeepsEveryApprovalAfterItsDecision(t *testing.T) {
 // A failed compaction is readable without scanning for the newest compaction/end,
 // and the reason survives beside the flag.
 func TestQuestionLogFoldsAFailedCompaction(t *testing.T) {
-	state := foldQuestion(t, questionEvent(t, dshsession.EventCompactionEnd, 30, map[string]any{
+	state := foldQuestion(t, questionEvent(t, sessionformat.EventCompactionEnd, 30, map[string]any{
 		"compactionId": "c-1", "error": "summarizer call failed on gpt-6.2-sol (PI_AI_ERROR)",
 	}))
 	if state.Compaction == nil || !state.Compaction.Failed {
@@ -165,8 +165,8 @@ func TestQuestionLogFoldsAFailedCompaction(t *testing.T) {
 // succeeded.
 func TestQuestionLogKeepsOnlyTheNewestCompaction(t *testing.T) {
 	state := foldQuestion(t,
-		questionEvent(t, dshsession.EventCompactionEnd, 30, map[string]any{"compactionId": "c-1", "error": "failed"}),
-		questionEvent(t, dshsession.EventCompactionEnd, 40, map[string]any{"compactionId": "c-2"}),
+		questionEvent(t, sessionformat.EventCompactionEnd, 30, map[string]any{"compactionId": "c-1", "error": "failed"}),
+		questionEvent(t, sessionformat.EventCompactionEnd, 40, map[string]any{"compactionId": "c-2"}),
 	)
 	if state.Compaction == nil || state.Compaction.Failed {
 		t.Fatalf("compaction = %+v, want the later success", state.Compaction)
@@ -245,10 +245,10 @@ func foldQuestionAt(t *testing.T, at []consumers.Point, events ...consumers.Even
 func TestQuestionLogRecordsWhereAnApprovalWasAsked(t *testing.T) {
 	state := foldQuestionAt(t,
 		[]consumers.Point{{Seq: 9}, {Seq: 10}, {Seq: 39}, {Seq: 40}},
-		questionEvent(t, dshsession.EventToolCall, 1, map[string]any{"callId": "call-1"}),
-		questionEvent(t, dshsession.EventApprovalAsked, 1, map[string]any{"id": "approval-1", "toolName": "bash", "callId": "call-1"}),
-		questionEvent(t, dshsession.EventToolCall, 2, map[string]any{"callId": "call-2"}),
-		questionEvent(t, dshsession.EventApprovalAsked, 2, map[string]any{"id": "approval-2", "toolName": "bash", "callId": "call-2"}),
+		questionEvent(t, sessionformat.EventToolCall, 1, map[string]any{"callId": "call-1"}),
+		questionEvent(t, sessionformat.EventApprovalAsked, 1, map[string]any{"id": "approval-1", "toolName": "bash", "callId": "call-1"}),
+		questionEvent(t, sessionformat.EventToolCall, 2, map[string]any{"callId": "call-2"}),
+		questionEvent(t, sessionformat.EventApprovalAsked, 2, map[string]any{"id": "approval-2", "toolName": "bash", "callId": "call-2"}),
 	)
 	if len(state.Approvals) != 2 {
 		t.Fatalf("folded %d approvals, want 2", len(state.Approvals))
@@ -265,8 +265,8 @@ func TestQuestionLogRecordsWhereAnApprovalWasAsked(t *testing.T) {
 func TestQuestionLogOfCarriesTheAnchor(t *testing.T) {
 	state := foldQuestionAt(t,
 		[]consumers.Point{{Seq: 1533}, {Seq: 1534}},
-		questionEvent(t, dshsession.EventToolCall, 1, map[string]any{"callId": "call-1"}),
-		questionEvent(t, dshsession.EventApprovalAsked, 1, map[string]any{"id": "approval-1", "callId": "call-1"}),
+		questionEvent(t, sessionformat.EventToolCall, 1, map[string]any{"callId": "call-1"}),
+		questionEvent(t, sessionformat.EventApprovalAsked, 1, map[string]any{"id": "approval-1", "callId": "call-1"}),
 	)
 	raw, err := json.Marshal(state)
 	if err != nil {
@@ -288,7 +288,7 @@ func TestQuestionLogOfCarriesTheAnchor(t *testing.T) {
 // transcript started.
 func TestQuestionLogWithoutAPositionRecordsNoAnchor(t *testing.T) {
 	state := foldQuestionAt(t, nil,
-		questionEvent(t, dshsession.EventApprovalAsked, 1, map[string]any{"id": "approval-1", "callId": "unknown"}),
+		questionEvent(t, sessionformat.EventApprovalAsked, 1, map[string]any{"id": "approval-1", "callId": "unknown"}),
 	)
 	if got := state.Approvals[0].Anchor; got != "" {
 		t.Fatalf("anchor = %q, want empty", got)

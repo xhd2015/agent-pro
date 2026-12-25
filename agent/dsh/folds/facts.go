@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	dshsession "github.com/xhd2015/deepseek-harness-go/session"
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionformat"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
@@ -148,7 +148,7 @@ func permissionFactsOf(snap sessiondata.FoldSnapshot) *sessiondata.PermissionFac
 		Approval: folded.Approval,
 		Recorded: folded.Recorded,
 	}
-	for _, preset := range dshsession.PermissionPresets() {
+	for _, preset := range sessionformat.PermissionPresets() {
 		out.Options = append(out.Options, sessiondata.PermissionOption{
 			Value:       preset.Name,
 			Name:        preset.Name,

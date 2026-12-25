@@ -10,6 +10,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionformat"
+	"github.com/xhd2015/agent-pro/agent/dsh/sessionlayout"
 )
 
 // Store is one DSH home's session storage, as the transfer core needs it.
@@ -83,7 +86,7 @@ func Export(ctx context.Context, store Store, home string, req ExportRequest) (E
 	if err != nil {
 		return ExportSummary{}, err
 	}
-	headerLine, err := EncodeHeader(inspect.header)
+	headerLine, err := sessionformat.EncodeHeader(inspect.header)
 	if err != nil {
 		return ExportSummary{}, fmt.Errorf("sessiontransfer: encode header: %w", err)
 	}
@@ -259,13 +262,13 @@ func Import(ctx context.Context, store Store, home string, req ImportRequest) (I
 	}
 	newID := ""
 	if pinned := strings.TrimSpace(req.SessionID); pinned != "" {
-		newID = NormalizeSessionID(pinned)
+		newID = sessionlayout.NormalizeSessionID(pinned)
 		if newID == "" {
 			return ImportResult{}, fmt.Errorf("%w: sessionId is not a valid session id", ErrInvalidRequest)
 		}
 	}
 	if newID == "" {
-		newID = NormalizeSessionID(newSessionID())
+		newID = sessionlayout.NormalizeSessionID(sessionlayout.NewID())
 	}
 	plan, err := planImportLog(archive.Log, encoding, sourceCwd, newID, cwd, time.Now().UnixMilli())
 	if err != nil {
@@ -343,7 +346,7 @@ func Delete(ctx context.Context, store Store, req DeleteRequest) (DeleteResult, 
 	if id == "" {
 		return DeleteResult{}, fmt.Errorf("%w: sessionId is required", ErrInvalidRequest)
 	}
-	normalized := NormalizeSessionID(id)
+	normalized := sessionlayout.NormalizeSessionID(id)
 	deleted, err := store.DeleteSession(ctx, normalized)
 	if err != nil {
 		return DeleteResult{}, err
