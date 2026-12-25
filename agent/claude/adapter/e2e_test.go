@@ -23,11 +23,22 @@ import (
 // records every request and replies with FAKE_REPLY_<n>, proving a Claude Code
 // run without contacting Anthropic or spending a token.
 type fakeAnthropic struct {
-	mu       sync.Mutex
-	requests []map[string]any
-	count    int
-	blockOn  int
-	unblock  chan struct{}
+	mu        sync.Mutex
+	requests  []map[string]any
+	count     int
+	blockOn   int
+	unblock   chan struct{}
+	toolUseOn int
+	toolName  string
+	toolInput map[string]any
+}
+
+func (f *fakeAnthropic) useToolOn(n int, name string, input map[string]any) {
+	f.mu.Lock()
+	f.toolUseOn = n
+	f.toolName = name
+	f.toolInput = input
+	f.mu.Unlock()
 }
 
 func (f *fakeAnthropic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +60,9 @@ func (f *fakeAnthropic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.requests = append(f.requests, body)
 	block := f.blockOn == n && f.unblock != nil
 	ch := f.unblock
+	toolUse := f.toolUseOn == n && f.toolName != ""
+	toolName := f.toolName
+	toolInput := f.toolInput
 	f.mu.Unlock()
 	if block {
 		<-ch
@@ -74,6 +88,15 @@ func (f *fakeAnthropic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"content": []any{}, "stop_reason": nil, "stop_sequence": nil,
 		"usage": map[string]any{"input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 1},
 	}})
+	if toolUse {
+		partial, _ := json.Marshal(toolInput)
+		send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_fake_%d", n), "name": toolName, "input": map[string]any{}}})
+		send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(partial)}})
+		send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+		send("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "tool_use", "stop_sequence": nil}, "usage": map[string]any{"output_tokens": 5}})
+		send("message_stop", map[string]any{"type": "message_stop"})
+		return
+	}
 	send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
 	send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": reply}})
 	send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
@@ -425,10 +448,20 @@ func TestClaudeAdapterE2EIdleKillResumes(t *testing.T) {
 		snap, err := a.Activity(ctx, created.SessionID)
 		return err == nil && !snap.Live && snap.Outcome == "completed"
 	})
+	if err := a.SetModel(ctx, created.SessionID, sessiondata.ModelSelection{Model: "opus"}, sessiondata.ModelOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, 15*time.Second, "idle live process to close", func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return a.sessions[created.SessionID] == nil
+	})
+	_ = a.Close()
+	a = newTestAdapterAt(t, configDir, Options{
+		Binary:            claudePath,
+		CacheDir:          cacheDir,
+		IdleTimeout:       500 * time.Millisecond,
+		IdleSweepInterval: 50 * time.Millisecond,
 	})
 	if _, err := a.Send(ctx, created.SessionID, sessiondata.Prompt{Text: "second idle question", RequestID: "idle-resume"}); err != nil {
 		t.Fatal(err)
@@ -443,5 +476,146 @@ func TestClaudeAdapterE2EIdleKillResumes(t *testing.T) {
 	})
 	if got := local.requestCount(); got != 2 {
 		t.Fatalf("idle resume request count = %d, want 2", got)
+	}
+	if body := local.requestJSON(1); !strings.Contains(body, "opus") {
+		t.Fatalf("idle restart request did not use persisted opus model: %s", body)
+	}
+}
+
+func newRealClaudeAdapterForTools(t *testing.T) (*Adapter, *fakeAnthropic, string) {
+	t.Helper()
+	claudePath, err := exec.LookPath("claude")
+	if err != nil {
+		t.Skip("claude binary is not installed")
+	}
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	configDir := filepath.Join(tmp, "claude-config")
+	work := filepath.Join(tmp, "work")
+	cacheDir := filepath.Join(tmp, "cache")
+	for _, dir := range []string{home, configDir, work} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	local := &fakeAnthropic{}
+	srv := httptest.NewServer(local)
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "xdg-cache"))
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
+	t.Setenv("ANTHROPIC_API_KEY", "fake-key")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	t.Setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+	t.Setenv("DISABLE_TELEMETRY", "1")
+	t.Setenv("DISABLE_ERROR_REPORTING", "1")
+	t.Setenv("DISABLE_AUTOUPDATER", "1")
+	a := newTestAdapterAt(t, configDir, Options{Binary: claudePath, CacheDir: cacheDir})
+	return a, local, work
+}
+
+func TestClaudeAdapterE2EApprovalAndQuestion(t *testing.T) {
+	t.Run("approval-allow", func(t *testing.T) {
+		a, local, work := newRealClaudeAdapterForTools(t)
+		file := filepath.Join(work, "approved.txt")
+		local.useToolOn(1, "Write", map[string]any{"file_path": file, "content": "approved content"})
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		created, err := a.CreateSession(ctx, sessiondata.SessionCreateOptions{Dir: work, Prompt: "write the approved file", PermissionPreset: "default"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, 30*time.Second, "pending approval", func() bool {
+			list, err := a.Approvals(ctx, created.SessionID)
+			return err == nil && len(list) == 1 && list[0].State == sessiondata.ApprovalOpen
+		})
+		list, _ := a.Approvals(ctx, created.SessionID)
+		if _, err := a.AnswerApproval(ctx, created.SessionID, list[0].ID, sessiondata.ApprovalDecision{Outcome: sessiondata.ApprovalAllowedOnce}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, 30*time.Second, "approved tool result turn", func() bool {
+			snap, err := a.Activity(ctx, created.SessionID)
+			if err != nil || snap.Live || snap.Outcome != "completed" {
+				return false
+			}
+			page, err := a.Transcript(ctx, created.SessionID, sessiondata.Query{Limit: 50})
+			return err == nil && pageHasText(page, "assistant", "FAKE_REPLY_2")
+		})
+		raw, err := os.ReadFile(file)
+		if err != nil || string(raw) != "approved content" {
+			t.Fatalf("approved file = %q err=%v", raw, err)
+		}
+	})
+
+	t.Run("question-answer", func(t *testing.T) {
+		a, local, _ := newRealClaudeAdapterForTools(t)
+		local.useToolOn(1, "AskUserQuestion", map[string]any{"questions": []any{
+			map[string]any{"question": "Pick one?", "header": "Pick", "multiSelect": false, "options": []any{
+				map[string]any{"label": "A", "description": "first"},
+				map[string]any{"label": "B", "description": "second"},
+			}},
+		}})
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		created, err := a.CreateSession(ctx, sessiondata.SessionCreateOptions{Dir: filepath.Dir(filepath.Join(t.TempDir(), "work")), Prompt: "ask me a question", PermissionPreset: "default"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, 30*time.Second, "pending question", func() bool {
+			list, err := a.Questions(ctx, created.SessionID)
+			return err == nil && len(list) == 1 && len(list[0].Questions) == 1
+		})
+		list, _ := a.Questions(ctx, created.SessionID)
+		outcome, err := a.AnswerQuestion(ctx, created.SessionID, list[0].CallID, []sessiondata.AskAnswer{{ID: list[0].Questions[0].ID, Selected: []string{"A"}}})
+		if err != nil || outcome.Kind != sessiondata.QuestionOutcomeConfirmed {
+			t.Fatalf("question outcome = %+v err=%v", outcome, err)
+		}
+		waitFor(t, 30*time.Second, "answered question turn", func() bool {
+			snap, err := a.Activity(ctx, created.SessionID)
+			if err != nil || snap.Live || snap.Outcome != "completed" {
+				return false
+			}
+			page, err := a.Transcript(ctx, created.SessionID, sessiondata.Query{Limit: 50})
+			return err == nil && pageHasText(page, "assistant", "FAKE_REPLY_2")
+		})
+	})
+}
+
+func TestClaudeAdapterE2ESteer(t *testing.T) {
+	a, local, work := newRealClaudeAdapterForTools(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	release := local.blockNext()
+	released := false
+	defer func() {
+		if !released {
+			release()
+		}
+	}()
+	created, err := a.CreateSession(ctx, sessiondata.SessionCreateOptions{
+		Dir:    work,
+		Prompt: "first long turn",
+		Model:  &sessiondata.ModelSelection{Provider: "claude", Model: "claude-sonnet-4-5"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SendSteer(ctx, created.SessionID, sessiondata.Prompt{Text: "steer now", RequestID: "steer-1"}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	released = true
+	waitFor(t, 45*time.Second, "steer turn completion", func() bool {
+		snap, err := a.Activity(ctx, created.SessionID)
+		if err != nil || snap.Live || snap.Outcome != "completed" {
+			return false
+		}
+		page, err := a.Transcript(ctx, created.SessionID, sessiondata.Query{Limit: 100})
+		return err == nil && pageHasText(page, "user", "steer now")
+	})
+	if got := local.requestCount(); got < 2 {
+		t.Fatalf("steer requests = %d, want at least 2", got)
 	}
 }

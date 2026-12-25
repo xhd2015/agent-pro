@@ -142,9 +142,10 @@ func turnArgs(in turnInput) []string {
 		"--replay-user-messages",
 	}
 	mode := launchPermissionMode(in.permissionMode)
-	if mode != "default" {
+	if mode != "" {
 		args = append(args, "--permission-mode", mode)
 	}
+	args = append(args, "--permission-prompt-tool", "stdio")
 	if model := strings.TrimSpace(in.model); model != "" {
 		args = append(args, "--model", model)
 	}

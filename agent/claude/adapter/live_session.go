@@ -378,11 +378,11 @@ func (a *Adapter) ensureLiveSession(in turnInput, op *sync.Mutex) (*liveSession,
 	s := a.sessions[in.sessionID]
 	a.mu.Unlock()
 	if s != nil {
-		if s.alive() && !s.closing.Load() && s.configMatches(in) {
+		if s.activeTurn() != nil {
 			return s, nil
 		}
-		if s.activeTurn() != nil {
-			return nil, fmt.Errorf("%w: a claude turn is already running for this session", sessiondata.ErrPromptServiceUnavailable)
+		if s.alive() && !s.closing.Load() && s.configMatches(in) {
+			return s, nil
 		}
 		s.closeGracefully()
 		a.mu.Lock()

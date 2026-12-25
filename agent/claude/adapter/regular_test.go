@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
@@ -59,5 +60,17 @@ func TestUnsupportedRegularInterfacesAbsent(t *testing.T) {
 		if ok {
 			t.Fatalf("claude adapter should not implement %s", name)
 		}
+	}
+}
+
+func TestRegularCompactionSummaryFromTranscript(t *testing.T) {
+	a := newTestAdapter(t)
+	writeClaudeTranscript(t, a.home, "compact-s1",
+		`{"type":"system","subtype":"compact_boundary","uuid":"boundary-1","timestamp":"2026-01-01T00:00:01.000Z","compactMetadata":{"trigger":"manual"}}`,
+		`{"type":"user","uuid":"compact-summary-1","isCompactSummary":true,"message":{"role":"user","content":[{"type":"text","text":"compacted summary text"}]}}`,
+	)
+	summary, err := a.CompactionSummary(context.Background(), "compact-s1", sessiondata.CompactionAddress{CompactionID: "boundary-1"})
+	if err != nil || !strings.Contains(summary.Text, "compacted summary text") {
+		t.Fatalf("compaction summary = %+v err=%v", summary, err)
 	}
 }
