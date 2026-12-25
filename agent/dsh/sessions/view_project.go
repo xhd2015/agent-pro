@@ -32,6 +32,7 @@ func Project(events []Event) []Message {
 	// started it continued. Both events therefore land on the tool row the
 	// registration names, found by callId, and no row of their own is emitted.
 	jobs := &jobFold{at: map[string]int{}, calls: map[string]int{}}
+	retries := &retryFold{}
 	for _, event := range events {
 		// Compaction owns its own rows: the checkpoint that carries the
 		// metering is an event the transcript projection rejects, and /compact
@@ -88,7 +89,9 @@ func Project(events []Event) []Message {
 			}
 		default:
 			before := len(out)
-			out = append(out, stampOrdinals(projectEvent(event))...)
+			eventRows := retries.rows(event)
+			eventRows = append(eventRows, projectEvent(event)...)
+			out = append(out, stampOrdinals(eventRows)...)
 			// Every tool row starts out as "started, no answer yet": a row without
 			// an id is still a call the turn has to answer or abandon. Separately,
 			// remember where each call landed, so a job/registered or a result that

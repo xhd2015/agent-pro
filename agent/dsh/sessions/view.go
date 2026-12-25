@@ -15,7 +15,7 @@ type View struct {
 type Message struct {
 	Seq  int64  `json:"seq"`
 	Time int64  `json:"time"`
-	Kind string `json:"kind"` // user | assistant | tool | thinking | error | aborted | command | context | withdrawn
+	Kind string `json:"kind"` // user | assistant | tool | thinking | error | aborted | command | context | withdrawn | retry
 	// Ord is the row's zero-based position among the rows one event produced.
 	//
 	// An event with more than one row is ordinary: an assistant message whose
@@ -62,6 +62,10 @@ type Message struct {
 	// compaction checkpoint, a resumed turn, and every row written before this
 	// contract existed.
 	RequestID string `json:"requestId,omitempty"`
+	// Retry is the model-request retry record this row carries. It is set only
+	// on a retry row; the runner adapter projects it from its own durable retry
+	// events, never from failure prose.
+	Retry *Retry `json:"retry,omitempty"`
 	// ResumedAt is when a paused row was continued. Zero means the row is still
 	// the open pause; a later turn/start stamps it.
 	ResumedAt int64 `json:"resumedAt,omitempty"`

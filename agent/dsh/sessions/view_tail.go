@@ -78,6 +78,10 @@ type viewTailCursor struct {
 	// same fold the batch projection runs. Without it the window and the batch
 	// read disagreed about the same log: only one of them carried the job line.
 	jobs *jobFold
+	// retry carries the retry-group fold across events: the same state changes
+	// the batch projection emits have to arrive in a cached tail window too,
+	// including a group whose scheduling event preceded this window.
+	retry *retryFold
 	// toolResults is what each answer said, by callId. A window can be split
 	// between a call and its answer, and the answer arrives first; keeping it
 	// here is what lets the prepended call stop saying "running".
@@ -719,6 +723,7 @@ func (c *viewTailCursor) coldZstd(a artifact, size int64, want func(*viewTailCur
 	// start over with them. rebuild() is deliberately not touched: it runs on
 	// every append and only re-wraps the rows that are already folded.
 	c.jobs = nil
+	c.retry = nil
 	c.todos = nil
 	c.effort = ""
 	c.sawOutcome = false
@@ -833,6 +838,7 @@ func (c *viewTailCursor) prepend(earlier *viewTailCursor) {
 	// and only this segment's are displaced by its length. A job present in both
 	// keeps the newer registration, the same rule the registration applies itself.
 	c.jobs = mergeJobFold(earlier.jobs, c.jobs, offset)
+	c.retry = mergeRetryFold(earlier.retry, c.retry)
 	c.rows = rows
 	c.pinned = false
 	// The two segments met at a frame boundary, and that boundary may have
@@ -1071,7 +1077,12 @@ func (c *viewTailCursor) applyEvent(event Event) {
 	// to append: the batch fold and the incremental one must name the same row
 	// with the same id, and a cursor that started mid-log would otherwise number
 	// an event's rows from zero again.
-	for _, row := range stampOrdinals(projectEvent(event)) {
+	if c.retry == nil {
+		c.retry = &retryFold{}
+	}
+	eventRows := c.retry.rows(event)
+	eventRows = append(eventRows, projectEvent(event)...)
+	for _, row := range stampOrdinals(eventRows) {
 		if callID != "" && row.Kind == TranscriptTool && c.jobs != nil {
 			if _, seen := c.jobs.calls[callID]; !seen {
 				c.jobs.calls[callID] = len(c.rows)

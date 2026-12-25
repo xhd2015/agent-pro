@@ -65,6 +65,9 @@ func convertMessage(m dshsessions.Message) sessiondata.Message {
 		}
 		out.Present = &sessiondata.Present{Files: files}
 	}
+	if m.Retry != nil {
+		out.Retry = convertRetry(m.Retry)
+	}
 	if m.Ask != nil {
 		ask := &sessiondata.Ask{CallID: m.Ask.CallID}
 		ask.Questions = make([]sessiondata.AskQuestion, len(m.Ask.Questions))
@@ -104,6 +107,28 @@ func convertMessage(m dshsessions.Message) sessiondata.Message {
 		out.Status = sessiondata.StatusFailed
 	case m.Interrupted:
 		out.Status = sessiondata.StatusInterrupted
+	}
+	return out
+}
+
+func convertRetry(in *dshsessions.Retry) *sessiondata.Retry {
+	if in == nil {
+		return nil
+	}
+	out := &sessiondata.Retry{
+		Attempt:    in.Attempt,
+		MaxRetries: in.MaxRetries,
+		Mode:       in.Mode,
+		DelayMs:    in.DelayMs,
+		State:      in.State,
+		StartedAt:  in.StartedAt,
+	}
+	if in.Failure != nil {
+		out.Failure = &sessiondata.RetryFailure{
+			Code:         in.Failure.Code,
+			Message:      in.Failure.Message,
+			ProviderCode: in.Failure.ProviderCode,
+		}
 	}
 	return out
 }
