@@ -19,6 +19,7 @@ import (
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 // ErrUnsupported reports a runner this build has no adapter for yet. It is a
@@ -142,6 +143,12 @@ type Capabilities struct {
 	// It is separate from PermissionPreset: that bit is the one-send borrow
 	// window, while this one describes the session's own gear.
 	Permission bool
+	// PermissionWhileRunning says what a gear change issued while a turn is
+	// running does: sessiondata.PermissionChangeImmediate applies to that
+	// turn's remaining tool calls, PermissionChangeNextTurn applies from the
+	// next turn, and the zero value refuses the change. It is empty unless
+	// Permission is true.
+	PermissionWhileRunning sessiondata.PermissionChangeEffect
 	// Subscribe reports whether this runner implements EventSubscriber and can
 	// push live session events. DSH and DSH-go push turn events from their fold
 	// bus; Codex pushes them from the same fold (its rollout is folded by the
@@ -311,6 +318,11 @@ func (c Capabilities) WithApprovalCapabilities(a sessionadapter.ApprovalCapabili
 // change that cannot land.
 func (c Capabilities) WithPermissionCapabilities(p sessionadapter.PermissionCapabilities) Capabilities {
 	c.Permission = p.Read && p.Write
+	if c.Permission {
+		c.PermissionWhileRunning = p.WhileRunning
+	} else {
+		c.PermissionWhileRunning = ""
+	}
 	return c
 }
 

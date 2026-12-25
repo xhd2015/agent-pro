@@ -12,9 +12,22 @@ import (
 )
 
 var (
-	_ sessionadapter.PermissionReader = (*Adapter)(nil)
-	_ sessionadapter.PermissionWriter = (*Adapter)(nil)
+	_ sessionadapter.PermissionReader  = (*Adapter)(nil)
+	_ sessionadapter.PermissionWriter  = (*Adapter)(nil)
+	_ sessionadapter.PermissionSupport = (*Adapter)(nil)
 )
+
+// SupportedPermission reports this source's permission capability. Node dsh
+// accepts a gear change while a turn runs and applies it to the remaining tool
+// calls; dsh-go answers session/busy, so its source declares no while-running
+// effect.
+func (a *Adapter) SupportedPermission() sessionadapter.PermissionCapabilities {
+	return sessionadapter.PermissionCapabilities{
+		Read:         true,
+		Write:        true,
+		WhileRunning: a.src.PermissionWhileRunning,
+	}
+}
 
 // Permission reads the session's gear from the permission fold.
 //

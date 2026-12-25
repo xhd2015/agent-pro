@@ -28,6 +28,21 @@ type PermissionOptions struct {
 	AllowServiceStart bool
 }
 
+// PermissionChangeEffect says what a permission change issued while a session
+// has a turn running does. The zero value means the runner refuses a change
+// while a turn runs: the write answers ErrPermissionUnavailable.
+type PermissionChangeEffect string
+
+const (
+	// PermissionChangeImmediate applies the new gear to the remaining tool
+	// calls of the running turn. A command already executing keeps the gear it
+	// started under.
+	PermissionChangeImmediate PermissionChangeEffect = "immediate"
+	// PermissionChangeNextTurn records the new gear now and applies it from the
+	// next turn; the running turn keeps its gear.
+	PermissionChangeNextTurn PermissionChangeEffect = "next-turn"
+)
+
 // Permission refusals a caller can tell apart without knowing the runner.
 var (
 	// ErrPermissionUnavailable reports that this session's gear cannot be

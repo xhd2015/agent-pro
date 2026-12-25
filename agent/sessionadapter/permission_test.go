@@ -57,6 +57,22 @@ func (a *permissionBothAdapter) SetPermission(_ context.Context, _ string, prese
 	return preset, nil
 }
 
+type permissionSupportAdapter struct {
+	permissionBothAdapter
+	declared PermissionCapabilities
+}
+
+func (a *permissionSupportAdapter) SupportedPermission() PermissionCapabilities { return a.declared }
+
+type permissionSupportReaderAdapter struct {
+	permissionReaderAdapter
+	declared PermissionCapabilities
+}
+
+func (a *permissionSupportReaderAdapter) SupportedPermission() PermissionCapabilities {
+	return a.declared
+}
+
 type permissionFactory struct {
 	answer map[string]Adapter
 }
@@ -133,6 +149,40 @@ func TestPermissionCapabilitiesOfAdapters(t *testing.T) {
 		if got.Read != tc.read || got.Write != tc.write {
 			t.Fatalf("%s: caps = %+v, want read=%v write=%v", tc.sourceID, got, tc.read, tc.write)
 		}
+	}
+}
+
+// WhileRunning is the adapter's per-source declaration, not an interface it
+// either implements or does not: one adapter serves two backends whose answer
+// differs, and an adapter with no declaration refuses a mid-turn write.
+func TestPermissionCapabilitiesWhileRunningComesFromSourceSupport(t *testing.T) {
+	immediate := &permissionSupportAdapter{
+		declared: PermissionCapabilities{Read: true, Write: true, WhileRunning: sessiondata.PermissionChangeImmediate},
+	}
+	if got := PermissionCapabilitiesOf(immediate); !got.Read || !got.Write || got.WhileRunning != sessiondata.PermissionChangeImmediate {
+		t.Fatalf("immediate caps = %+v", got)
+	}
+
+	nextTurn := &permissionSupportAdapter{
+		declared: PermissionCapabilities{Read: true, Write: true, WhileRunning: sessiondata.PermissionChangeNextTurn},
+	}
+	if got := PermissionCapabilitiesOf(nextTurn); got.WhileRunning != sessiondata.PermissionChangeNextTurn {
+		t.Fatalf("next-turn caps = %+v", got)
+	}
+
+	// An adapter that does not implement PermissionSupport declares nothing: a
+	// mid-turn write is refused, which is the zero value.
+	plain := &permissionBothAdapter{}
+	if got := PermissionCapabilitiesOf(plain); got.WhileRunning != "" {
+		t.Fatalf("undeclared caps = %+v", got)
+	}
+
+	// A declaration cannot attach an effect to an adapter that cannot write.
+	readOnly := &permissionSupportReaderAdapter{
+		declared: PermissionCapabilities{Read: true, Write: true, WhileRunning: sessiondata.PermissionChangeImmediate},
+	}
+	if got := PermissionCapabilitiesOf(readOnly); !got.Read || got.Write || got.WhileRunning != "" {
+		t.Fatalf("read-only caps = %+v", got)
 	}
 }
 

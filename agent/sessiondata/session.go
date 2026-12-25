@@ -47,6 +47,15 @@ type Source struct {
 	// the same reason as CompactionRules: dsh and dsh-go share one adapter and
 	// only the caller knows which binary a source points at.
 	SessionTransfer bool
+	// PermissionWhileRunning says what a permission change does when this
+	// source's session has a turn running: PermissionChangeImmediate applies
+	// the new gear to the remaining tool calls, PermissionChangeNextTurn
+	// applies it from the next turn, and the zero value means the runner
+	// refuses the write mid-turn. Node dsh accepts it; dsh-go answers
+	// session/busy. The caller sets it for the same reason as CompactionRules:
+	// dsh and dsh-go share one runner kind and one adapter, and only the caller
+	// knows which binary a source points at.
+	PermissionWhileRunning PermissionChangeEffect
 }
 
 // Endpoint is one runner instance's reachable address, as configured by the

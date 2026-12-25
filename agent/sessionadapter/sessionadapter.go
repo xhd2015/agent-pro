@@ -55,6 +55,7 @@ func NormalizeSource(s sessiondata.Source) sessiondata.Source {
 	normalized.CompactionRules = s.CompactionRules
 	normalized.ApprovalTimeout = s.ApprovalTimeout
 	normalized.SessionTransfer = s.SessionTransfer
+	normalized.PermissionWhileRunning = s.PermissionWhileRunning
 	return normalized
 }
 
@@ -455,23 +456,45 @@ type PermissionReader interface {
 // preset the runner offered.
 //
 // The returned string is the value the runner reports or accepted after the
-// write. A runner whose change applies to subsequent turns returns the value
-// it accepted and lets the next Permission read report when it is in force.
-// An unknown preset is ErrPermissionPresetUnknown; a write refused for the
-// moment (a service that is not there, a session mid-turn) is
+// write. What a write issued while the session has a turn running does is the
+// adapter's PermissionCapabilities.WhileRunning declaration:
+// PermissionChangeImmediate applies the new gear to that turn's remaining tool
+// calls; PermissionChangeNextTurn records it for the next turn and the running
+// turn keeps its gear; the zero value refuses a mid-turn write. An unknown
+// preset is ErrPermissionPresetUnknown; a write refused for the moment (a
+// service that is not there, a session mid-turn without a declared effect) is
 // ErrPermissionUnavailable, never a silent downgrade.
 type PermissionWriter interface {
 	SetPermission(ctx context.Context, sessionID, preset string, opts sessiondata.PermissionOptions) (string, error)
 }
 
 // PermissionCapabilities is the static permission capability set of one
-// adapter, derived from the interfaces it implements.
+// adapter, derived from the interfaces it implements and narrowed by its
+// per-source declaration when it has one.
 type PermissionCapabilities struct {
 	// Read reports PermissionReader: a session's gear and offered presets can
 	// be read.
 	Read bool
 	// Write reports PermissionWriter: a session's gear can be changed.
 	Write bool
+	// WhileRunning says what a SetPermission issued while the session has a
+	// turn running does: PermissionChangeImmediate applies the new gear to the
+	// running turn's remaining tool calls, PermissionChangeNextTurn applies it
+	// from the next turn, and the zero value refuses the write. It is
+	// meaningful only when Read and Write are both true.
+	WhileRunning sessiondata.PermissionChangeEffect
+}
+
+// PermissionSupport lets an adapter declare its per-source permission
+// capability. One adapter implementation serves two sources whose backends
+// differ (Node dsh and dsh-go share the dsh kind), and a Go interface cannot be
+// implemented conditionally per source; an adapter that serves such sources
+// implements this to answer for its own Source. The declaration is
+// authoritative for WhileRunning: the runner's own protocol decides whether a
+// mid-turn write is accepted and what it does, and the Source carries that
+// same answer so only one place states it.
+type PermissionSupport interface {
+	SupportedPermission() PermissionCapabilities
 }
 
 // PermissionCapabilitiesOf answers which permission capabilities an adapter
@@ -479,11 +502,22 @@ type PermissionCapabilities struct {
 //
 // The two halves are separate: a runner may be able to read its gear before it
 // has a route to change it, and a caller that drew edit controls on the read
-// bit alone would offer an action that cannot land.
+// bit alone would offer an action that cannot land. An adapter that implements
+// PermissionSupport narrows the answer to its source; without one, WhileRunning
+// stays empty (the runner refuses a mid-turn write).
 func PermissionCapabilitiesOf(adapter Adapter) PermissionCapabilities {
 	var caps PermissionCapabilities
 	_, caps.Read = adapter.(PermissionReader)
 	_, caps.Write = adapter.(PermissionWriter)
+	if support, ok := adapter.(PermissionSupport); ok {
+		declared := support.SupportedPermission()
+		caps.Read = caps.Read && declared.Read
+		caps.Write = caps.Write && declared.Write
+		caps.WhileRunning = declared.WhileRunning
+	}
+	if !(caps.Read && caps.Write) {
+		caps.WhileRunning = ""
+	}
 	return caps
 }
 

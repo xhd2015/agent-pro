@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/folds"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -197,5 +198,37 @@ func TestDSHSetPermissionKeepsTransportErrorsUntouched(t *testing.T) {
 	}
 	if errors.Is(err, sessiondata.ErrPermissionPresetUnknown) || errors.Is(err, sessiondata.ErrPermissionUnavailable) {
 		t.Fatalf("a backend failure was misreported as a permission refusal: %v", err)
+	}
+}
+
+// One adapter serves both dsh and dsh-go; only the source knows which backend
+// answers permissionPresets/set, so the while-running effect follows the source.
+func TestDSHSupportedPermissionFollowsSource(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		effect sessiondata.PermissionChangeEffect
+		want   sessiondata.PermissionChangeEffect
+	}{
+		{name: "immediate", effect: sessiondata.PermissionChangeImmediate, want: sessiondata.PermissionChangeImmediate},
+		{name: "next-turn", effect: sessiondata.PermissionChangeNextTurn, want: sessiondata.PermissionChangeNextTurn},
+		{name: "unsupported", effect: "", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter, err := NewFactory().Open(sessiondata.Source{
+				ID: "dsh", Runner: RunnerKind, Home: t.TempDir(),
+				PermissionWhileRunning: tc.effect,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := adapter.(*Adapter)
+			declared := a.SupportedPermission()
+			if !declared.Read || !declared.Write || declared.WhileRunning != tc.want {
+				t.Fatalf("SupportedPermission = %+v, want while %q", declared, tc.want)
+			}
+			if caps := sessionadapter.PermissionCapabilitiesOf(a); !caps.Read || !caps.Write || caps.WhileRunning != tc.want {
+				t.Fatalf("PermissionCapabilitiesOf = %+v, want while %q", caps, tc.want)
+			}
+		})
 	}
 }

@@ -5,6 +5,7 @@ import (
 
 	"github.com/xhd2015/agent-pro/agent/sessionactivity"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 // The permission bit is the adapter's interfaces, not its runner's name: both
@@ -47,5 +48,25 @@ func TestCapabilitiesPermissionFallbackMatchesAdapters(t *testing.T) {
 	}
 	if !CapsForRunner(sessionactivity.RunnerCodex).Permission {
 		t.Fatal("codex lost its permission fallback bit after wiring the adapter")
+	}
+}
+
+// A while-running effect rides the gear capability: it survives only when the
+// adapter can both read and write, because a change that cannot be made has no
+// effect to declare.
+func TestCapabilitiesPermissionWhileRunningOverlay(t *testing.T) {
+	readWrite := Capabilities{}.WithPermissionCapabilities(sessionadapter.PermissionCapabilities{
+		Read: true, Write: true, WhileRunning: sessiondata.PermissionChangeImmediate,
+	})
+	if !readWrite.Permission || readWrite.PermissionWhileRunning != sessiondata.PermissionChangeImmediate {
+		t.Fatalf("read-write caps = %+v", readWrite)
+	}
+
+	readOnly := Capabilities{PermissionWhileRunning: sessiondata.PermissionChangeImmediate}.
+		WithPermissionCapabilities(sessionadapter.PermissionCapabilities{
+			Read: true, WhileRunning: sessiondata.PermissionChangeNextTurn,
+		})
+	if readOnly.Permission || readOnly.PermissionWhileRunning != "" {
+		t.Fatalf("read-only caps = %+v", readOnly)
 	}
 }
