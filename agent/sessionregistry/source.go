@@ -490,6 +490,9 @@ func capabilitiesFor(runner string) Capabilities {
 		// usage/stats/facts/turns, model and permission selection, live
 		// questions/approvals, interrupt, settlement and verification).
 		// Per-item queue editing/steering and pause/continue remain unsupported.
+		// Extended audit: SkillSupporter answers the config-home skills layout;
+		// lifecycle, application, draft, LLM-proxy and transfer capabilities have
+		// no durable Claude CLI protocol support and stay false.
 		return Capabilities{
 			List: true, Live: true, Transcript: true, Send: true, SendImages: true,
 			SendSteer: true, Queue: true, Command: true, Model: true, SessionModel: true,

@@ -19,7 +19,12 @@ func TestClaudeCapabilitiesAndSessionListing(t *testing.T) {
 		t.Fatalf("claude regular capabilities missing: %+v", caps)
 	}
 	if caps.StreamTranscript || caps.SteerPending || caps.QueueEdit || caps.QueueRemove ||
-		caps.Pause || caps.PermissionPreset || caps.Compact || caps.Archive || caps.Fork {
+		caps.Pause || caps.PermissionPreset || caps.Compact || caps.Archive || caps.Fork ||
+		caps.Edit || caps.Inject || caps.Swap || caps.Draft || caps.SessionPage ||
+		caps.TUI || caps.SessionOwner || caps.LiveHosting || caps.LLMProxyModels ||
+		caps.CompactionRules || caps.ApprovalTimeout || caps.UsageQuery ||
+		caps.SessionExport || caps.SessionImport || caps.SessionDelete ||
+		caps.Goal || caps.DefaultModel {
 		t.Fatalf("claude claims unsupported capabilities: %+v", caps)
 	}
 
