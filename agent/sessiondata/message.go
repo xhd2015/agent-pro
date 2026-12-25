@@ -32,7 +32,7 @@ type Message struct {
 	// Empty means the runner states no position for its rows.
 	Anchor string `json:"anchor,omitempty"`
 	Time   int64  `json:"time"`
-	Kind   string `json:"kind"` // user | assistant | tool | thinking | error | aborted | command | context | compaction | plan | review | withdrawn
+	Kind   string `json:"kind"` // user | assistant | tool | thinking | error | aborted | command | context | compaction | plan | review | retry | withdrawn
 	Text   string `json:"text,omitempty"`
 	Sum    string `json:"sum,omitempty"`
 	Tool   string `json:"tool,omitempty"`
@@ -40,6 +40,11 @@ type Message struct {
 	// live reader can replace the pending form with the settled one instead of
 	// showing both. Empty for rows that arrive once and never change.
 	Ref string `json:"ref,omitempty"`
+	// Retry is set on a retry row: one runner-neutral model-request retry
+	// record. A retry group is one row on screen; each state change arrives as
+	// a row at a new seq sharing Ref, and the later row supersedes the earlier
+	// one. Nil on every other kind.
+	Retry *Retry `json:"retry,omitempty"`
 	// Compaction is the address of the fold a compaction row represents. Nil on
 	// rows that are not a fold, on a pending row before a fold identity exists,
 	// and on rows whose runner recorded no fold identity. Ref stays the
