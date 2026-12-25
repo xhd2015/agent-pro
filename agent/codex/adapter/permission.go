@@ -12,9 +12,21 @@ import (
 )
 
 var (
-	_ sessionadapter.PermissionReader = (*Adapter)(nil)
-	_ sessionadapter.PermissionWriter = (*Adapter)(nil)
+	_ sessionadapter.PermissionReader  = (*Adapter)(nil)
+	_ sessionadapter.PermissionWriter  = (*Adapter)(nil)
+	_ sessionadapter.PermissionSupport = (*Adapter)(nil)
 )
+
+// SupportedPermission declares Codex's permission capability: a gear change
+// issued while a turn runs is accepted and applies to subsequent turns, not to
+// the running one.
+func (a *Adapter) SupportedPermission() sessionadapter.PermissionCapabilities {
+	return sessionadapter.PermissionCapabilities{
+		Read:         true,
+		Write:        true,
+		WhileRunning: sessiondata.PermissionChangeNextTurn,
+	}
+}
 
 // Permission reads the thread's own gear. The session layer decides whether
 // the live app-server or the rollout can answer; this adapter only names the
@@ -39,7 +51,8 @@ func (a *Adapter) Permission(ctx context.Context, sessionID string) (sessiondata
 }
 
 // SetPermission writes one of the three canonical gears onto the thread's
-// settings. Codex applies it to subsequent turns; the runner's refusals are
+// settings. Codex accepts the write while a turn runs too, but applies it to
+// subsequent turns; the running turn keeps its gear. The runner's refusals are
 // translated to the neutral permission errors and keep Codex's own words.
 func (a *Adapter) SetPermission(ctx context.Context, sessionID, preset string, opts sessiondata.PermissionOptions) (string, error) {
 	if err := ctx.Err(); err != nil {
@@ -55,8 +68,7 @@ func (a *Adapter) SetPermission(ctx context.Context, sessionID, preset string, o
 			return "", err
 		}
 		if errors.Is(err, codexsessions.ErrPermissionNoService) ||
-			errors.Is(err, codexsessions.ErrPermissionBusy) ||
-			errors.Is(err, codexsessions.ErrPermissionTurnRunning) {
+			errors.Is(err, codexsessions.ErrPermissionBusy) {
 			return "", fmt.Errorf("%w: %v", sessiondata.ErrPermissionUnavailable, err)
 		}
 		return "", fmt.Errorf("%w: %v", sessiondata.ErrPermissionUnavailable, err)

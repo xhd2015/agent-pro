@@ -48,7 +48,7 @@ func TestCodexAdapterPermissionReadsRolloutAndReportsCapability(t *testing.T) {
 		"cwd":             "/work/rollout",
 	})
 	caps := sessionadapter.PermissionCapabilitiesOf(a)
-	if !caps.Read || !caps.Write {
+	if !caps.Read || !caps.Write || caps.WhileRunning != sessiondata.PermissionChangeNextTurn {
 		t.Fatalf("permission caps = %+v", caps)
 	}
 	read, err := a.Permission(context.Background(), rolloutID)
@@ -131,16 +131,46 @@ func TestCodexAdapterSetPermissionWritesSettingsAndReadsBack(t *testing.T) {
 	}
 }
 
-func TestCodexAdapterSetPermissionRefusesRunningTurnAndUnknownPreset(t *testing.T) {
+func TestCodexAdapterSetPermissionAcceptsRunningTurnAndUnknownPreset(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		loaded []string
+		preset string
+	}{
+		{name: "loaded thread", loaded: []string{"thread-1"}, preset: "workspace-write"},
+		{name: "resumed thread", preset: "read-only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newFakeEventServer(t)
+			a := newEventAdapter(t, srv)
+			srv.status = "active"
+			srv.cwd = "/work/active"
+			srv.loaded = tc.loaded
+			current, err := a.SetPermission(context.Background(), "thread-1", tc.preset, sessiondata.PermissionOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if current != tc.preset {
+				t.Fatalf("current = %q", current)
+			}
+			if got := srv.methodCount("thread/settings/update"); got != 1 {
+				t.Fatalf("thread/settings/update calls = %d, want 1", got)
+			}
+			params := srv.lastParams("thread/settings/update")
+			if params == nil || params["threadId"] != "thread-1" {
+				t.Fatalf("update params = %+v", params)
+			}
+			read, err := a.Permission(context.Background(), "thread-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read.Facts.Current != tc.preset || !read.Facts.Recorded {
+				t.Fatalf("read after running turn write = %+v", read)
+			}
+		})
+	}
 	srv := newFakeEventServer(t)
 	a := newEventAdapter(t, srv)
-	srv.status = "active"
-	if _, err := a.SetPermission(context.Background(), "thread-1", "read-only", sessiondata.PermissionOptions{}); !errors.Is(err, sessiondata.ErrPermissionUnavailable) {
-		t.Fatalf("running turn err = %v", err)
-	}
-	if srv.methodCount("thread/settings/update") != 0 {
-		t.Fatal("a running turn received a settings write")
-	}
 	if _, err := a.SetPermission(context.Background(), "thread-1", "yolo", sessiondata.PermissionOptions{}); !errors.Is(err, sessiondata.ErrPermissionPresetUnknown) {
 		t.Fatalf("unknown preset err = %v", err)
 	}

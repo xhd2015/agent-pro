@@ -28,10 +28,6 @@ var (
 	ErrPermissionNoService = errors.New("no codex app server is serving this home for a permission change")
 	// ErrPermissionBusy reports a thread another writer owns.
 	ErrPermissionBusy = errors.New("another writer owns this codex session")
-	// ErrPermissionTurnRunning reports a write refused while the thread has a
-	// turn in flight: Codex applies a settings change to subsequent turns, so
-	// the page must not claim it is in force for the running one.
-	ErrPermissionTurnRunning = errors.New("cannot change codex permission while a turn is running")
 )
 
 // PermissionOptions is the codex adapter's canonical gear table. The values
@@ -325,7 +321,8 @@ func rolloutPermission(path string) permissionSample {
 // SetPermission writes one canonical preset onto a Codex thread's settings for
 // subsequent turns. It requires the managed app-server (unless allowStart is
 // false, where a stopped service is refused), refuses a thread another writer
-// owns, and refuses while a turn is running.
+// owns, and accepts a write while a turn is running: Codex applies the settings
+// to subsequent turns, so the running turn keeps its gear.
 func SetPermission(ctx context.Context, codexHome, sessionID, preset string, allowStart bool) error {
 	return SetPermissionWithConfig(ctx, codexHome, sessionID, preset, allowStart, nil)
 }
@@ -364,9 +361,6 @@ func SetPermissionWithConfig(ctx context.Context, codexHome, sessionID, preset s
 		if err != nil {
 			return fmt.Errorf("read codex thread: %w", err)
 		}
-		if strings.EqualFold(strings.TrimSpace(info.Status), "active") {
-			return ErrPermissionTurnRunning
-		}
 		cwd = strings.TrimSpace(info.Cwd)
 	} else {
 		status, err := client.ResumeThreadWith(callCtx, appserver.ResumeParams{
@@ -377,9 +371,6 @@ func SetPermissionWithConfig(ctx context.Context, codexHome, sessionID, preset s
 				return ErrPermissionBusy
 			}
 			return fmt.Errorf("load codex thread: %w", err)
-		}
-		if strings.EqualFold(strings.TrimSpace(status.Status), "active") {
-			return ErrPermissionTurnRunning
 		}
 		cwd = strings.TrimSpace(status.Cwd)
 	}
