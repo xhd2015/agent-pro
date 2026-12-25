@@ -46,6 +46,11 @@ type Adapter struct {
 	// it, so a board listing and a session read answer from one cache.
 	lister sessionstore.Source
 	opts   Options
+	// usageMu guards the per-rollout usage ledgers of UsageQuery: one ledger
+	// per session, keyed by the file revision (size + mtime) it was folded from.
+	usageMu      sync.Mutex
+	usageClock   uint64
+	usageLedgers map[string]*usageLedger
 
 	// subMu guards the live event subscriptions, the watcher connections and
 	// the leases a session holds on one.

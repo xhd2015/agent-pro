@@ -50,6 +50,11 @@ type Adapter struct {
 	dispatchMu      sync.Mutex
 	stores          storeCache
 	facts           factsMemo
+	// usageMu guards the per-session usage ledgers of UsageQuery: one ledger
+	// per session, keyed by the log revision it was folded from.
+	usageMu      sync.Mutex
+	usageClock   uint64
+	usageLedgers map[string]*usageLedger
 
 	opts Options
 
