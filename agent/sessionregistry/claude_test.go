@@ -13,9 +13,14 @@ func TestClaudeCapabilitiesAndSessionListing(t *testing.T) {
 		!caps.ModelCatalog || !caps.Create || !caps.Subscribe || !caps.ActivityEvents {
 		t.Fatalf("claude core capabilities missing: %+v", caps)
 	}
-	if caps.StreamTranscript || caps.Queue || caps.SteerPending || caps.SendSteer ||
-		caps.Model || caps.Interrupt || caps.Compact || caps.Archive {
-		t.Fatalf("claude claims non-core capabilities: %+v", caps)
+	if !caps.Queue || !caps.SendSteer || !caps.Command || !caps.Model ||
+		!caps.SessionModel || !caps.Permission || !caps.Questions || !caps.Approvals ||
+		!caps.Interrupt || !caps.Settlement || !caps.CompactionSummary || !caps.Verify {
+		t.Fatalf("claude regular capabilities missing: %+v", caps)
+	}
+	if caps.StreamTranscript || caps.SteerPending || caps.QueueEdit || caps.QueueRemove ||
+		caps.Pause || caps.PermissionPreset || caps.Compact || caps.Archive || caps.Fork {
+		t.Fatalf("claude claims unsupported capabilities: %+v", caps)
 	}
 
 	home := t.TempDir()

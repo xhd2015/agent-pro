@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	claudesessions "github.com/xhd2015/agent-pro/agent/claude/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -44,6 +43,24 @@ func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prom
 	op.Lock()
 	defer op.Unlock()
 
+	if s := a.liveFor(sessionID); s != nil && s.activeTurn() != nil {
+		in, hasTranscript, err := a.prepareTurn(sessionID, messageUUID, p.Text, p.Images)
+		if err != nil {
+			return sessiondata.PromptReceipt{}, err
+		}
+		if originalRequestID != "" {
+			a.identities.put(sessionID, messageUUID, originalRequestID)
+		}
+		if _, err := a.startQueuedTurn(ctx, in, false); err != nil {
+			return sessiondata.PromptReceipt{}, err
+		}
+		if !hasTranscript {
+			a.mu.Lock()
+			delete(a.leases, sessionID)
+			a.mu.Unlock()
+		}
+		return sessiondata.PromptReceipt{RequestID: requestID, TurnID: messageUUID}, nil
+	}
 	if err := a.waitForIdleTurn(ctx, sessionID); err != nil {
 		return sessiondata.PromptReceipt{}, err
 	}
@@ -53,45 +70,14 @@ func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prom
 		return sessiondata.PromptReceipt{RequestID: requestID, TurnID: messageUUID}, nil
 	}
 
-	path, hasTranscript := claudesessions.TranscriptPath(a.home, sessionID)
-	resume := false
-	workspace, permissionMode, model := "", "", ""
-	if hasTranscript {
-		scan, err := claudesessions.Scan(path)
-		if err != nil {
-			return sessiondata.PromptReceipt{}, err
-		}
-		workspace = strings.TrimSpace(scan.Meta.Workspace)
-		permissionMode = strings.TrimSpace(scan.Meta.PermissionMode)
-		resume = claudesessions.FindResumable(a.home, sessionID)
-		if workspace == "" {
-			return sessiondata.PromptReceipt{}, fmt.Errorf("claude session %q has no workspace in its transcript", sessionID)
-		}
-	} else {
-		lease := a.leaseOf(sessionID)
-		if lease == nil {
-			return sessiondata.PromptReceipt{}, fmt.Errorf("claude session %q: %w", sessionID, sessiondata.ErrPromptSessionNotFound)
-		}
-		workspace = lease.Dir
-		permissionMode = lease.PermissionMode
-		model = lease.Model
-	}
-	if permissionMode == "" {
-		permissionMode = defaultPermissionMode
+	in, hasTranscript, err := a.prepareTurn(sessionID, messageUUID, p.Text, p.Images)
+	if err != nil {
+		return sessiondata.PromptReceipt{}, err
 	}
 	if originalRequestID != "" {
 		a.identities.put(sessionID, messageUUID, originalRequestID)
 	}
-	if _, err := a.startTurn(ctx, turnInput{
-		sessionID:      sessionID,
-		workspace:      workspace,
-		messageUUID:    messageUUID,
-		text:           p.Text,
-		images:         p.Images,
-		resume:         resume,
-		model:          model,
-		permissionMode: permissionMode,
-	}); err != nil {
+	if _, err := a.startTurn(ctx, in); err != nil {
 		return sessiondata.PromptReceipt{}, err
 	}
 	if !hasTranscript {
@@ -100,6 +86,110 @@ func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prom
 		a.mu.Unlock()
 	}
 	return sessiondata.PromptReceipt{RequestID: requestID, TurnID: messageUUID}, nil
+}
+
+// SendSteer delivers one user message with priority now to the running turn.
+func (a *Adapter) SendSteer(ctx context.Context, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return sessiondata.PromptReceipt{}, err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if s := a.liveFor(sessionID); s == nil || s.activeTurn() == nil {
+		return a.Send(ctx, sessionID, p)
+	}
+	if strings.TrimSpace(p.Text) == "" && len(p.Images) == 0 {
+		return sessiondata.PromptReceipt{}, fmt.Errorf("claude prompt is empty")
+	}
+	requestID := strings.TrimSpace(p.RequestID)
+	if requestID == "" {
+		requestID = newUUID()
+	}
+	messageUUID := normalizeMessageUUID(requestID)
+	if _, found, err := a.findCommittedByUUID(ctx, sessionID, messageUUID); err != nil {
+		return sessiondata.PromptReceipt{}, err
+	} else if found {
+		return sessiondata.PromptReceipt{RequestID: requestID, TurnID: messageUUID}, nil
+	}
+	op := a.sessionOp(sessionID)
+	op.Lock()
+	defer op.Unlock()
+	in, hasTranscript, err := a.prepareTurn(sessionID, messageUUID, p.Text, p.Images)
+	if err != nil {
+		return sessiondata.PromptReceipt{}, err
+	}
+	if p.RequestID != "" {
+		a.identities.put(sessionID, messageUUID, p.RequestID)
+	}
+	if _, err := a.startQueuedTurn(ctx, in, true); err != nil {
+		return sessiondata.PromptReceipt{}, err
+	}
+	if !hasTranscript {
+		a.mu.Lock()
+		delete(a.leases, sessionID)
+		a.mu.Unlock()
+	}
+	return sessiondata.PromptReceipt{RequestID: requestID, TurnID: messageUUID}, nil
+}
+
+func (a *Adapter) startQueuedTurn(ctx context.Context, in turnInput, steer bool) (*turn, error) {
+	line, err := buildPromptLineWithPriority(in.messageUUID, in.text, in.images, func() string {
+		if steer {
+			return "now"
+		}
+		return ""
+	}())
+	if err != nil {
+		return nil, err
+	}
+	op := a.sessionOp(in.sessionID)
+	s, err := a.ensureLiveSession(in, op)
+	if err != nil {
+		return nil, err
+	}
+	turnCtx, cancel := context.WithCancel(context.Background())
+	t := &turn{
+		adapter:     a,
+		sessionID:   in.sessionID,
+		workspace:   in.workspace,
+		messageUUID: in.messageUUID,
+		ctx:         turnCtx,
+		cancel:      cancel,
+		ack:         make(chan error, 1),
+		done:        make(chan struct{}),
+		state:       turnState{kind: sessiondata.Thinking, detail: "thinking", live: true},
+	}
+	if steer {
+		s.mu.Lock()
+		s.steers = append(s.steers, t)
+		s.mu.Unlock()
+	} else {
+		s.mu.Lock()
+		s.queue = append(s.queue, t)
+		s.mu.Unlock()
+	}
+	if err := s.writeLine(line); err != nil {
+		s.mu.Lock()
+		if steer {
+			for i, q := range s.steers {
+				if q == t {
+					s.steers = append(s.steers[:i], s.steers[i+1:]...)
+					break
+				}
+			}
+		} else {
+			for i, q := range s.queue {
+				if q == t {
+					s.queue = append(s.queue[:i], s.queue[i+1:]...)
+					break
+				}
+			}
+		}
+		s.mu.Unlock()
+		t.finish()
+		return nil, fmt.Errorf("%w: write queued prompt: %v", sessiondata.ErrPromptServiceUnavailable, err)
+	}
+	go t.watchCommitted()
+	return t, nil
 }
 
 // FindCommittedPrompt answers whether a RequestID already became a committed

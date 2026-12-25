@@ -54,17 +54,46 @@ type Options struct {
 }
 
 var (
-	_ sessionadapter.Adapter                = (*Adapter)(nil)
-	_ sessionadapter.SessionCreator         = (*Adapter)(nil)
-	_ sessionadapter.PromptSender           = (*Adapter)(nil)
-	_ sessionadapter.CommittedPromptFinder  = (*Adapter)(nil)
-	_ sessionadapter.ModelCatalogReader     = (*Adapter)(nil)
-	_ sessionadapter.ModelCatalogRefresher  = (*Adapter)(nil)
-	_ sessionadapter.TranscriptReader       = (*Adapter)(nil)
-	_ sessionadapter.EventSubscriber        = (*Adapter)(nil)
-	_ sessionadapter.EventPumper            = (*Adapter)(nil)
-	_ sessionadapter.ActivityEventPublisher = (*Adapter)(nil)
-	_ sessionadapter.SessionLiveness        = (*Adapter)(nil)
+	_ sessionadapter.Adapter                 = (*Adapter)(nil)
+	_ sessionadapter.SessionCreator          = (*Adapter)(nil)
+	_ sessionadapter.PromptSender            = (*Adapter)(nil)
+	_ sessionadapter.CommittedPromptFinder   = (*Adapter)(nil)
+	_ sessionadapter.ModelCatalogReader      = (*Adapter)(nil)
+	_ sessionadapter.ModelCatalogRefresher   = (*Adapter)(nil)
+	_ sessionadapter.TranscriptReader        = (*Adapter)(nil)
+	_ sessionadapter.EventSubscriber         = (*Adapter)(nil)
+	_ sessionadapter.EventPumper             = (*Adapter)(nil)
+	_ sessionadapter.ActivityEventPublisher  = (*Adapter)(nil)
+	_ sessionadapter.SessionLiveness         = (*Adapter)(nil)
+	_ sessionadapter.QueueReader             = (*Adapter)(nil)
+	_ sessionadapter.PromptSteerSender       = (*Adapter)(nil)
+	_ sessionadapter.CommandExecutor         = (*Adapter)(nil)
+	_ sessionadapter.CompactionSummaryReader = (*Adapter)(nil)
+	_ sessionadapter.UsageReader             = (*Adapter)(nil)
+	_ sessionadapter.StatsReader             = (*Adapter)(nil)
+	_ sessionadapter.TurnReader              = (*Adapter)(nil)
+	_ sessionadapter.FactsReader             = (*Adapter)(nil)
+	_ sessionadapter.UserRowsReader          = (*Adapter)(nil)
+	_ sessionadapter.TurnOutcomeReporter     = (*Adapter)(nil)
+	_ sessionadapter.SessionController       = (*Adapter)(nil)
+	_ sessionadapter.SettlementReader        = (*Adapter)(nil)
+	_ sessionadapter.ModelSelector           = (*Adapter)(nil)
+	_ sessionadapter.SessionModelReader      = (*Adapter)(nil)
+	_ sessionadapter.PermissionReader        = (*Adapter)(nil)
+	_ sessionadapter.PermissionWriter        = (*Adapter)(nil)
+	_ sessionadapter.QuestionReader          = (*Adapter)(nil)
+	_ sessionadapter.QuestionAnswerer        = (*Adapter)(nil)
+	_ sessionadapter.ApprovalReader          = (*Adapter)(nil)
+	_ sessionadapter.ApprovalAnswerer        = (*Adapter)(nil)
+	_ sessionadapter.TitleReader             = (*Adapter)(nil)
+	_ sessionadapter.TitleWriter             = (*Adapter)(nil)
+	_ sessionadapter.TitleLister             = (*Adapter)(nil)
+	_ sessionadapter.ToolPartReader          = (*Adapter)(nil)
+	_ sessionadapter.MediaReader             = (*Adapter)(nil)
+	_ sessionadapter.TranscriptRevisioner    = (*Adapter)(nil)
+	_ sessionadapter.TranscriptFollower      = (*Adapter)(nil)
+	_ sessionadapter.TranscriptSearcher      = (*Adapter)(nil)
+	_ sessionadapter.SessionDescriber        = (*Adapter)(nil)
 )
 
 // NewFactory returns the sessionadapter factory for the claude runner kind.
@@ -93,19 +122,22 @@ func (f factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
 		cacheDir = defaultClaudeCacheDir(home)
 	}
 	a := &Adapter{
-		src:               src,
-		opts:              f.opts,
-		home:              home,
-		cacheDir:          cacheDir,
-		turns:             map[string]*turn{},
-		sessions:          map[string]*liveSession{},
-		sessionOps:        map[string]*sync.Mutex{},
-		leases:            map[string]*lease{},
-		lastActivity:      map[string]sessiondata.ActivityState{},
-		identities:        newIdentityStore(cacheDir),
-		hub:               newEventHub(),
-		idleTimeout:       defaultIdleTimeout,
-		idleSweepInterval: defaultIdleSweepInterval,
+		src:                src,
+		opts:               f.opts,
+		home:               home,
+		cacheDir:           cacheDir,
+		turns:              map[string]*turn{},
+		sessions:           map[string]*liveSession{},
+		sessionOps:         map[string]*sync.Mutex{},
+		sessionModels:      map[string]string{},
+		sessionPermissions: map[string]string{},
+		settlements:        map[string]settlementRecord{},
+		leases:             map[string]*lease{},
+		lastActivity:       map[string]sessiondata.ActivityState{},
+		identities:         newIdentityStore(cacheDir),
+		hub:                newEventHub(),
+		idleTimeout:        defaultIdleTimeout,
+		idleSweepInterval:  defaultIdleSweepInterval,
 	}
 	if f.opts.IdleTimeout > 0 {
 		a.idleTimeout = f.opts.IdleTimeout
@@ -123,14 +155,17 @@ type Adapter struct {
 	home     string
 	cacheDir string
 
-	mu                sync.Mutex
-	turns             map[string]*turn
-	sessions          map[string]*liveSession
-	sessionOps        map[string]*sync.Mutex
-	leases            map[string]*lease
-	lastActivity      map[string]sessiondata.ActivityState
-	idleTimeout       time.Duration
-	idleSweepInterval time.Duration
+	mu                 sync.Mutex
+	turns              map[string]*turn
+	sessions           map[string]*liveSession
+	sessionOps         map[string]*sync.Mutex
+	sessionModels      map[string]string
+	sessionPermissions map[string]string
+	settlements        map[string]settlementRecord
+	leases             map[string]*lease
+	lastActivity       map[string]sessiondata.ActivityState
+	idleTimeout        time.Duration
+	idleSweepInterval  time.Duration
 
 	identities *identityStore
 	hub        *eventHub

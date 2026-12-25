@@ -43,9 +43,15 @@ type liveSession struct {
 
 	lastEventAt atomic.Int64
 
-	mu      sync.Mutex
-	active  *turn
-	pending int
+	mu     sync.Mutex
+	active *turn
+	queue  []*turn
+	steers []*turn
+
+	controlMu sync.Mutex
+	controls  map[string]*pendingControl
+	waiters   map[string]chan hostControlResult
+	pending   atomic.Int64
 }
 
 func (s *liveSession) alive() bool {
@@ -86,11 +92,14 @@ func (s *liveSession) idleEligible(now time.Time) bool {
 		return false
 	}
 	s.mu.Lock()
-	if s.active != nil || s.pending > 0 {
+	if s.active != nil || len(s.queue) > 0 || len(s.steers) > 0 {
 		s.mu.Unlock()
 		return false
 	}
 	s.mu.Unlock()
+	if s.pending.Load() > 0 {
+		return false
+	}
 	last := time.UnixMilli(s.lastEventAt.Load())
 	return !now.Before(last.Add(s.adapter.idleTimeout))
 }
@@ -214,14 +223,20 @@ func (s *liveSession) readLoop(stdout io.ReadCloser) {
 
 func (s *liveSession) handleExit(waitErr error) {
 	s.mu.Lock()
-	t := s.active
+	active := s.active
 	s.active = nil
+	queued := append([]*turn(nil), s.queue...)
+	s.queue = nil
+	steered := append([]*turn(nil), s.steers...)
+	s.steers = nil
 	s.mu.Unlock()
-	if t == nil {
-		return
+	for _, t := range append([]*turn{active}, append(steered, queued...)...) {
+		if t == nil {
+			continue
+		}
+		t.handleExit(waitErr, s.stderr.String())
+		t.finish()
 	}
-	t.handleExit(waitErr, s.stderr.String())
-	t.finish()
 }
 
 func (s *liveSession) handleLine(line []byte) {
@@ -242,7 +257,9 @@ func (s *liveSession) handleLine(line []byte) {
 	case "result":
 		s.handleResultLine(line)
 	case "control_request":
-		s.handleControlRequest(env)
+		s.handleControlRequest(line)
+	case "control_response":
+		s.handleControlResponseLine(line)
 	}
 }
 
@@ -254,22 +271,30 @@ func (s *liveSession) handleResultLine(line []byte) {
 	t.handleResultLine(line)
 	s.clearActive(t)
 	t.finish()
+	s.promoteNext()
 }
 
-func (s *liveSession) handleControlRequest(env lineEnvelope) {
-	response := map[string]any{
-		"type": "control_response",
-		"response": map[string]any{
-			"subtype":    "error",
-			"request_id": env.RequestID,
-			"error":      "claude adapter does not support interactive control requests",
-		},
+func (s *liveSession) promoteNext() {
+	s.mu.Lock()
+	var next *turn
+	if len(s.steers) > 0 {
+		next = s.steers[0]
+		s.steers = s.steers[1:]
+	} else if len(s.queue) > 0 {
+		next = s.queue[0]
+		s.queue = s.queue[1:]
 	}
-	raw, err := json.Marshal(response)
-	if err != nil {
+	if next != nil {
+		s.active = next
+	}
+	s.mu.Unlock()
+	if next == nil {
 		return
 	}
-	_ = s.writeLine(string(raw))
+	s.adapter.mu.Lock()
+	s.adapter.turns[s.sessionID] = next
+	s.adapter.mu.Unlock()
+	s.adapter.emitActivity(s.sessionID)
 }
 
 func (a *Adapter) sessionOp(sessionID string) *sync.Mutex {
@@ -293,6 +318,8 @@ func launchPermissionMode(mode string) string {
 
 func (s *liveSession) configMatches(in turnInput) bool {
 	model := strings.TrimSpace(in.model)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.workspace == in.workspace &&
 		(model == "" || s.model == model) &&
 		s.permissionMode == launchPermissionMode(in.permissionMode)
@@ -330,6 +357,8 @@ func (a *Adapter) spawnLiveSession(in turnInput, op *sync.Mutex) (*liveSession, 
 		stdin:          stdin,
 		stderr:         stderr,
 		exited:         make(chan struct{}),
+		controls:       map[string]*pendingControl{},
+		waiters:        map[string]chan hostControlResult{},
 	}
 	s.touch()
 	a.mu.Lock()
@@ -345,11 +374,11 @@ func (a *Adapter) ensureLiveSession(in turnInput, op *sync.Mutex) (*liveSession,
 	s := a.sessions[in.sessionID]
 	a.mu.Unlock()
 	if s != nil {
-		if s.activeTurn() != nil {
-			return nil, fmt.Errorf("%w: a claude turn is already running for this session", sessiondata.ErrPromptServiceUnavailable)
-		}
 		if s.alive() && !s.closing.Load() && s.configMatches(in) {
 			return s, nil
+		}
+		if s.activeTurn() != nil {
+			return nil, fmt.Errorf("%w: a claude turn is already running for this session", sessiondata.ErrPromptServiceUnavailable)
 		}
 		s.closeGracefully()
 		a.mu.Lock()

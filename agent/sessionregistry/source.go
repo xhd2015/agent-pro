@@ -484,14 +484,19 @@ func capabilitiesFor(runner string) Capabilities {
 		// answers the session's own user rows from the same transcript.
 		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, LiveHosting: true, Subscribe: true, ActivityEvents: true, EventHealth: true, Settlement: true, CompactionSummary: true, Interrupt: true, Create: true, Archive: true, Fork: true, Permission: true, Verify: true}
 	case sessionactivity.RunnerClaude:
-		// Claude Code has no daemon: one `claude -p` process carries a turn over
-		// the Agent SDK's stream-json stdio protocol. Its core layer covers the
-		// model catalog, session creation and listing, durable transcript and
-		// live event subscription, message delivery with images, and Activity
-		// sensing. Everything else (queue/steer, commands, compaction, usage,
-		// model selection, sessions control, editing/forking/archiving) is not
-		// an adapter interface yet and stays false.
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, ModelCatalog: true, Create: true, Subscribe: true, ActivityEvents: true}
+		// Claude Code has no daemon: one long-lived `claude -p` stream-json
+		// process serves a session's turns. The regular layer is covered by
+		// the adapter interfaces (queue/steer, commands, compaction summary,
+		// usage/stats/facts/turns, model and permission selection, live
+		// questions/approvals, interrupt, settlement and verification).
+		// Per-item queue editing/steering and pause/continue remain unsupported.
+		return Capabilities{
+			List: true, Live: true, Transcript: true, Send: true, SendImages: true,
+			SendSteer: true, Queue: true, Command: true, Model: true, SessionModel: true,
+			ModelCatalog: true, Permission: true, Questions: true, Approvals: true,
+			Interrupt: true, Settlement: true, CompactionSummary: true, Verify: true,
+			Create: true, Subscribe: true, ActivityEvents: true,
+		}
 	case sessionactivity.RunnerGrok:
 		// Grok can be read live -- a status, a transcript -- but this build has no
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table

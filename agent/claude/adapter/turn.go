@@ -47,11 +47,15 @@ type turn struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	mu        sync.Mutex
-	state     turnState
-	accepted  bool
-	gotResult bool
-	settled   bool
+	mu            sync.Mutex
+	state         turnState
+	accepted      bool
+	gotResult     bool
+	settled       bool
+	interrupted   bool
+	resultText    string
+	resultSubtype string
+	resultIsError bool
 
 	ack      chan error
 	ackOnce  sync.Once
@@ -69,6 +73,18 @@ func (t *turn) hasResult() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.gotResult
+}
+
+func (t *turn) markInterrupted() {
+	t.mu.Lock()
+	t.interrupted = true
+	t.mu.Unlock()
+}
+
+func (t *turn) resultSnapshot() (text, subtype string, isError, interrupted bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.resultText, t.resultSubtype, t.resultIsError, t.interrupted
 }
 
 func (t *turn) setState(kind sessiondata.Kind, detail string, live bool, outcome, model string) {
@@ -141,6 +157,10 @@ func turnArgs(in turnInput) []string {
 }
 
 func buildPromptLine(messageUUID, text string, images []sessiondata.PromptImage) (string, error) {
+	return buildPromptLineWithPriority(messageUUID, text, images, "")
+}
+
+func buildPromptLineWithPriority(messageUUID, text string, images []sessiondata.PromptImage, priority string) (string, error) {
 	parts := make([]any, 0, 1+len(images))
 	if text != "" {
 		parts = append(parts, map[string]any{"type": "text", "text": text})
@@ -171,6 +191,9 @@ func buildPromptLine(messageUUID, text string, images []sessiondata.PromptImage)
 		},
 		"parent_tool_use_id": nil,
 		"session_id":         "",
+	}
+	if strings.TrimSpace(priority) != "" {
+		payload["priority"] = strings.TrimSpace(priority)
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -433,8 +456,14 @@ func (t *turn) handleResultLine(line []byte) {
 		return
 	}
 	t.gotResult = true
+	t.resultText = ev.Result
+	t.resultSubtype = ev.Subtype
+	t.resultIsError = ev.IsError
 	t.mu.Unlock()
 	outcome, kind := resultOutcome(ev.Subtype, ev.IsError)
+	if t.interrupted && ev.Subtype == "error_during_execution" {
+		outcome, kind = "stopped", sessiondata.Aborted
+	}
 	t.setState(kind, "", false, outcome, "")
 	t.publishSettled(outcome)
 }
@@ -504,4 +533,5 @@ func (t *turn) publishSettled(outcome string) {
 		Turns:     turns,
 		Verdict:   roundVerdictForOutcome(outcome),
 	})
+	t.adapter.recordSettlement(t.sessionID, outcome, atMs)
 }
