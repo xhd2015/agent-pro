@@ -384,8 +384,12 @@ type codexTurnNotification struct {
 }
 
 type codexErrorNotification struct {
-	ThreadID  string         `json:"threadId"`
-	TurnID    string         `json:"turnId"`
+	ThreadID string `json:"threadId"`
+	TurnID   string `json:"turnId"`
+	// WillRetry is the app-server's live advice that a transient turn error may
+	// be followed by a retry. Codex keeps response-stream retries in memory and
+	// does not persist them in its rollout, so this flag is never a durable
+	// retry record and must not be projected onto a transcript retry row.
 	WillRetry bool           `json:"willRetry"`
 	Error     codexTurnError `json:"error"`
 }
@@ -530,7 +534,10 @@ func (a *Adapter) handleNotification(w *codexWatcher, n appserver.Notification) 
 		a.subMu.Lock()
 		defer a.subMu.Unlock()
 		// Only keep errors for a turn that is compacting; a normal turn's error
-		// is not a compaction failure.
+		// is not a compaction failure. p.WillRetry is live-only and is
+		// deliberately not turned into a retry event or row: Codex persists no
+		// retry records in its rollout, so a durable transcript read could not
+		// replay what this notification claimed.
 		if _, tracked := w.attempts[turnID]; !tracked {
 			return false
 		}
