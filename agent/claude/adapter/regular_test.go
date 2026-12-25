@@ -74,3 +74,28 @@ func TestRegularCompactionSummaryFromTranscript(t *testing.T) {
 		t.Fatalf("compaction summary = %+v err=%v", summary, err)
 	}
 }
+
+func TestRegularAskFromTranscriptQuestionToolUse(t *testing.T) {
+	a := newTestAdapter(t)
+	writeClaudeTranscript(t, a.home, "ask-s1",
+		`{"type":"assistant","uuid":"ask-a1","timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"tool_use","id":"toolu-ask","name":"AskUserQuestion","input":{"questions":[{"question":"Pick?","header":"Fruit","multiSelect":false,"options":[{"label":"A","description":"first"},{"label":"B","description":"second"}]}]}}]}}`,
+	)
+	page, err := a.Transcript(context.Background(), "ask-s1", sessiondata.Query{IncludeTools: true, Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range page.Rows {
+		if row.Kind != "tool" || row.Tool != "AskUserQuestion" {
+			continue
+		}
+		if row.Ask == nil || row.Ask.CallID != "toolu-ask" || len(row.Ask.Questions) != 1 {
+			t.Fatalf("ask row = %+v", row.Ask)
+		}
+		q := row.Ask.Questions[0]
+		if q.ID != "Pick?" || q.Question != "Pick?" || q.Header != "Fruit" || len(q.Options) != 2 {
+			t.Fatalf("ask question = %+v", q)
+		}
+		return
+	}
+	t.Fatalf("AskUserQuestion tool row missing: %+v", page.Rows)
+}

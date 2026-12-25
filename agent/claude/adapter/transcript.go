@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -92,8 +93,22 @@ func (a *Adapter) Transcript(ctx context.Context, sessionID string, q sessiondat
 		return page, nil
 	}
 	page.Rows = make([]sessiondata.Message, 0, end-start)
+	askAnswers := map[string][]sessiondata.AskAnswer{}
+	for _, row := range scan.Rows {
+		if row.Kind == "tool" && row.Tool == "" && row.Ref != "" {
+			if answers := askAnswersOfToolResult(row.Text); len(answers) > 0 {
+				askAnswers[row.Ref] = answers
+			}
+		}
+	}
 	for i := start; i < end; i++ {
-		page.Rows = append(page.Rows, a.messageOf(sessionID, visible[i], int64(i+1)))
+		msg := a.messageOf(sessionID, visible[i], int64(i+1))
+		if msg.Ask != nil && msg.Ask.CallID != "" {
+			if answers := askAnswers[msg.Ask.CallID]; len(answers) > 0 {
+				msg.Ask.Answers = answers
+			}
+		}
+		page.Rows = append(page.Rows, msg)
 	}
 	page.Window = sessiondata.Window{
 		Older:    rowCursor(start),
@@ -149,6 +164,7 @@ func (a *Adapter) messageOf(sessionID string, row claudesessions.Row, seq int64)
 		Ref:     row.Ref,
 		Pending: row.Pending,
 		Error:   row.Error,
+		Ask:     askOfClaudeRow(row),
 	}
 	if row.Kind == "user" && row.RecordUUID != "" {
 		if requestID, ok := a.identities.lookup(sessionID, row.RecordUUID); ok {
@@ -156,6 +172,59 @@ func (a *Adapter) messageOf(sessionID string, row claudesessions.Row, seq int64)
 		}
 	}
 	return msg
+}
+
+// askOfClaudeRow maps a Claude AskUserQuestion tool_use row onto the neutral
+// Ask card shape. Claude's input carries no stable question id, so the
+// question text is the id -- the same key AnswerQuestion resolves against.
+func askOfClaudeRow(row claudesessions.Row) *sessiondata.Ask {
+	if row.Kind != "tool" || !strings.EqualFold(strings.TrimSpace(row.Tool), "AskUserQuestion") || strings.TrimSpace(row.Text) == "" {
+		return nil
+	}
+	var input struct {
+		Questions []struct {
+			Question    string `json:"question"`
+			Header      string `json:"header"`
+			MultiSelect bool   `json:"multiSelect"`
+			Options     []struct {
+				Label       string `json:"label"`
+				Description string `json:"description"`
+			} `json:"options"`
+		} `json:"questions"`
+	}
+	if err := json.Unmarshal([]byte(row.Text), &input); err != nil || len(input.Questions) == 0 {
+		return nil
+	}
+	ask := &sessiondata.Ask{CallID: row.Ref, Questions: make([]sessiondata.AskQuestion, 0, len(input.Questions))}
+	for _, q := range input.Questions {
+		text := strings.TrimSpace(q.Question)
+		aq := sessiondata.AskQuestion{ID: text, Question: text, Header: q.Header, MultiSelect: q.MultiSelect}
+		for _, option := range q.Options {
+			aq.Options = append(aq.Options, sessiondata.AskOption{Label: option.Label, Description: option.Description})
+		}
+		ask.Questions = append(ask.Questions, aq)
+	}
+	return ask
+}
+
+// askAnswersOfToolResult reads the answer batch a Claude tool_result carries,
+// when the CLI serializes it as JSON.
+func askAnswersOfToolResult(text string) []sessiondata.AskAnswer {
+	var payload struct {
+		Answers []struct {
+			ID       string   `json:"id"`
+			Selected []string `json:"selected"`
+			Custom   string   `json:"custom"`
+		} `json:"answers"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(text)), &payload); err != nil || len(payload.Answers) == 0 {
+		return nil
+	}
+	answers := make([]sessiondata.AskAnswer, 0, len(payload.Answers))
+	for _, answer := range payload.Answers {
+		answers = append(answers, sessiondata.AskAnswer{ID: answer.ID, Selected: answer.Selected, Custom: answer.Custom})
+	}
+	return answers
 }
 
 // readMeta scans one session's transcript metadata; found is false when the
