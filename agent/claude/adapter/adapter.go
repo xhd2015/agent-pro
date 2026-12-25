@@ -81,6 +81,7 @@ var (
 	_ sessionadapter.SessionModelReader      = (*Adapter)(nil)
 	_ sessionadapter.PermissionReader        = (*Adapter)(nil)
 	_ sessionadapter.PermissionWriter        = (*Adapter)(nil)
+	_ sessionadapter.PermissionSupport       = (*Adapter)(nil)
 	_ sessionadapter.QuestionReader          = (*Adapter)(nil)
 	_ sessionadapter.QuestionAnswerer        = (*Adapter)(nil)
 	_ sessionadapter.ApprovalReader          = (*Adapter)(nil)

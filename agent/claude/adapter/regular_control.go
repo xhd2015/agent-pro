@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	claudesessions "github.com/xhd2015/agent-pro/agent/claude/sessions"
+	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
@@ -402,6 +403,22 @@ func (a *Adapter) Permission(ctx context.Context, sessionID string) (sessiondata
 	}, nil
 }
 
+// SupportedPermission declares Claude Code's permission capability. The live
+// set_permission_mode host control request is accepted while a turn runs and
+// applies immediately to the running turn's remaining tool calls (verified on
+// Claude Code 2.1.358).
+func (a *Adapter) SupportedPermission() sessionadapter.PermissionCapabilities {
+	return sessionadapter.PermissionCapabilities{
+		Read:         true,
+		Write:        true,
+		WhileRunning: sessiondata.PermissionChangeImmediate,
+	}
+}
+
+// SetPermission applies one of Claude's permission modes. On a live session it
+// sends the set_permission_mode host control request, which Claude accepts
+// while a turn is running: the running turn's remaining tool calls use the new
+// mode. A session with no live process answers ErrPermissionUnavailable.
 func (a *Adapter) SetPermission(ctx context.Context, sessionID, preset string, opts sessiondata.PermissionOptions) (string, error) {
 	preset = strings.TrimSpace(preset)
 	valid := false
