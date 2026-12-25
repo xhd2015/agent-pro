@@ -66,6 +66,10 @@ type Options struct {
 	// leaves it nil -- which a bridged adapter answers with
 	// sessiondata.ErrLLMProxyNotConfigured rather than by silently listing less.
 	LLMProxyModels func(ctx context.Context) (sessiondata.LLMProxyModelListing, error)
+	// SessionTransferDir is the directory the DSH adapter records file-level
+	// session transfer progress/idempotency entries in. Empty keeps them in
+	// memory only.
+	SessionTransferDir string
 }
 
 // Factories returns the built-in runner adapter factories, with the optional
@@ -88,6 +92,7 @@ func Factories(opts ...Options) []sessionadapter.Factory {
 			CompactIntoNew: o.CompactIntoNew,
 			Endpoint:       o.DSHEndpoint,
 			OpenBrowser:    o.OpenBrowser,
+			TransferDir:    o.SessionTransferDir,
 		}),
 		codexadapter.NewFactory(codexadapter.Options{LLMProxyModels: o.LLMProxyModels, CodexVersion: o.CodexVersion}),
 		grokadapter.NewFactory(),

@@ -16,14 +16,16 @@ import (
 // A runner that cannot export implements nothing here and is refused through
 // the Registry, never by a caller branching on runner kind.
 type SessionExporter interface {
-	ExportSession(ctx context.Context, sessionID string) (sessiondata.SessionArchive, error)
+	ExportSession(ctx context.Context, req sessiondata.SessionExportRequest) (sessiondata.SessionArchive, error)
 }
 
 // SessionImporter is the optional capability of a runner adapter that can
 // materialize one session from a complete file-level archive.
 //
 // ImportRequest.SessionID optionally pins the new session id so an idempotent
-// retry of the same import lands on the same session rather than a second one.
+// retry of the same import lands on the same session rather than a second one,
+// and ImportRequest.OperationID lets the adapter answer a repeated operation
+// from its recorded progress instead of importing twice.
 type SessionImporter interface {
 	ImportSession(ctx context.Context, req sessiondata.SessionImportRequest) (sessiondata.SessionImportResult, error)
 }
@@ -32,7 +34,18 @@ type SessionImporter interface {
 // one session through its store. A session already absent answers Deleted false
 // rather than an error, so a repeated delete is idempotent.
 type SessionDeleter interface {
-	DeleteSession(ctx context.Context, sessionID string) (sessiondata.SessionDeleteResult, error)
+	DeleteSession(ctx context.Context, req sessiondata.SessionDeleteRequest) (sessiondata.SessionDeleteResult, error)
+}
+
+// SessionTransferProgressReader is the optional capability of a runner adapter
+// that records its file-level transfer operations' progress by operation id.
+//
+// A caller that supplied an OperationID on export/import/delete can read the
+// recorded progress (and its terminal state) here after the fact, across a
+// restart: the record is the adapter's durable one. found is false when the
+// adapter holds no record for that operation.
+type SessionTransferProgressReader interface {
+	SessionTransferProgress(ctx context.Context, operationID string) (progress sessiondata.SessionTransferProgress, found bool, err error)
 }
 
 // SessionTransferCapabilities is the static capability set of one adapter for
@@ -53,10 +66,8 @@ type SessionTransferCapabilities struct {
 // and dsh-go share the dsh kind), and a Go interface cannot be implemented
 // conditionally per source; an adapter that serves such sources implements this
 // to answer for its own Source. The answer is authoritative for that Source: it
-// may name an operation whose interface method has not landed yet (stage 2
-// declares the capability, the adapter implements the methods in the next
-// step), and a call before then is refused through the Registry with
-// ErrUnsupportedRunner.
+// may name an operation whose interface method has not landed yet, and a call
+// before then is refused through the Registry with ErrUnsupportedRunner.
 type SessionTransferSupport interface {
 	SupportedSessionTransfer() SessionTransferCapabilities
 }

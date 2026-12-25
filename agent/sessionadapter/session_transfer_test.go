@@ -14,16 +14,19 @@ type transferAdapter struct {
 	archive    sessiondata.SessionArchive
 	exportErr  error
 	exportedID string
+	exportOpID string
 	imported   sessiondata.SessionImportResult
 	importErr  error
 	importReq  sessiondata.SessionImportRequest
 	deleted    sessiondata.SessionDeleteResult
 	deleteErr  error
 	deletedID  string
+	deleteOpID string
 }
 
-func (a *transferAdapter) ExportSession(_ context.Context, sessionID string) (sessiondata.SessionArchive, error) {
-	a.exportedID = sessionID
+func (a *transferAdapter) ExportSession(_ context.Context, req sessiondata.SessionExportRequest) (sessiondata.SessionArchive, error) {
+	a.exportedID = req.SessionID
+	a.exportOpID = req.OperationID
 	return a.archive, a.exportErr
 }
 
@@ -32,8 +35,9 @@ func (a *transferAdapter) ImportSession(_ context.Context, req sessiondata.Sessi
 	return a.imported, a.importErr
 }
 
-func (a *transferAdapter) DeleteSession(_ context.Context, sessionID string) (sessiondata.SessionDeleteResult, error) {
-	a.deletedID = sessionID
+func (a *transferAdapter) DeleteSession(_ context.Context, req sessiondata.SessionDeleteRequest) (sessiondata.SessionDeleteResult, error) {
+	a.deletedID = req.SessionID
+	a.deleteOpID = req.OperationID
 	return a.deleted, a.deleteErr
 }
 
@@ -49,7 +53,7 @@ type exportOnlyAdapter struct {
 	fakeAdapter
 }
 
-func (a *exportOnlyAdapter) ExportSession(context.Context, string) (sessiondata.SessionArchive, error) {
+func (a *exportOnlyAdapter) ExportSession(context.Context, sessiondata.SessionExportRequest) (sessiondata.SessionArchive, error) {
 	return sessiondata.SessionArchive{}, nil
 }
 
@@ -57,7 +61,7 @@ type deleteOnlyAdapter struct {
 	fakeAdapter
 }
 
-func (a *deleteOnlyAdapter) DeleteSession(context.Context, string) (sessiondata.SessionDeleteResult, error) {
+func (a *deleteOnlyAdapter) DeleteSession(context.Context, sessiondata.SessionDeleteRequest) (sessiondata.SessionDeleteResult, error) {
 	return sessiondata.SessionDeleteResult{}, nil
 }
 
@@ -148,16 +152,16 @@ func TestRegistrySessionTransferRefusesUnsupportedSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The dsh source's adapter (fakeAdapter) implements nothing.
-	if _, err := registry.ExportSession(context.Background(), "dsh", "session-a"); !errors.Is(err, ErrUnsupportedRunner) {
+	if _, err := registry.ExportSession(context.Background(), "dsh", sessiondata.SessionExportRequest{SessionID: "session-a"}); !errors.Is(err, ErrUnsupportedRunner) {
 		t.Fatalf("export unsupported = %v, want ErrUnsupportedRunner", err)
 	}
 	if _, err := registry.ImportSession(context.Background(), "dsh", sessiondata.SessionImportRequest{}); !errors.Is(err, ErrUnsupportedRunner) {
 		t.Fatalf("import unsupported = %v, want ErrUnsupportedRunner", err)
 	}
-	if _, err := registry.DeleteSession(context.Background(), "dsh", "session-a"); !errors.Is(err, ErrUnsupportedRunner) {
+	if _, err := registry.DeleteSession(context.Background(), "dsh", sessiondata.SessionDeleteRequest{SessionID: "session-a"}); !errors.Is(err, ErrUnsupportedRunner) {
 		t.Fatalf("delete unsupported = %v, want ErrUnsupportedRunner", err)
 	}
-	if _, err := registry.ExportSession(context.Background(), "missing", "session-a"); !errors.Is(err, ErrUnknownSource) {
+	if _, err := registry.ExportSession(context.Background(), "missing", sessiondata.SessionExportRequest{SessionID: "session-a"}); !errors.Is(err, ErrUnknownSource) {
 		t.Fatalf("export unknown = %v, want ErrUnknownSource", err)
 	}
 	if caps := registry.SessionTransferCapabilities("dsh"); caps != (SessionTransferCapabilities{}) {
@@ -181,22 +185,22 @@ func TestRegistryExportSessionCarriesAndValidatesTheArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	archive, err := registry.ExportSession(context.Background(), "dsh-go", " session-a ")
+	archive, err := registry.ExportSession(context.Background(), "dsh-go", sessiondata.SessionExportRequest{SessionID: " session-a ", OperationID: " op-1 "})
 	if err != nil {
 		t.Fatalf("ExportSession: %v", err)
 	}
-	if adapter.exportedID != "session-a" {
-		t.Fatalf("adapter got session id %q", adapter.exportedID)
+	if adapter.exportedID != "session-a" || adapter.exportOpID != "op-1" {
+		t.Fatalf("adapter got session id %q / operation %q", adapter.exportedID, adapter.exportOpID)
 	}
 	if err := archive.Validate(); err != nil || string(archive.Data) != string(data) {
 		t.Fatalf("archive = %+v, %v", archive, err)
 	}
-	if _, err := registry.ExportSession(context.Background(), "dsh-go", "  "); err == nil {
+	if _, err := registry.ExportSession(context.Background(), "dsh-go", sessiondata.SessionExportRequest{SessionID: "  "}); err == nil {
 		t.Fatal("export without a session id accepted")
 	}
 	// An adapter returning a descriptor that disagrees with its bytes is refused.
 	adapter.archive.Size++
-	if _, err := registry.ExportSession(context.Background(), "dsh-go", "session-a"); !errors.Is(err, sessiondata.ErrSessionArchiveInvalid) {
+	if _, err := registry.ExportSession(context.Background(), "dsh-go", sessiondata.SessionExportRequest{SessionID: "session-a"}); !errors.Is(err, sessiondata.ErrSessionArchiveInvalid) {
 		t.Fatalf("invalid archive = %v, want ErrSessionArchiveInvalid", err)
 	}
 }
@@ -242,11 +246,74 @@ func TestRegistryDeleteSessionCarriesTheSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := registry.DeleteSession(context.Background(), "dsh-go", "session-a")
+	got, err := registry.DeleteSession(context.Background(), "dsh-go", sessiondata.SessionDeleteRequest{SessionID: "session-a"})
 	if err != nil || !got.Deleted || adapter.deletedID != "session-a" {
 		t.Fatalf("delete = %+v, %v (adapter saw %q)", got, err, adapter.deletedID)
 	}
-	if _, err := registry.DeleteSession(context.Background(), "dsh-go", ""); err == nil {
+	if _, err := registry.DeleteSession(context.Background(), "dsh-go", sessiondata.SessionDeleteRequest{SessionID: ""}); err == nil {
 		t.Fatal("delete without a session id accepted")
+	}
+}
+
+// progressAdapter implements the optional progress reader over a fixed answer.
+type progressAdapter struct {
+	fakeAdapter
+	progress sessiondata.SessionTransferProgress
+	found    bool
+	err      error
+	opID     string
+}
+
+func (a *progressAdapter) SessionTransferProgress(_ context.Context, operationID string) (sessiondata.SessionTransferProgress, bool, error) {
+	a.opID = operationID
+	return a.progress, a.found, a.err
+}
+
+type progressFactory struct{ adapter *progressAdapter }
+
+func (f progressFactory) Kind() string { return "dsh" }
+func (f progressFactory) Open(src sessiondata.Source) (Adapter, error) {
+	f.adapter.src = src
+	return f.adapter, nil
+}
+
+func TestRegistrySessionTransferProgressReadsTheRecordedOperation(t *testing.T) {
+	want := sessiondata.SessionTransferProgress{
+		OperationID: "op-1", SourceID: "dsh-go", Kind: sessiondata.SessionTransferImport,
+		State: sessiondata.SessionTransferSucceeded, Phase: sessiondata.SessionTransferSettled,
+		SessionID: "session-new", BytesDone: 12, BytesTotal: 12,
+	}
+	adapter := &progressAdapter{progress: want, found: true}
+	registry, err := New(Options{
+		Sources: []sessiondata.Source{
+			{ID: "dsh-go", Runner: "dsh", Home: "/w/dsh-go"},
+			{ID: "codex", Runner: "codex"},
+		},
+		Factories: []Factory{progressFactory{adapter: adapter}, &fakeFactory{kind: "codex"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := registry.SessionTransferProgress(context.Background(), "dsh-go", " op-1 ")
+	if err != nil || !found || got != want {
+		t.Fatalf("progress = %+v, %v, %v", got, found, err)
+	}
+	if adapter.opID != "op-1" {
+		t.Fatalf("adapter got operation id %q", adapter.opID)
+	}
+	// No record for the operation is found=false with no error.
+	adapter.found = false
+	if _, found, err := registry.SessionTransferProgress(context.Background(), "dsh-go", "op-missing"); err != nil || found {
+		t.Fatalf("missing progress = found=%v err=%v", found, err)
+	}
+	// An adapter that records no progress has no capability for the door.
+	if _, _, err := registry.SessionTransferProgress(context.Background(), "codex", "op-1"); !errors.Is(err, ErrUnsupportedRunner) {
+		t.Fatalf("no progress reader = %v, want ErrUnsupportedRunner", err)
+	}
+	if _, _, err := registry.SessionTransferProgress(context.Background(), "missing", "op-1"); !errors.Is(err, ErrUnknownSource) {
+		t.Fatalf("unknown source = %v, want ErrUnknownSource", err)
+	}
+	if _, _, err := registry.SessionTransferProgress(context.Background(), "dsh-go", "  "); err == nil {
+		t.Fatal("progress without an operation id accepted")
 	}
 }

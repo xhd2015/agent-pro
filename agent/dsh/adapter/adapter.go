@@ -21,6 +21,7 @@ import (
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 	"github.com/xhd2015/agent-pro/agent/sessionstore"
+	"github.com/xhd2015/agent-pro/agent/sessiontransfer/journal"
 	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
@@ -55,6 +56,12 @@ type Adapter struct {
 	usageMu      sync.Mutex
 	usageClock   uint64
 	usageLedgers map[string]*usageLedger
+
+	// transfers records file-level session transfer operations by operation id:
+	// progress and the terminal import/delete result an idempotent retry answers
+	// from.
+	transferMu sync.Mutex
+	transfers  *journal.Store
 
 	opts Options
 
@@ -403,7 +410,7 @@ func (f factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
 	if src.Runner != RunnerKind {
 		return nil, fmt.Errorf("dsh adapter cannot serve runner %q", src.Runner)
 	}
-	a := &Adapter{src: src, opts: f.opts}
+	a := &Adapter{src: src, opts: f.opts, transfers: journal.Open(f.opts.TransferDir)}
 	// The source's evidence is filed under its directory, so every caller that
 	// holds only a Source -- the shared waiter, a follow of the same log -- reads
 	// through this adapter instead of through a process-wide hook. It is the

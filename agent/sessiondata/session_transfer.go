@@ -34,6 +34,12 @@ var (
 	ErrSessionCwdInvalid = errors.New("the target directory is not usable")
 	// ErrSessionExists means the import named a session id that already exists.
 	ErrSessionExists = errors.New("the session already exists")
+	// ErrSessionTransferInvalidRequest means the transfer request itself is
+	// malformed (a missing session id, an unusable option).
+	ErrSessionTransferInvalidRequest = errors.New("the session transfer request is invalid")
+	// ErrSessionTransferPathInvalid means a path the transfer would use on the
+	// runner's machine is missing or not usable (not absolute, no parent dir).
+	ErrSessionTransferPathInvalid = errors.New("the session transfer path is not usable")
 )
 
 // SessionArchive is one session's complete file-level archive in neutral terms.
@@ -79,15 +85,35 @@ func (a SessionArchive) Validate() error {
 	return nil
 }
 
+// SessionExportRequest asks a runner to export one session as its complete
+// file-level archive. OperationID is the caller's operation identity: a
+// non-empty id lets the adapter record progress and answer an idempotent retry
+// from that record; empty runs the export without a record.
+type SessionExportRequest struct {
+	SessionID   string `json:"session_id"`
+	OperationID string `json:"operation_id,omitempty"`
+}
+
 // SessionImportRequest asks a runner to materialize one session from a complete
 // archive. Cwd is the target working directory; CreateCwd permits creating it
 // when absent. SessionID optionally pins the new session id, which is what
-// makes an idempotent retry of the same import safe.
+// makes an idempotent retry of the same import safe; OperationID is the caller's
+// operation identity (a retry of the same id reuses the pinned id and answers a
+// succeeded import from its record instead of importing twice).
 type SessionImportRequest struct {
-	Archive   SessionArchive `json:"archive"`
-	Cwd       string         `json:"cwd"`
-	SessionID string         `json:"session_id,omitempty"`
-	CreateCwd bool           `json:"create_cwd,omitempty"`
+	Archive     SessionArchive `json:"archive"`
+	Cwd         string         `json:"cwd"`
+	SessionID   string         `json:"session_id,omitempty"`
+	OperationID string         `json:"operation_id,omitempty"`
+	CreateCwd   bool           `json:"create_cwd,omitempty"`
+}
+
+// SessionDeleteRequest asks a runner to delete one session. OperationID is the
+// caller's operation identity for the same progress/idempotency purpose as on
+// export and import.
+type SessionDeleteRequest struct {
+	SessionID   string `json:"session_id"`
+	OperationID string `json:"operation_id,omitempty"`
 }
 
 // SessionImportResult reports the session an import created.

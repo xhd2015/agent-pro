@@ -88,6 +88,11 @@ type Options struct {
 	// a caller that owns its launch door (a declared test world) supplies its
 	// own so opening a page is answerable without a window.
 	OpenBrowser func(rawURL, browser string) error
+	// TransferDir is the directory the file-level session transfer records its
+	// operation progress and idempotency entries in (one JSON file per
+	// operation). Empty keeps them in memory only, which is what a caller with
+	// no data dir of its own (and a test) wants.
+	TransferDir string
 }
 
 // wait answers the wait door, defaulting to a timer bounded by ctx.
