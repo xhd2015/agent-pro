@@ -146,6 +146,11 @@ func (a *Adapter) startQueuedTurn(ctx context.Context, in turnInput, steer bool)
 	if err != nil {
 		return nil, err
 	}
+	if steer {
+		if active := s.activeTurn(); active != nil {
+			active.markInterrupted()
+		}
+	}
 	turnCtx, cancel := context.WithCancel(context.Background())
 	t := &turn{
 		adapter:     a,

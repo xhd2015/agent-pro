@@ -99,6 +99,18 @@ func runFakeClaude() error {
 	enc := json.NewEncoder(os.Stdout)
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 64*1024), 16<<20)
+	scenario := strings.TrimSpace(os.Getenv("CLAUDE_FAKE_SCENARIO"))
+	controlLog := strings.TrimSpace(os.Getenv("CLAUDE_FAKE_CONTROL_LOG"))
+	logControl := func(line string) {
+		if controlLog == "" {
+			return
+		}
+		f, err := os.OpenFile(controlLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err == nil {
+			_, _ = fmt.Fprintln(f, line)
+			_ = f.Close()
+		}
+	}
 	turnNo := 0
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
@@ -173,6 +185,62 @@ func runFakeClaude() error {
 			"model":          model,
 			"permissionMode": permissionMode,
 		})
+		if scenario == "approval" || scenario == "question" {
+			requestID := fmt.Sprintf("fake-ctl-%d", turnNo)
+			request := map[string]any{"subtype": "can_use_tool"}
+			if scenario == "question" {
+				request["tool_name"] = "AskUserQuestion"
+				request["tool_use_id"] = "q1"
+				request["requires_user_interaction"] = true
+				request["input"] = map[string]any{"questions": []any{map[string]any{"question": "Pick fruit?", "header": "Fruit", "multiSelect": false, "options": []any{map[string]any{"label": "Apple", "description": "red"}, map[string]any{"label": "Pear", "description": "green"}}}}}
+			} else {
+				request["tool_name"] = "Write"
+				request["tool_use_id"] = "w1"
+				request["description"] = "write a file"
+				request["input"] = map[string]any{"file_path": "fake.txt", "content": "hello"}
+			}
+			_ = enc.Encode(map[string]any{"type": "control_request", "request_id": requestID, "request": request})
+			for scanner.Scan() {
+				ctrlLine := bytes.TrimSpace(scanner.Bytes())
+				var m map[string]any
+				if json.Unmarshal(ctrlLine, &m) != nil {
+					continue
+				}
+				if m["type"] == "control_response" {
+					logControl(string(ctrlLine))
+					break
+				}
+			}
+		}
+		if scenario == "interrupt" {
+			for scanner.Scan() {
+				ctrlLine := bytes.TrimSpace(scanner.Bytes())
+				var m map[string]any
+				if json.Unmarshal(ctrlLine, &m) != nil {
+					continue
+				}
+				req, _ := m["request"].(map[string]any)
+				if m["type"] == "control_request" && req != nil && req["subtype"] == "interrupt" {
+					logControl(string(ctrlLine))
+					reqID, _ := m["request_id"].(string)
+					_ = enc.Encode(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"still_queued": []any{}}}})
+					break
+				}
+			}
+			_ = enc.Encode(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "", "session_id": sessionID})
+			continue
+		}
+		if scenario == "compaction" || scenario == "compaction_fail" {
+			_ = enc.Encode(map[string]any{"type": "system", "subtype": "status", "status": "compacting"})
+			resultText := "success"
+			if scenario == "compaction_fail" {
+				resultText = "error"
+			}
+			_ = enc.Encode(map[string]any{"type": "system", "subtype": "status", "status": "", "compact_result": resultText})
+			if scenario == "compaction" {
+				_ = enc.Encode(map[string]any{"type": "system", "subtype": "compact_boundary", "uuid": fmt.Sprintf("boundary-%d", turnNo), "compactMetadata": map[string]any{"trigger": "manual"}})
+			}
+		}
 		if delay > 0 {
 			time.Sleep(delay)
 		}
@@ -200,10 +268,14 @@ func runFakeClaude() error {
 		if err := enc.Encode(map[string]any{"type": "assistant", "message": assistantMessage}); err != nil {
 			return err
 		}
+		resultSubtype, resultError := "success", false
+		if scenario == "error" {
+			resultSubtype, resultError = "error_during_execution", true
+		}
 		if err := enc.Encode(map[string]any{
 			"type":       "result",
-			"subtype":    "success",
-			"is_error":   false,
+			"subtype":    resultSubtype,
+			"is_error":   resultError,
 			"result":     reply,
 			"session_id": sessionID,
 		}); err != nil {
