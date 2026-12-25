@@ -491,6 +491,27 @@ func TestCapabilitiesOverlayUsageQueryInterfaces(t *testing.T) {
 	}
 }
 
+// The session transfer bits are declared per source by the adapter, never by
+// the static runner table: dsh and dsh-go share one runner kind, so only the
+// adapter's own Source knows which backend serves the file-level endpoints.
+func TestCapabilitiesOverlaySessionTransferInterfaces(t *testing.T) {
+	caps := Capabilities{List: true}.WithSessionTransferCapabilities(sessionadapter.SessionTransferCapabilities{Export: true, Import: true})
+	if !caps.List || !caps.SessionExport || !caps.SessionImport || caps.SessionDelete {
+		t.Fatalf("overlaid caps = %+v", caps)
+	}
+	missing := Capabilities{SessionExport: true, SessionImport: true, SessionDelete: true}.
+		WithSessionTransferCapabilities(sessionadapter.SessionTransferCapabilities{})
+	if missing.SessionExport || missing.SessionImport || missing.SessionDelete {
+		t.Fatalf("an adapter declaring no transfer kept the bits: %+v", missing)
+	}
+	for _, runner := range []string{sessionactivity.RunnerDSH, sessionactivity.RunnerCodex, sessionactivity.RunnerGrok} {
+		caps := CapsForRunner(runner)
+		if caps.SessionExport || caps.SessionImport || caps.SessionDelete {
+			t.Fatalf("static table claimed session transfer for %s before any adapter declares it: %+v", runner, caps)
+		}
+	}
+}
+
 func TestCapabilitiesOverlaySessionControlInterfaces(t *testing.T) {
 	dsh := Capabilities{}.WithSessionControlCapabilities(sessionadapter.SessionControlCapabilities{Pause: true, Continue: true, Cancel: true})
 	if !dsh.Pause || !dsh.Interrupt {

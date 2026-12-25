@@ -252,6 +252,17 @@ type Capabilities struct {
 	// UserRowsReader, TranscriptReader) are the same question asked directly --
 	// VerifyCapabilitiesOf.
 	Verify bool
+	// SessionExport reports whether this source's adapter can export one session
+	// as its complete file-level archive (SessionExporter). Per source: dsh and
+	// dsh-go share the dsh kind, and only dsh-go can. The static table leaves it
+	// off and the adapter's declaration answers it.
+	SessionExport bool
+	// SessionImport reports whether this source's adapter can materialize one
+	// session from a complete file-level archive (SessionImporter).
+	SessionImport bool
+	// SessionDelete reports whether this source's adapter can delete one session
+	// (SessionDeleter).
+	SessionDelete bool
 }
 
 // WithPromptCapabilities overlays the prompt capabilities one adapter's
@@ -362,6 +373,17 @@ func (c Capabilities) WithApprovalTimeoutCapabilities(s sessionadapter.ApprovalT
 // interface set answers, on the same terms as the overlays above.
 func (c Capabilities) WithUsageQueryCapabilities(u sessionadapter.UsageQueryCapabilities) Capabilities {
 	c.UsageQuery = u.Read
+	return c
+}
+
+// WithSessionTransferCapabilities overlays the file-level session transfer
+// capability one source's adapter declares: the static table never claims it,
+// because dsh and dsh-go share one runner kind and only the adapter's own
+// Source knows which backend serves export/import/delete.
+func (c Capabilities) WithSessionTransferCapabilities(t sessionadapter.SessionTransferCapabilities) Capabilities {
+	c.SessionExport = t.Export
+	c.SessionImport = t.Import
+	c.SessionDelete = t.Delete
 	return c
 }
 

@@ -41,6 +41,12 @@ type Source struct {
 	// approval waits before failing closed. dsh-go does; Node dsh has no such
 	// endpoint. Set by the caller for the same reason as CompactionRules.
 	ApprovalTimeout bool
+	// SessionTransfer reports whether this source's backend serves the
+	// file-level session transfer endpoints (session/export, session/import,
+	// session/delete). dsh-go does; Node dsh has none. Set by the caller for
+	// the same reason as CompactionRules: dsh and dsh-go share one adapter and
+	// only the caller knows which binary a source points at.
+	SessionTransfer bool
 }
 
 // Endpoint is one runner instance's reachable address, as configured by the

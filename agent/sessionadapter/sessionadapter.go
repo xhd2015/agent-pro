@@ -54,6 +54,7 @@ func NormalizeSource(s sessiondata.Source) sessiondata.Source {
 	normalized.CommandModelSelection = s.CommandModelSelection
 	normalized.CompactionRules = s.CompactionRules
 	normalized.ApprovalTimeout = s.ApprovalTimeout
+	normalized.SessionTransfer = s.SessionTransfer
 	return normalized
 }
 
