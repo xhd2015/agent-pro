@@ -16,13 +16,14 @@ func TestDefaultsOpenEachRunnerKind(t *testing.T) {
 			{ID: "dsh-go", Runner: "dsh", Home: "/w/dsh-go"},
 			{ID: "codex", Runner: "codex", Home: "/w/codex"},
 			{ID: "grok", Runner: "grok", Home: "/w/grok"},
+			{ID: "claude", Runner: "claude", Home: "/w/claude"},
 		},
 		Factories: Factories(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"dsh", "dsh-go", "codex", "grok"} {
+	for _, id := range []string{"dsh", "dsh-go", "codex", "grok", "claude"} {
 		adapter, err := registry.Adapter(id)
 		if err != nil {
 			t.Fatalf("%s: %v", id, err)

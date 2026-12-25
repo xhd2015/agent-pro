@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	claudesessions "github.com/xhd2015/agent-pro/agent/claude/sessions"
+	claudesessionsource "github.com/xhd2015/agent-pro/agent/claude/sessionsource"
 	codexsessions "github.com/xhd2015/agent-pro/agent/codex/sessions"
 	codexsessionsource "github.com/xhd2015/agent-pro/agent/codex/sessionsource"
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
@@ -1167,6 +1169,15 @@ func (r *Registry) buildDriver(src Source, cache string) (sessionstore.Source, e
 			CacheDir: cache,
 			Index:    r.codexRecentRows,
 		})
+	case sessionactivity.RunnerClaude:
+		home := strings.TrimSpace(src.Home)
+		if home == "" {
+			home = claudesessions.ConfigHome("")
+		}
+		return claudesessionsource.New(claudesessionsource.Options{
+			Home:     home,
+			CacheDir: cache,
+		})
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupported, src.Runner)
 	}
@@ -1247,6 +1258,8 @@ func RecentSessions(runner, home string, limit int) ([]sessionstore.Item, error)
 			out = append(out, sessionsource.ItemOf(row))
 		}
 		return out, nil
+	case sessionactivity.RunnerClaude:
+		return claudesessionsource.List(context.Background(), claudeRegistryHome(home), limit)
 	}
 	return nil, fmt.Errorf("%w: recent sessions for %s", ErrUnsupported, runner)
 }
@@ -1262,6 +1275,16 @@ func HomeReadable(runner, home string) error {
 	case sessionactivity.RunnerDSH:
 		_, err := dshsessions.ResolveRoot(dshsessions.Options{Home: home})
 		return err
+	case sessionactivity.RunnerClaude:
+		home = claudeRegistryHome(home)
+		info, err := os.Stat(home)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("claude home %s is not a directory", home)
+		}
+		return nil
 	}
 	return fmt.Errorf("%w: home for %s", ErrUnsupported, runner)
 }
@@ -1281,6 +1304,9 @@ func SessionExists(runner, home, sessionID string) (bool, error) {
 			return false, err
 		}
 		return store.Exists(sessionID)
+	case sessionactivity.RunnerClaude:
+		_, found := claudesessions.TranscriptPath(claudeRegistryHome(home), sessionID)
+		return found, nil
 	}
 	return false, fmt.Errorf("%w: session existence for %s", ErrUnsupported, runner)
 }
@@ -1329,8 +1355,21 @@ func SessionItem(runner, home, sessionID string) (sessionstore.Item, bool, error
 			return sessionstore.Item{}, false, err
 		}
 		return sessionsource.ItemOf(sum), true, nil
+	case sessionactivity.RunnerClaude:
+		item, ok, err := claudesessionsource.Item(claudeRegistryHome(home), sessionID)
+		if err != nil {
+			return sessionstore.Item{}, false, err
+		}
+		return item, ok, nil
 	}
 	return sessionstore.Item{}, false, fmt.Errorf("%w: session item for %s", ErrUnsupported, runner)
+}
+
+func claudeRegistryHome(home string) string {
+	if h := strings.TrimSpace(home); h != "" {
+		return h
+	}
+	return claudesessions.ConfigHome("")
 }
 
 // dshRecent is the recent-header read of one DSH home.

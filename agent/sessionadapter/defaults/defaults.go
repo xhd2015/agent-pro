@@ -9,6 +9,7 @@ import (
 	"context"
 	"net/http"
 
+	claudeadapter "github.com/xhd2015/agent-pro/agent/claude/adapter"
 	codexadapter "github.com/xhd2015/agent-pro/agent/codex/adapter"
 	dshadapter "github.com/xhd2015/agent-pro/agent/dsh/adapter"
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
@@ -90,6 +91,7 @@ func Factories(opts ...Options) []sessionadapter.Factory {
 		}),
 		codexadapter.NewFactory(codexadapter.Options{LLMProxyModels: o.LLMProxyModels, CodexVersion: o.CodexVersion}),
 		grokadapter.NewFactory(),
+		claudeadapter.NewFactory(),
 	}
 }
 
