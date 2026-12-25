@@ -12,6 +12,7 @@ import (
 	"github.com/xhd2015/agent-pro/agent/sessionpromptqueue"
 	"github.com/xhd2015/agent-pro/agent/sessionstore"
 	"github.com/xhd2015/agent-pro/agent/sessiontranscript"
+	"github.com/xhd2015/agent-pro/agent/sessionusage"
 )
 
 // eventsOf answers one source's fold, for an adapter that subscribes to it.
@@ -708,6 +709,35 @@ func (r *Registry) CompactionRulesCapabilities(sourceID string) CompactionRulesC
 		return CompactionRulesCapabilities{}
 	}
 	return CompactionRulesCapabilitiesOf(adapter)
+}
+
+// UsageQuery reads a source's per-request token usage within q. The range is
+// validated before the adapter is consulted; a runner without the capability
+// answers ErrUnsupportedRunner, and an unconfigured id ErrUnknownSource.
+func (r *Registry) UsageQuery(ctx context.Context, sourceID string, q sessionusage.Query) (sessionusage.Report, error) {
+	if err := sessionusage.ValidateQuery(q); err != nil {
+		return sessionusage.Report{}, err
+	}
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessionusage.Report{}, err
+	}
+	reader, ok := adapter.(UsageQueryReader)
+	if !ok {
+		return sessionusage.Report{}, fmt.Errorf("%w: usage query for %s", ErrUnsupportedRunner, sourceID)
+	}
+	return reader.UsageQuery(ctx, q)
+}
+
+// UsageQueryCapabilities answers how one source's adapter can report token
+// usage over a time range. An unknown source or an adapter without the
+// capability answers the zero set.
+func (r *Registry) UsageQueryCapabilities(sourceID string) UsageQueryCapabilities {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return UsageQueryCapabilities{}
+	}
+	return UsageQueryCapabilitiesOf(adapter)
 }
 
 // ApprovalTimeout reads one session's approval wait window through the adapter

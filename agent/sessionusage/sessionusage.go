@@ -18,6 +18,11 @@
 //     the runner can price it. Breakdown is the same split recorded by the
 //     backend for one request; nil means no request recorded it and the flat
 //     fields may be a subtraction.
+//
+// Query, Call and Report are the source-level usage query DTOs (see query.go):
+// a flat set of per-model-request records a caller aggregates by day, session,
+// provider or model itself. They carry no day, bucket or totals object — the
+// aggregation belongs to the consumer.
 package sessionusage
 
 // Breakdown is the request-frame split the context panel prefers over the flat

@@ -175,6 +175,11 @@ type Capabilities struct {
 	// ApprovalTimeoutWriter). The two halves are separate: a caller that needs
 	// the distinction asks the adapter's ApprovalTimeoutCapabilities.
 	ApprovalTimeout bool
+	// UsageQuery reports whether this source's adapter implements
+	// UsageQueryReader: its sessions' per-request token usage can be read over
+	// a time range. It is overlaid from the adapter interface, not set in the
+	// static table.
+	UsageQuery bool
 	// SessionPage reports whether this runner has its own session page the
 	// preview can embed.
 	//
@@ -350,6 +355,13 @@ func (c Capabilities) WithCompactionRulesCapabilities(s sessionadapter.Compactio
 // adapter's interface set answers, on the same terms as the overlays above.
 func (c Capabilities) WithApprovalTimeoutCapabilities(s sessionadapter.ApprovalTimeoutCapabilities) Capabilities {
 	c.ApprovalTimeout = s.Read || s.Write
+	return c
+}
+
+// WithUsageQueryCapabilities overlays the usage query capability one adapter's
+// interface set answers, on the same terms as the overlays above.
+func (c Capabilities) WithUsageQueryCapabilities(u sessionadapter.UsageQueryCapabilities) Capabilities {
+	c.UsageQuery = u.Read
 	return c
 }
 

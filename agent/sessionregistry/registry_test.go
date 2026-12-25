@@ -474,6 +474,23 @@ func TestCapabilitiesOverlayCompactionRulesInterfaces(t *testing.T) {
 	}
 }
 
+// The usage query bit is the adapter interface, not its runner's name.
+func TestCapabilitiesOverlayUsageQueryInterfaces(t *testing.T) {
+	caps := Capabilities{List: true}.WithUsageQueryCapabilities(sessionadapter.UsageQueryCapabilities{Read: true})
+	if !caps.List || !caps.UsageQuery {
+		t.Fatalf("overlaid caps = %+v", caps)
+	}
+	missing := Capabilities{UsageQuery: true}.WithUsageQueryCapabilities(sessionadapter.UsageQueryCapabilities{})
+	if missing.UsageQuery {
+		t.Fatalf("an adapter without usage query kept the bit: %+v", missing)
+	}
+	for _, runner := range []string{sessionactivity.RunnerDSH, sessionactivity.RunnerCodex, sessionactivity.RunnerGrok} {
+		if CapsForRunner(runner).UsageQuery {
+			t.Fatalf("static table claimed usage query for %s before any adapter implements it", runner)
+		}
+	}
+}
+
 func TestCapabilitiesOverlaySessionControlInterfaces(t *testing.T) {
 	dsh := Capabilities{}.WithSessionControlCapabilities(sessionadapter.SessionControlCapabilities{Pause: true, Continue: true, Cancel: true})
 	if !dsh.Pause || !dsh.Interrupt {
