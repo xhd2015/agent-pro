@@ -50,7 +50,7 @@ func (a *Adapter) UsageQuery(ctx context.Context, q sessionusage.Query) (session
 		if !q.From.IsZero() && rollout.UpdatedAt > 0 && rollout.UpdatedAt < q.From.UnixMilli() {
 			continue
 		}
-		calls, err := a.usageCalls(ctx, rollout)
+		calls, err := a.usageCallsForSource(ctx, rollout)
 		if err != nil {
 			return sessionusage.Report{}, err
 		}
@@ -62,6 +62,50 @@ func (a *Adapter) UsageQuery(ctx context.Context, q sessionusage.Query) (session
 	}
 	sessionusage.SortCalls(report.Calls)
 	return report, nil
+}
+
+// usageCallsForSource answers one rollout's calls. The production path reads
+// the persisted usage-calls consumer state through the injected fold bus;
+// callers without a bus (tests, standalone adapters) keep the direct rollout
+// reader below.
+func (a *Adapter) usageCallsForSource(ctx context.Context, rollout codexsessions.Rollout) ([]sessionusage.Call, error) {
+	if a.events != nil && hasCodexUsageCallsConsumer(a.events.Consumers()) {
+		return a.usageCallsFromBus(ctx, rollout.ID)
+	}
+	return a.usageCalls(ctx, rollout)
+}
+
+func hasCodexUsageCallsConsumer(ids []string) bool {
+	for _, id := range ids {
+		if id == codexUsageCallsConsumerID {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Adapter) usageCallsFromBus(ctx context.Context, sessionID string) ([]sessionusage.Call, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		snap, err := a.events.Sync(sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if !snap.CaughtUp {
+			continue
+		}
+		var state codexUsageCallsState
+		if !snap.Value(codexUsageCallsConsumerID, &state) {
+			return []sessionusage.Call{}, nil
+		}
+		calls := make([]sessionusage.Call, 0, len(state.Calls))
+		for _, rec := range state.Calls {
+			calls = append(calls, rec.call(sessionID))
+		}
+		return calls, nil
+	}
 }
 
 // usageCalls answers one rollout's folded calls, reusing the ledger when the

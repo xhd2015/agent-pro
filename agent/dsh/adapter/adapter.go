@@ -389,6 +389,7 @@ func (factory) Consumers() []consumers.Consumer {
 		folds.Presence(),
 		folds.Steering(),
 		folds.QuestionLog(),
+		usageCallsConsumer(),
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"time"
 
 	dshsessions "github.com/xhd2015/agent-pro/agent/dsh/sessions"
 	"github.com/xhd2015/agent-pro/agent/sessionusage"
@@ -56,7 +55,7 @@ func (a *Adapter) UsageQuery(ctx context.Context, q sessionusage.Query) (session
 		if !q.From.IsZero() && summary.UpdatedAt > 0 && summary.UpdatedAt < q.From.UnixMilli() {
 			continue
 		}
-		calls, err := a.usageCalls(ctx, store, summary.ID)
+		calls, err := a.usageCallsForSource(ctx, store, summary.ID)
 		if err != nil {
 			return sessionusage.Report{}, err
 		}
@@ -68,6 +67,53 @@ func (a *Adapter) UsageQuery(ctx context.Context, q sessionusage.Query) (session
 	}
 	sessionusage.SortCalls(report.Calls)
 	return report, nil
+}
+
+// usageCallsForSource answers one session's calls. When the registry injected
+// its consumer bus (the production path), the calls come from the persisted
+// per-session consumer state and the bus reads only appended log bytes. Tests
+// and callers without a bus keep the direct log fold below.
+func (a *Adapter) usageCallsForSource(ctx context.Context, store *dshsessions.Store, sessionID string) ([]sessionusage.Call, error) {
+	if a.events != nil && hasUsageCallsConsumer(a.events.Consumers()) {
+		return a.usageCallsFromBus(ctx, sessionID)
+	}
+	return a.usageCalls(ctx, store, sessionID)
+}
+
+func hasUsageCallsConsumer(ids []string) bool {
+	for _, id := range ids {
+		if id == usageCallsConsumerID {
+			return true
+		}
+	}
+	return false
+}
+
+// usageCallsFromBus catches the session's fold up and reads the usage-calls
+// consumer state. Sync is bounded per call, so keep going until the stream
+// reports it caught up; an unchanged session is a cache hit with no log read.
+func (a *Adapter) usageCallsFromBus(ctx context.Context, sessionID string) ([]sessionusage.Call, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		snap, err := a.events.Sync(sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if !snap.CaughtUp {
+			continue
+		}
+		var state usageCallsState
+		if !snap.Value(usageCallsConsumerID, &state) {
+			return []sessionusage.Call{}, nil
+		}
+		calls := make([]sessionusage.Call, 0, len(state.Calls))
+		for _, rec := range state.Calls {
+			calls = append(calls, rec.call(sessionID))
+		}
+		return calls, nil
+	}
 }
 
 // usageCalls answers one session's folded calls, reusing the ledger when the
@@ -227,45 +273,11 @@ type dshUsageCounts struct {
 // Call. Usage is read from the flat object or, as older logs spell it, under
 // the message; a row without usage (or with all-zero usage) is not a call.
 func usageCallFromAssistantMessage(event dshsessions.LogEvent, sessionID, fallbackProvider, fallbackModel string) (sessionusage.Call, bool) {
-	var data struct {
-		Usage   *dshUsageCounts `json:"usage"`
-		Message struct {
-			Usage  *dshUsageCounts `json:"usage"`
-			Source struct {
-				Provider string `json:"provider"`
-				Model    string `json:"model"`
-			} `json:"source"`
-		} `json:"message"`
-	}
-	if json.Unmarshal(event.Data, &data) != nil {
+	rec, ok := usageCallRecordFromPayload(event.Data, event.Time, fallbackProvider, fallbackModel)
+	if !ok {
 		return sessionusage.Call{}, false
 	}
-	usage := data.Usage
-	if usage == nil {
-		usage = data.Message.Usage
-	}
-	if usage == nil || usage.empty() {
-		return sessionusage.Call{}, false
-	}
-	provider := strings.TrimSpace(data.Message.Source.Provider)
-	if provider == "" {
-		provider = fallbackProvider
-	}
-	model := strings.TrimSpace(data.Message.Source.Model)
-	if model == "" {
-		model = fallbackModel
-	}
-	return sessionusage.Call{
-		At:               time.UnixMilli(event.Time),
-		SessionID:        sessionID,
-		Provider:         provider,
-		Model:            model,
-		InputTokens:      usage.InputTokens,
-		OutputTokens:     usage.OutputTokens,
-		CacheReadTokens:  usage.CacheReadTokens,
-		CacheWriteTokens: usage.CacheWriteTokens,
-		TotalTokens:      usage.InputTokens + usage.OutputTokens + usage.CacheReadTokens + usage.CacheWriteTokens,
-	}, true
+	return rec.call(sessionID), true
 }
 
 func (u dshUsageCounts) empty() bool {

@@ -462,7 +462,7 @@ func (factory) Kind() string { return RunnerKind }
 // Namespacing them under codex/ keeps them from colliding with a shared fold of
 // the same name when sets are merged.
 func (factory) Consumers() []consumers.Consumer {
-	return []consumers.Consumer{codexTitle(), codexUsage()}
+	return []consumers.Consumer{codexTitle(), codexUsage(), codexUsageCallsConsumer()}
 }
 
 // LegacyConsumers drops the old unprefixed title record once.
