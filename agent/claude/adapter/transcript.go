@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -217,12 +218,24 @@ func askAnswersOfToolResult(text string) []sessiondata.AskAnswer {
 			Custom   string   `json:"custom"`
 		} `json:"answers"`
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(text)), &payload); err != nil || len(payload.Answers) == 0 {
+	trimmed := strings.TrimSpace(text)
+	if err := json.Unmarshal([]byte(trimmed), &payload); err == nil && len(payload.Answers) > 0 {
+		answers := make([]sessiondata.AskAnswer, 0, len(payload.Answers))
+		for _, answer := range payload.Answers {
+			answers = append(answers, sessiondata.AskAnswer{ID: answer.ID, Selected: answer.Selected, Custom: answer.Custom})
+		}
+		return answers
+	}
+	// Claude Code also reports answered questions as plain text:
+	// User has answered your questions: "Pick fruit?"="Apple".
+	pairRE := regexp.MustCompile(`"([^"]+)"\s*=\s*"([^"]*)"`)
+	pairs := pairRE.FindAllStringSubmatch(trimmed, -1)
+	if len(pairs) == 0 {
 		return nil
 	}
-	answers := make([]sessiondata.AskAnswer, 0, len(payload.Answers))
-	for _, answer := range payload.Answers {
-		answers = append(answers, sessiondata.AskAnswer{ID: answer.ID, Selected: answer.Selected, Custom: answer.Custom})
+	answers := make([]sessiondata.AskAnswer, 0, len(pairs))
+	for _, pair := range pairs {
+		answers = append(answers, sessiondata.AskAnswer{ID: pair[1], Selected: []string{pair[2]}})
 	}
 	return answers
 }
