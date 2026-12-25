@@ -1,15 +1,12 @@
 package adapter
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +36,9 @@ type turnState struct {
 	model   string
 }
 
+// turn is one logical user turn. The session's live process is owned by
+// liveSession; a turn only correlates the prompt, its replay/result events and
+// the settlement it publishes.
 type turn struct {
 	adapter     *Adapter
 	sessionID   string
@@ -46,11 +46,6 @@ type turn struct {
 	messageUUID string
 	ctx         context.Context
 	cancel      context.CancelFunc
-	cmd         *exec.Cmd
-
-	stdinMu     sync.Mutex
-	stdin       io.WriteCloser
-	stdinClosed bool
 
 	mu        sync.Mutex
 	state     turnState
@@ -58,10 +53,10 @@ type turn struct {
 	gotResult bool
 	settled   bool
 
-	ack     chan error
-	ackOnce sync.Once
-	done    chan struct{}
-	stderr  *limitedBuffer
+	ack      chan error
+	ackOnce  sync.Once
+	done     chan struct{}
+	finished sync.Once
 }
 
 func (t *turn) stateSnapshot() turnState {
@@ -108,27 +103,18 @@ func (t *turn) accept(err error) {
 	})
 }
 
-func (t *turn) writeLine(line string) error {
-	if !strings.HasSuffix(line, "\n") {
-		line += "\n"
-	}
-	t.stdinMu.Lock()
-	defer t.stdinMu.Unlock()
-	if t.stdinClosed {
-		return fmt.Errorf("claude stdin is already closed")
-	}
-	_, err := io.WriteString(t.stdin, line)
-	return err
-}
-
-func (t *turn) closeStdin() {
-	t.stdinMu.Lock()
-	defer t.stdinMu.Unlock()
-	if t.stdinClosed {
-		return
-	}
-	t.stdinClosed = true
-	_ = t.stdin.Close()
+func (t *turn) finish() {
+	t.finished.Do(func() {
+		if t.cancel != nil {
+			t.cancel()
+		}
+		t.adapter.mu.Lock()
+		if t.adapter.turns[t.sessionID] == t {
+			delete(t.adapter.turns, t.sessionID)
+		}
+		t.adapter.mu.Unlock()
+		close(t.done)
+	})
 }
 
 func turnArgs(in turnInput) []string {
@@ -139,10 +125,7 @@ func turnArgs(in turnInput) []string {
 		"--verbose",
 		"--replay-user-messages",
 	}
-	mode := strings.TrimSpace(in.permissionMode)
-	if mode == "" {
-		mode = defaultPermissionMode
-	}
+	mode := launchPermissionMode(in.permissionMode)
 	if mode != "default" {
 		args = append(args, "--permission-mode", mode)
 	}
@@ -196,76 +179,70 @@ func buildPromptLine(messageUUID, text string, images []sessiondata.PromptImage)
 	return string(raw) + "\n", nil
 }
 
+// startTurn starts one logical turn on the session's live process. The caller
+// must hold the per-session operation lock so the idle watcher cannot close the
+// process between ensure and write.
 func (a *Adapter) startTurn(ctx context.Context, in turnInput) (*turn, error) {
 	line, err := buildPromptLine(in.messageUUID, in.text, in.images)
 	if err != nil {
 		return nil, err
 	}
-	procCtx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(procCtx, a.binary(), turnArgs(in)...)
-	cmd.Dir = in.workspace
-	cmd.Env = a.childEnv()
-	stdin, err := cmd.StdinPipe()
+	a.mu.Lock()
+	alreadyRunning := a.turns[in.sessionID] != nil
+	a.mu.Unlock()
+	if alreadyRunning {
+		return nil, fmt.Errorf("%w: a claude turn is already running for this session", sessiondata.ErrPromptServiceUnavailable)
+	}
+	op := a.sessionOp(in.sessionID)
+	s, err := a.ensureLiveSession(in, op)
 	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("%w: claude stdin: %v", sessiondata.ErrPromptServiceUnavailable, err)
+		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("%w: claude stdout: %v", sessiondata.ErrPromptServiceUnavailable, err)
-	}
-	stderr := &limitedBuffer{limit: 64 << 10}
-	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
-		cancel()
-		return nil, fmt.Errorf("%w: start claude: %v", sessiondata.ErrPromptServiceUnavailable, err)
-	}
+	turnCtx, cancel := context.WithCancel(context.Background())
 	t := &turn{
 		adapter:     a,
 		sessionID:   in.sessionID,
 		workspace:   in.workspace,
 		messageUUID: in.messageUUID,
-		ctx:         procCtx,
+		ctx:         turnCtx,
 		cancel:      cancel,
-		cmd:         cmd,
-		stdin:       stdin,
 		state: turnState{
 			kind:   sessiondata.Thinking,
 			detail: "thinking",
 			live:   true,
 		},
-		ack:    make(chan error, 1),
-		done:   make(chan struct{}),
-		stderr: stderr,
+		ack:  make(chan error, 1),
+		done: make(chan struct{}),
 	}
 	a.mu.Lock()
 	if a.turns[in.sessionID] != nil {
 		a.mu.Unlock()
-		cancel()
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		t.finish()
 		return nil, fmt.Errorf("%w: a claude turn is already running for this session", sessiondata.ErrPromptServiceUnavailable)
 	}
 	a.turns[in.sessionID] = t
 	a.mu.Unlock()
-	go t.readLoop(stdout)
+	s.setActive(t)
 	a.emitActivity(in.sessionID)
-	if err := t.writeLine(line); err != nil {
-		t.cancel()
-		t.closeStdin()
+	if err := s.writeLine(line); err != nil {
+		s.clearActive(t)
+		t.finish()
+		s.closeGracefully()
 		return nil, fmt.Errorf("%w: write prompt to claude: %v", sessiondata.ErrPromptServiceUnavailable, err)
 	}
 	go t.watchCommitted()
 	select {
 	case err := <-t.ack:
 		if err != nil {
-			t.cancel()
+			s.clearActive(t)
+			t.finish()
 			return nil, err
 		}
 		return t, nil
 	case <-ctx.Done():
-		t.cancel()
+		s.clearActive(t)
+		t.finish()
+		s.closeGracefully()
 		return nil, ctx.Err()
 	}
 }
@@ -322,59 +299,6 @@ func (t *turn) watchCommitted() {
 	}
 }
 
-func (a *Adapter) waitForIdleTurn(ctx context.Context, sessionID string) error {
-	for {
-		a.mu.Lock()
-		t := a.turns[sessionID]
-		a.mu.Unlock()
-		if t == nil {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.done:
-		}
-	}
-}
-
-func (t *turn) readLoop(stdout io.ReadCloser) {
-	defer stdout.Close()
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64*1024), turnScanMaxLine)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		t.handleLine(line)
-	}
-	scanErr := scanner.Err()
-	t.closeStdin()
-	waitErr := t.cmd.Wait()
-	if scanErr != nil && !t.hasResult() {
-		if waitErr == nil {
-			waitErr = fmt.Errorf("read claude output: %w", scanErr)
-		} else {
-			waitErr = fmt.Errorf("%v; read claude output: %w", waitErr, scanErr)
-		}
-	}
-	t.handleExit(waitErr)
-	t.cancel()
-	t.finish()
-}
-
-func (t *turn) finish() {
-	t.closeStdin()
-	t.adapter.mu.Lock()
-	if t.adapter.turns[t.sessionID] == t {
-		delete(t.adapter.turns, t.sessionID)
-	}
-	t.adapter.mu.Unlock()
-	t.cancel()
-	close(t.done)
-}
-
 type lineEnvelope struct {
 	Type      string `json:"type"`
 	Subtype   string `json:"subtype"`
@@ -388,23 +312,6 @@ type lineEnvelope struct {
 	StopReason      string `json:"stop_reason"`
 	UserMessageUUID string `json:"user_message_uuid"`
 	Error           string `json:"error"`
-}
-
-func (t *turn) handleLine(line []byte) {
-	var env lineEnvelope
-	if err := json.Unmarshal(line, &env); err != nil {
-		return
-	}
-	switch env.Type {
-	case "user":
-		t.handleUserLine(line, env)
-	case "assistant":
-		t.handleAssistantLine(line)
-	case "result":
-		t.handleResultLine(line)
-	case "control_request":
-		t.handleControlRequest(env)
-	}
 }
 
 type userStreamLine struct {
@@ -529,27 +436,10 @@ func (t *turn) handleResultLine(line []byte) {
 	t.mu.Unlock()
 	outcome, kind := resultOutcome(ev.Subtype, ev.IsError)
 	t.setState(kind, "", false, outcome, "")
-	t.closeStdin()
 	t.publishSettled(outcome)
 }
 
-func (t *turn) handleControlRequest(env lineEnvelope) {
-	response := map[string]any{
-		"type": "control_response",
-		"response": map[string]any{
-			"subtype":    "error",
-			"request_id": env.RequestID,
-			"error":      "claude adapter does not support interactive control requests",
-		},
-	}
-	raw, err := json.Marshal(response)
-	if err != nil {
-		return
-	}
-	_ = t.writeLine(string(raw))
-}
-
-func (t *turn) handleExit(waitErr error) {
+func (t *turn) handleExit(waitErr error, stderr string) {
 	t.mu.Lock()
 	accepted, done := t.accepted, t.gotResult || t.settled
 	t.mu.Unlock()
@@ -561,7 +451,7 @@ func (t *turn) handleExit(waitErr error) {
 		if waitErr != nil {
 			msg += ": " + waitErr.Error()
 		}
-		if tail := strings.TrimSpace(t.stderr.String()); tail != "" {
+		if tail := strings.TrimSpace(stderr); tail != "" {
 			msg += ": " + tail
 		}
 		t.accept(fmt.Errorf("%w: %s", sessiondata.ErrPromptServiceUnavailable, msg))

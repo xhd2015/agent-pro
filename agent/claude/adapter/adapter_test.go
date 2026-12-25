@@ -34,6 +34,7 @@ func newTestAdapterAt(t *testing.T, home string, opts ...Options) *Adapter {
 	if !ok {
 		t.Fatalf("factory opened %T", adp)
 	}
+	t.Cleanup(func() { _ = a.Close() })
 	return a
 }
 

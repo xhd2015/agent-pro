@@ -374,3 +374,74 @@ func TestClaudeAdapterE2EWithFakeProvider(t *testing.T) {
 		t.Fatalf("empty session turn request count = %d, want %d", local.requestCount(), before+1)
 	}
 }
+
+func TestClaudeAdapterE2EIdleKillResumes(t *testing.T) {
+	claudePath, err := exec.LookPath("claude")
+	if err != nil {
+		t.Skip("claude binary is not installed")
+	}
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	configDir := filepath.Join(tmp, "claude-config")
+	work := filepath.Join(tmp, "work")
+	cacheDir := filepath.Join(tmp, "cache")
+	for _, dir := range []string{home, configDir, work} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	local := &fakeAnthropic{}
+	srv := httptest.NewServer(local)
+	defer srv.Close()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "xdg-cache"))
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
+	t.Setenv("ANTHROPIC_API_KEY", "fake-key")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	t.Setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+	t.Setenv("DISABLE_TELEMETRY", "1")
+	t.Setenv("DISABLE_ERROR_REPORTING", "1")
+	t.Setenv("DISABLE_AUTOUPDATER", "1")
+
+	a := newTestAdapterAt(t, configDir, Options{
+		Binary:            claudePath,
+		CacheDir:          cacheDir,
+		IdleTimeout:       500 * time.Millisecond,
+		IdleSweepInterval: 50 * time.Millisecond,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	created, err := a.CreateSession(ctx, sessiondata.SessionCreateOptions{
+		Dir:    work,
+		Prompt: "first idle question",
+		Model:  &sessiondata.ModelSelection{Provider: "claude", Model: "claude-sonnet-4-5"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 30*time.Second, "first turn before idle", func() bool {
+		snap, err := a.Activity(ctx, created.SessionID)
+		return err == nil && !snap.Live && snap.Outcome == "completed"
+	})
+	waitFor(t, 15*time.Second, "idle live process to close", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.sessions[created.SessionID] == nil
+	})
+	if _, err := a.Send(ctx, created.SessionID, sessiondata.Prompt{Text: "second idle question", RequestID: "idle-resume"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 30*time.Second, "second turn after resume", func() bool {
+		snap, err := a.Activity(ctx, created.SessionID)
+		if err != nil || snap.Live || snap.Outcome != "completed" {
+			return false
+		}
+		page, err := a.Transcript(ctx, created.SessionID, sessiondata.Query{Limit: 50})
+		return err == nil && pageHasText(page, "user", "second idle question") && pageHasText(page, "assistant", "FAKE_REPLY_2")
+	})
+	if got := local.requestCount(); got != 2 {
+		t.Fatalf("idle resume request count = %d, want 2", got)
+	}
+}

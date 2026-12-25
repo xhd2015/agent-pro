@@ -11,12 +11,11 @@ import (
 
 // Send delivers one user message into a Claude session.
 //
-// The first message of a brand-new session starts a process with --session-id;
-// a session with a resumable transcript continues with --resume. The process is
-// one turn long: the prompt's client identity is its user-message uuid, and the
-// adapter returns as soon as Claude acknowledges the message through stdout
-// (--replay-user-messages) or the result itself. The turn keeps running under
-// the adapter's turn table so Activity and subscriptions see its transitions.
+// The first message of a brand-new session starts the session's long-lived
+// process with --session-id; a session with a resumable transcript starts one
+// with --resume. Later messages reuse that process. The prompt's client identity
+// is its user-message uuid, and Send returns as soon as Claude acknowledges the
+// message through stdout (--replay-user-messages) or the result itself.
 func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prompt) (sessiondata.PromptReceipt, error) {
 	if err := ctx.Err(); err != nil {
 		return sessiondata.PromptReceipt{}, err
@@ -40,6 +39,10 @@ func (a *Adapter) Send(ctx context.Context, sessionID string, p sessiondata.Prom
 	} else if found {
 		return sessiondata.PromptReceipt{RequestID: requestID, TurnID: messageUUID}, nil
 	}
+
+	op := a.sessionOp(sessionID)
+	op.Lock()
+	defer op.Unlock()
 
 	if err := a.waitForIdleTurn(ctx, sessionID); err != nil {
 		return sessiondata.PromptReceipt{}, err

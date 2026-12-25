@@ -59,6 +59,10 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 		return sessiondata.CreatedSession{SessionID: sessionID, SourceID: a.src.ID}, nil
 	}
 
+	op := a.sessionOp(sessionID)
+	op.Lock()
+	defer op.Unlock()
+
 	if err := a.waitForIdleTurn(ctx, sessionID); err != nil {
 		return sessiondata.CreatedSession{}, err
 	}

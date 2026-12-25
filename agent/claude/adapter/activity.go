@@ -14,7 +14,7 @@ import (
 // or finished. A session whose turn was started elsewhere (an interactive
 // `claude` terminal) has no daemon to ask, so it reports its last transcript
 // evidence with Live=false rather than guessing that it is still working. The
-// same fallback covers a finished turn after its process has exited.
+// same fallback covers a session whose live process is idle after its turn.
 func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessiondata.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return sessiondata.Snapshot{}, err

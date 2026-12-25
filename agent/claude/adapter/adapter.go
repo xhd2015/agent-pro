@@ -2,9 +2,10 @@
 //
 // Claude Code has no daemon equivalent to Codex's app-server. Its official
 // programmable surface is the Agent SDK transport: one `claude -p` process per
-// turn, speaking bidirectional stream-json over stdin/stdout. The adapter owns
-// that process, keeps the transcript as the durable evidence, and exposes the
-// core capabilities of a session source: model catalog, session creation and
+// active session, speaking bidirectional stream-json over stdin/stdout. The
+// process carries consecutive turns and is closed after an idle timeout; the
+// transcript remains the durable evidence. The adapter exposes the core
+// capabilities of a session source: model catalog, session creation and
 // listing, transcript/event reads, live session event subscription, message
 // delivery (with images), and activity sensing.
 package adapter
@@ -32,6 +33,11 @@ const RunnerKind = "claude-code"
 // asks would deny tool calls instead of running the task.
 const defaultPermissionMode = "bypassPermissions"
 
+const (
+	defaultIdleTimeout       = 10 * time.Minute
+	defaultIdleSweepInterval = 30 * time.Second
+)
+
 // Options configure the claude adapter factory and the adapters it opens.
 type Options struct {
 	// Binary is the claude executable. Empty resolves "claude" on PATH.
@@ -39,6 +45,12 @@ type Options struct {
 	// CacheDir holds adapter-owned small indexes (the prompt identity map).
 	// Empty derives a per-home directory under the user's cache directory.
 	CacheDir string
+	// IdleTimeout closes a live session process after this long without any
+	// stdin/stdout event, provided it has no active turn. Zero means 10m.
+	IdleTimeout time.Duration
+	// IdleSweepInterval is how often the idle watcher checks a live session.
+	// Zero means 30s.
+	IdleSweepInterval time.Duration
 }
 
 var (
@@ -81,15 +93,25 @@ func (f factory) Open(src sessiondata.Source) (sessionadapter.Adapter, error) {
 		cacheDir = defaultClaudeCacheDir(home)
 	}
 	a := &Adapter{
-		src:          src,
-		opts:         f.opts,
-		home:         home,
-		cacheDir:     cacheDir,
-		turns:        map[string]*turn{},
-		leases:       map[string]*lease{},
-		lastActivity: map[string]sessiondata.ActivityState{},
-		identities:   newIdentityStore(cacheDir),
-		hub:          newEventHub(),
+		src:               src,
+		opts:              f.opts,
+		home:              home,
+		cacheDir:          cacheDir,
+		turns:             map[string]*turn{},
+		sessions:          map[string]*liveSession{},
+		sessionOps:        map[string]*sync.Mutex{},
+		leases:            map[string]*lease{},
+		lastActivity:      map[string]sessiondata.ActivityState{},
+		identities:        newIdentityStore(cacheDir),
+		hub:               newEventHub(),
+		idleTimeout:       defaultIdleTimeout,
+		idleSweepInterval: defaultIdleSweepInterval,
+	}
+	if f.opts.IdleTimeout > 0 {
+		a.idleTimeout = f.opts.IdleTimeout
+	}
+	if f.opts.IdleSweepInterval > 0 {
+		a.idleSweepInterval = f.opts.IdleSweepInterval
 	}
 	return a, nil
 }
@@ -101,10 +123,14 @@ type Adapter struct {
 	home     string
 	cacheDir string
 
-	mu           sync.Mutex
-	turns        map[string]*turn
-	leases       map[string]*lease
-	lastActivity map[string]sessiondata.ActivityState
+	mu                sync.Mutex
+	turns             map[string]*turn
+	sessions          map[string]*liveSession
+	sessionOps        map[string]*sync.Mutex
+	leases            map[string]*lease
+	lastActivity      map[string]sessiondata.ActivityState
+	idleTimeout       time.Duration
+	idleSweepInterval time.Duration
 
 	identities *identityStore
 	hub        *eventHub
