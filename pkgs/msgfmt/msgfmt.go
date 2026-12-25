@@ -22,7 +22,10 @@ const truncationMarker = "…"
 type Message struct {
 	ID     string
 	Sender string
-	Text   string
+	// Time is the message's event time, RFC3339 with a local offset
+	// (e.g. 2026-12-25T18:09:22+08:00). Empty omits the time bracket.
+	Time string
+	Text string
 }
 
 // Options controls selection and size caps. Zero fields select package defaults:
@@ -43,8 +46,8 @@ type Result struct {
 	Text            string
 	Shown           int
 	SourceCount     int
-	OldestDropped   int // SourceCount - Shown
-	BodiesTruncated int // messages whose body was shortened (among shown)
+	OldestDropped   int    // SourceCount - Shown
+	BodiesTruncated int    // messages whose body was shortened (among shown)
 	LastMessageID   string // newest input message ID ("" if none / empty id)
 }
 
@@ -148,6 +151,9 @@ func capBody(body string, max int) (string, bool) {
 // formatLine builds one message line per omit rules for empty id/sender.
 func formatLine(m Message) string {
 	switch {
+	case m.ID != "" && m.Sender != "" && m.Time != "":
+		// Two spaces before the first '['.
+		return fmt.Sprintf("message_id=%s  [%s] [%s] : %s", m.ID, m.Time, m.Sender, m.Text)
 	case m.ID != "" && m.Sender != "":
 		// Two spaces before '['.
 		return fmt.Sprintf("message_id=%s  [%s] : %s", m.ID, m.Sender, m.Text)
