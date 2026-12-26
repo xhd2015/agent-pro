@@ -26,6 +26,25 @@ func TestHeaderEncodeDecodeRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDecodeHeaderAcceptsDSHOrigins(t *testing.T) {
+	for _, origin := range []string{"subagent", "side", "rewind"} {
+		raw, err := EncodeHeader(Header{
+			Type: "session", Version: 4, ID: "session-origin", CreatedAt: 1,
+			IsSeeded: false, DelegationDepth: 0, Origin: origin,
+		})
+		if err != nil {
+			t.Fatalf("EncodeHeader(%q): %v", origin, err)
+		}
+		got, err := DecodeHeader(raw)
+		if err != nil {
+			t.Fatalf("DecodeHeader(%q): %v", origin, err)
+		}
+		if got.Origin != origin {
+			t.Fatalf("origin = %q, want %q", got.Origin, origin)
+		}
+	}
+}
+
 func TestDecodeHeaderRefusesMalformed(t *testing.T) {
 	cases := map[string]string{
 		"not json":         `{`,

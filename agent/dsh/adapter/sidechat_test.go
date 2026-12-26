@@ -54,12 +54,19 @@ func newSideChatDaemon(t *testing.T) *sideChatDaemon {
 
 func (d *sideChatDaemon) open(t *testing.T, sideChat bool) *Adapter {
 	t.Helper()
-	src := sessiondata.Source{
+	return d.openWith(t, sessiondata.Source{
 		ID:       "dsh-sidechat",
 		Runner:   RunnerKind,
 		Home:     t.TempDir(),
 		SideChat: sideChat,
 		Endpoint: sessiondata.Endpoint{Origin: d.server.URL},
+	})
+}
+
+func (d *sideChatDaemon) openWith(t *testing.T, src sessiondata.Source) *Adapter {
+	t.Helper()
+	if src.Endpoint.Origin == "" {
+		src.Endpoint.Origin = d.server.URL
 	}
 	adapter, err := NewFactory(Options{HTTP: d.server.Client}).Open(src)
 	if err != nil {
@@ -81,6 +88,39 @@ func (d *sideChatDaemon) count(method string) int {
 func (d *sideChatDaemon) activeInventory() {
 	d.values["pluginInventory/list"] = `{"entries":[{"entryId":"ui-sidechat","moduleName":"` +
 		sideChatPluginModule + `","enabled":true,"fiberPhase":"active"}]}`
+}
+
+func TestDSHSideChatBuiltinSkipsPluginProbe(t *testing.T) {
+	ctx := context.Background()
+	daemon := newSideChatDaemon(t)
+	daemon.values["sidechat/fork"] = `{"sessionId":"side-child"}`
+	adapter := daemon.openWith(t, sessiondata.Source{
+		ID:              "dsh-go",
+		Runner:          RunnerKind,
+		Home:            t.TempDir(),
+		SideChat:        true,
+		SideChatBuiltin: true,
+	})
+	if !adapter.SupportedSideChat() {
+		t.Fatal("builtin source did not declare side chat support")
+	}
+	available, err := adapter.SideChatAvailable(ctx)
+	if err != nil || !available {
+		t.Fatalf("available = %v, err = %v, want true", available, err)
+	}
+	if got := daemon.count("pluginInventory/list"); got != 0 {
+		t.Fatalf("builtin side chat probed pluginInventory/list %d times", got)
+	}
+	result, err := adapter.ForkSideChat(ctx, "source-1", sessiondata.SideChatForkOptions{TitlePrefix: "Forge"})
+	if err != nil || result.SessionID != "side-child" {
+		t.Fatalf("fork result = %+v, err = %v", result, err)
+	}
+	if got := daemon.count("pluginInventory/list"); got != 0 {
+		t.Fatalf("builtin fork probed pluginInventory/list %d times", got)
+	}
+	if got := daemon.count("sidechat/fork"); got != 1 {
+		t.Fatalf("sidechat/fork calls = %d, want 1", got)
+	}
 }
 
 func TestDSHSideChatAvailabilityProbesPluginInventory(t *testing.T) {

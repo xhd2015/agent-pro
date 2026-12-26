@@ -56,6 +56,7 @@ func NormalizeSource(s sessiondata.Source) sessiondata.Source {
 	normalized.ApprovalTimeout = s.ApprovalTimeout
 	normalized.SessionTransfer = s.SessionTransfer
 	normalized.SideChat = s.SideChat
+	normalized.SideChatBuiltin = s.SideChatBuiltin
 	normalized.PermissionWhileRunning = s.PermissionWhileRunning
 	return normalized
 }

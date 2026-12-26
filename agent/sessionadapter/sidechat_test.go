@@ -149,7 +149,8 @@ func TestSideChatCapabilitiesRespectPerSourceSupport(t *testing.T) {
 }
 
 func TestNormalizeSourceKeepsSideChat(t *testing.T) {
-	if got := NormalizeSource(sessiondata.Source{SideChat: true}); !got.SideChat {
-		t.Fatal("NormalizeSource dropped SideChat")
+	got := NormalizeSource(sessiondata.Source{SideChat: true, SideChatBuiltin: true})
+	if !got.SideChat || !got.SideChatBuiltin {
+		t.Fatal("NormalizeSource dropped side chat flags")
 	}
 }

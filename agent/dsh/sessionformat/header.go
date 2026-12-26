@@ -139,7 +139,9 @@ func DecodeHeader(raw []byte) (Header, error) {
 	if header.Cwd != "" && !filepath.IsAbs(header.Cwd) {
 		return Header{}, fmt.Errorf("session: header cwd %q is not absolute", header.Cwd)
 	}
-	if header.Origin != "" && header.Origin != "subagent" {
+	switch header.Origin {
+	case "", "subagent", "side", "rewind":
+	default:
 		return Header{}, fmt.Errorf("session: unsupported header origin %q", header.Origin)
 	}
 	return header, nil

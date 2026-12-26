@@ -49,10 +49,15 @@ type Source struct {
 	SessionTransfer bool
 	// SideChat reports whether this source's backend can offer a side-chat
 	// fork at all. Node dsh can, subject to its optional sidechat plugin being
-	// active, which the adapter probes at runtime; dsh-go does not yet. Set by
-	// the caller for the same reason as SessionTransfer: dsh and dsh-go share
-	// one runner kind and one adapter.
+	// active, which the adapter probes at runtime; dsh-go serves it builtin.
+	// Set by the caller for the same reason as SessionTransfer: dsh and dsh-go
+	// share one runner kind and one adapter.
 	SideChat bool
+	// SideChatBuiltin reports that this source's backend serves side chat
+	// itself instead of exposing it through the optional DSH sidechat plugin.
+	// dsh-go sets it when upgraded with the sidechat endpoint; Node dsh leaves
+	// it false and the adapter probes pluginInventory/list.
+	SideChatBuiltin bool
 	// PermissionWhileRunning says what a permission change does when this
 	// source's session has a turn running: PermissionChangeImmediate applies
 	// the new gear to the remaining tool calls, PermissionChangeNextTurn

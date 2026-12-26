@@ -21,17 +21,18 @@ const (
 )
 
 // SupportedSideChat reports whether this source's backend can host a side-chat
-// fork at all. Node dsh can, subject to the optional sidechat plugin being
-// active; dsh-go has no sidechat endpoint yet. The caller sets Source.SideChat
-// because both backends share this adapter.
+// fork at all. Node dsh can, subject to its optional sidechat plugin being
+// active; dsh-go serves sidechat itself once upgraded. The caller sets
+// Source.SideChat because both backends share this adapter.
 func (a *Adapter) SupportedSideChat() bool {
 	return a.src.SideChat
 }
 
-// SideChatAvailable reports whether the running DSH instance has the optional
-// sidechat plugin loaded and active. It reads the host's pluginInventory/list
-// snapshot, which is a live read of the Loader, and matches the plugin's host
-// half (`@deepseek-ai/dsh-client-ui-sidechat`) by module name or profile row id.
+// SideChatAvailable reports whether the running DSH instance can start a side
+// chat now. A builtin source (dsh-go) is available as soon as its source
+// declares support; the binary is upgraded in sync with eluc. Node dsh reads
+// the host's pluginInventory/list snapshot and matches the plugin's host half
+// (`@deepseek-ai/dsh-client-ui-sidechat`) by module name or profile row id.
 //
 // A missing inventory RPC or an unreadable plugin entry is "not available",
 // not a transport error: a host that cannot answer the probe must not make a
@@ -43,6 +44,9 @@ func (a *Adapter) SideChatAvailable(ctx context.Context) (bool, error) {
 	}
 	if !a.src.SideChat {
 		return false, nil
+	}
+	if a.src.SideChatBuiltin {
+		return true, nil
 	}
 	client, err := a.webClient()
 	if err != nil {
@@ -87,7 +91,7 @@ func (a *Adapter) ForkSideChat(ctx context.Context, sessionID string, opts sessi
 		return sessiondata.SideChatForkResult{}, fmt.Errorf("%w: %v", sessiondata.ErrSideChatUnavailable, err)
 	}
 	if !available {
-		return sessiondata.SideChatForkResult{}, fmt.Errorf("%w: the DSH sidechat plugin is not active", sessiondata.ErrSideChatUnavailable)
+		return sessiondata.SideChatForkResult{}, fmt.Errorf("%w: the DSH sidechat service is not active", sessiondata.ErrSideChatUnavailable)
 	}
 	client, err := a.webClient()
 	if err != nil {
