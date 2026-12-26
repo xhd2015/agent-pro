@@ -240,10 +240,10 @@ type Capabilities struct {
 	// the adapter (DSH today).
 	Fork bool
 	// SideChat reports whether this source's adapter can fork a session into a
-	// side conversation in the same workspace. Per source: Node dsh declares it,
-	// while dsh-go has no sidechat endpoint yet. The bit states support only;
-	// whether the optional plugin is active now is the separate
-	// SideChatAvailable probe.
+	// side conversation in the same workspace. Per source: Node dsh declares it
+	// subject to its optional plugin, while dsh-go declares its builtin
+	// endpoint. The bit states support only; whether the optional plugin is
+	// active now is the separate SideChatAvailable probe.
 	SideChat bool
 	// Edit reports whether messages a session already produced can be rewritten
 	// or removed through the adapter (DSH today).
@@ -430,7 +430,8 @@ func (c Capabilities) WithActionCapabilities(a sessionadapter.ActionCapabilities
 
 // WithSideChatCapabilities overlays the side-chat fork capability one adapter's
 // binding declares. The static tables leave the bit off because dsh and dsh-go
-// share one runner kind and only Node dsh has a sidechat host endpoint today.
+// share one runner kind and each source decides whether its backend has a
+// sidechat endpoint.
 func (c Capabilities) WithSideChatCapabilities(s sessionadapter.SideChatCapabilities) Capabilities {
 	c.SideChat = s.Fork
 	return c

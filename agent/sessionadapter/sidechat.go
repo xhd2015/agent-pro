@@ -16,8 +16,8 @@ type SideChatForker interface {
 }
 
 // SideChatSupport lets an adapter declare per-source support for side-chat
-// forks. dsh and dsh-go share one runner kind and one adapter, but only Node
-// dsh has a sidechat host endpoint today.
+// forks. dsh and dsh-go share one runner kind and one adapter; the source
+// distinguishes Node dsh's optional plugin from dsh-go's builtin endpoint.
 type SideChatSupport interface {
 	SupportedSideChat() bool
 }
