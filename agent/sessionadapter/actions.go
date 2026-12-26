@@ -112,6 +112,7 @@ type SessionLayoutReporter interface {
 type ActionCapabilities struct {
 	Archive      bool
 	Fork         bool
+	SideChat     bool
 	Edit         bool
 	Inject       bool
 	Compact      bool
@@ -126,6 +127,7 @@ func ActionsOf(adapter Adapter) ActionCapabilities {
 	var caps ActionCapabilities
 	_, caps.Archive = adapter.(SessionArchiver)
 	_, caps.Fork = adapter.(SessionForker)
+	caps.SideChat = SideChatCapabilitiesOf(adapter).Fork
 	_, caps.Edit = adapter.(TranscriptEditor)
 	_, caps.Inject = adapter.(TranscriptInjector)
 	_, caps.Compact = adapter.(SessionResetter)

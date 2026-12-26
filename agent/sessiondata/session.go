@@ -47,6 +47,12 @@ type Source struct {
 	// the same reason as CompactionRules: dsh and dsh-go share one adapter and
 	// only the caller knows which binary a source points at.
 	SessionTransfer bool
+	// SideChat reports whether this source's backend can offer a side-chat
+	// fork at all. Node dsh can, subject to its optional sidechat plugin being
+	// active, which the adapter probes at runtime; dsh-go does not yet. Set by
+	// the caller for the same reason as SessionTransfer: dsh and dsh-go share
+	// one runner kind and one adapter.
+	SideChat bool
 	// PermissionWhileRunning says what a permission change does when this
 	// source's session has a turn running: PermissionChangeImmediate applies
 	// the new gear to the remaining tool calls, PermissionChangeNextTurn

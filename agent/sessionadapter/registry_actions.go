@@ -3,6 +3,7 @@ package sessionadapter
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
@@ -62,6 +63,43 @@ func (r *Registry) ForkSession(ctx context.Context, sourceID, sessionID string, 
 		return sessiondata.ForkResult{}, fmt.Errorf("%w: fork %s", ErrUnsupportedRunner, sourceID)
 	}
 	return forker.ForkSession(ctx, sessionID, opts)
+}
+
+// ForkSideChat starts a side-chat child in the source session's workspace.
+func (r *Registry) ForkSideChat(ctx context.Context, sourceID, sessionID string, opts sessiondata.SideChatForkOptions) (sessiondata.SideChatForkResult, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return sessiondata.SideChatForkResult{}, fmt.Errorf("%w: source session is required", sessiondata.ErrSideChatSourceMissing)
+	}
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.SideChatForkResult{}, err
+	}
+	forker, ok := adapter.(SideChatForker)
+	if !ok {
+		return sessiondata.SideChatForkResult{}, fmt.Errorf("%w: side chat %s", ErrUnsupportedRunner, sourceID)
+	}
+	if !SideChatCapabilitiesOf(adapter).Fork {
+		return sessiondata.SideChatForkResult{}, fmt.Errorf("%w: side chat %s", sessiondata.ErrSideChatUnavailable, sourceID)
+	}
+	return forker.ForkSideChat(ctx, sessionID, opts)
+}
+
+// SideChatAvailable reports whether one source can fork a side chat now. A
+// source without the capability is false, not an error; a source with it asks
+// its adapter's own probe.
+func (r *Registry) SideChatAvailable(ctx context.Context, sourceID string) (bool, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return false, err
+	}
+	if !SideChatCapabilitiesOf(adapter).Fork {
+		return false, nil
+	}
+	if probe, ok := adapter.(SideChatProbe); ok {
+		return probe.SideChatAvailable(ctx)
+	}
+	return true, nil
 }
 
 // PlanWithdrawal resolves the segment one withdrawal removes.
