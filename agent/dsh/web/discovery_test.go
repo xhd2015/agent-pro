@@ -247,17 +247,35 @@ func TestProbeCachesAFailure(t *testing.T) {
 			t.Fatal("port 1 should not answer")
 		}
 	}
-	probeMu.Lock()
-	entry := probeCache[origin]
-	probeMu.Unlock()
-	if entry.ok {
-		t.Fatal("cached verdict must be the failure")
-	}
 	// A missing daemon is re-checked at least as often as a live one: the probe
 	// is a millisecond connect, so waiting longer to notice a startup bought
 	// nothing and only delayed recovery.
 	if probeDownTTL > probeTTL {
 		t.Fatalf("the negative TTL (%s) should not exceed the positive one (%s)", probeDownTTL, probeTTL)
+	}
+}
+
+func TestNewProbeUsesInjectedAnswerAndReset(t *testing.T) {
+	var calls int
+	probe := NewProbe(func(string) bool {
+		calls++
+		return true
+	})
+	origin := OriginForPort(1)
+	for i := 0; i < 5; i++ {
+		if !probe.ProbeOrigin(origin) {
+			t.Fatal("injected answer says reachable")
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("probes = %d, want 1 while the answer is fresh", calls)
+	}
+	probe.Reset()
+	if !probe.ProbeOrigin(origin) {
+		t.Fatal("still reachable")
+	}
+	if calls != 2 {
+		t.Fatalf("probes = %d, want 2 after reset", calls)
 	}
 }
 

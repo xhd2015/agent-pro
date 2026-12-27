@@ -113,71 +113,12 @@ func PortAnswers(origin string) bool {
 	return true
 }
 
-type probeEntry struct {
-	ok bool
-	at time.Time
-}
-
-var (
-	probeMu     sync.Mutex
-	probeCache  = map[string]probeEntry{}
-	probeFlight = map[string]*probeCall{}
-)
-
-type probeCall struct {
-	done chan struct{}
-	ok   bool
-}
-
-// ProbeOrigin reports whether the origin is reachable, sharing one answer
-// across concurrent callers for a second.
-//
-// This is a TCP connect, not an HTTP request, on purpose. The question is "is
-// the daemon there"; asking it with a request couples the answer to the
-// daemon's response latency, and a busy daemon (a reload, a large session
-// list, a cold registry) answers slowly while staying perfectly reachable. A
-// connect either completes in a millisecond or is refused.
-func ProbeOrigin(origin string) bool {
-	now := time.Now()
-	probeMu.Lock()
-	if hit, ok := probeCache[origin]; ok {
-		ttl := probeTTL
-		if !hit.ok {
-			ttl = probeDownTTL
-		}
-		if now.Sub(hit.at) < ttl {
-			probeMu.Unlock()
-			return hit.ok
-		}
-	}
-	if call, ok := probeFlight[origin]; ok {
-		probeMu.Unlock()
-		<-call.done
-		return call.ok
-	}
-	call := &probeCall{done: make(chan struct{})}
-	probeFlight[origin] = call
-	probeMu.Unlock()
-
-	ok := PortAnswers(origin)
-
-	probeMu.Lock()
-	call.ok = ok
-	probeCache[origin] = probeEntry{ok: ok, at: now}
-	delete(probeFlight, origin)
-	probeMu.Unlock()
-	close(call.done)
-	return ok
-}
-
 // ResetDiscovery drops every cached reachability verdict and token. Callers
 // that change the endpoint at runtime (a saved setting, a launch override) and
 // tests that start a stand-in daemon use it so the new fact is believed at
 // once.
 func ResetDiscovery() {
-	probeMu.Lock()
-	probeCache = map[string]probeEntry{}
-	probeMu.Unlock()
+	defaultProbe.Reset()
 
 	tokenMu.Lock()
 	tokenCache = map[string]tokenEntry{}
