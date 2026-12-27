@@ -1,6 +1,7 @@
 package sessionactivity
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -22,6 +23,32 @@ import (
 // reader own a runner's row format.
 func ReadSource(src Source, sessionID string) (Snapshot, error) {
 	return ProbeForSource(src).ReadSource(src, sessionID)
+}
+
+// SettleSource answers one session's activity and, when the evidence behind the
+// answer is behind the log or was sampled before the newest write, advances it
+// once before answering: the fold is caught up to the log, the liveness batch
+// is sampled again instead of served from its cache, and an open turn's write
+// lease is scanned again.
+//
+// It never waits: one advance, one verdict. A source whose runner has nothing
+// to advance answers its ordinary read here. Callers about to act on the
+// answer use this instead of ReadSource so an abstention is not simply handed
+// back a second time.
+func SettleSource(ctx context.Context, src Source, sessionID string) (Snapshot, error) {
+	return ProbeForSource(src).SettleSource(ctx, src, sessionID)
+}
+
+// SettleSource answers one session's activity through this probe, advancing
+// its evidence once when the probe offers a Settle hook.
+func (p Probe) SettleSource(ctx context.Context, src Source, sessionID string) (Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
+	if p.Settle != nil {
+		return p.Settle(ctx, src, sessionID)
+	}
+	return p.ReadSource(src, sessionID)
 }
 
 // ReadSource reports one session's activity in the source's directory.
@@ -105,6 +132,7 @@ func withChatOutcome(snap Snapshot, err error, p Probe, src Source, sessionID st
 	}
 	out := pickOutcome(homeOr(src, DefaultHome(src.Runner)), sessionID, p.outcomeSource())
 	if !out.Known || !out.Current || out.Last == "" {
+		snap.OutcomeMissing = true
 		return snap, nil
 	}
 	snap.Outcome = out.Last

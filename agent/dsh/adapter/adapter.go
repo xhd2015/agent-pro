@@ -33,6 +33,7 @@ type Adapter struct {
 	src         sessiondata.Source
 	fold        sessionadapter.FoldFunc
 	peekFold    sessionadapter.FoldFunc
+	refreshFold sessionadapter.FoldFunc
 	titleWriter sessionadapter.TitleWriterFunc
 	// lister is this source's directory as a listing reads it. The registry owns
 	// it, because the same driver answers List and the board: one construction,
@@ -147,6 +148,10 @@ func (a *Adapter) Recent(ctx context.Context, limit int) ([]sessionstore.Item, b
 // holds, with no sync. Facts reads through it so a scan never turns a row into a
 // log read.
 func (a *Adapter) SetPeekFold(fn sessionadapter.FoldFunc) { a.peekFold = fn }
+
+// SetRefreshFold installs the explicit fold refresh: the read a settle takes
+// to catch this session's record up before answering again.
+func (a *Adapter) SetRefreshFold(fn sessionadapter.FoldFunc) { a.refreshFold = fn }
 
 // SetTitleWriter installs the caller's rename transport. DSH's rename is a web
 // RPC whose endpoint and credentials the caller owns, so the transport is

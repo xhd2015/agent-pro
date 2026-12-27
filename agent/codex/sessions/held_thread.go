@@ -65,6 +65,19 @@ func HeldByAppServer(codexHome, sessionID string) (HeldThread, bool) {
 	return held, ok
 }
 
+// ForgetHeldThreadProbe drops the cached "the app-server holds this thread"
+// answer for one session, so a settle does not read a two-second-old answer.
+// It is the same drop a released lease takes, exposed for a caller that is
+// about to act on the answer.
+func ForgetHeldThreadProbe(codexHome, sessionID string) {
+	codexHome = strings.TrimSpace(codexHome)
+	sessionID = strings.TrimSpace(sessionID)
+	if codexHome == "" || sessionID == "" {
+		return
+	}
+	heldThreadProbeCache.drop(codexHome, sessionID)
+}
+
 // heldThreadProbeTTL is how long a "the service holds this thread" answer is
 // reused. One activity refresh asks about the same session four times over -- is
 // it live, what was its last message, what does its header say, what route -- one

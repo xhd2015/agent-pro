@@ -59,6 +59,7 @@ func (a *Adapter) applyRuntimeActivity(sessionID string, snap sessionactivity.Sn
 		snap.Kind = sessiondata.Waiting
 		snap.Detail = detail
 		snap.Live = true
+		snap.LiveState = sessiondata.LiveNow
 	}
 	return snap
 }

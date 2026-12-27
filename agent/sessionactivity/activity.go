@@ -17,6 +17,7 @@
 package sessionactivity
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -51,6 +52,28 @@ const (
 // pause cause carries, so the two depths of this reader and the fold's own
 // comparison name one thing with one word.
 const PauseDetail = dshsessions.PauseReason
+
+// LiveState is the tri-state answer to "is a turn running right now". The
+// definition lives in sessiondata.
+type LiveState = sessiondata.LiveState
+
+const (
+	LiveNow     = sessiondata.LiveNow
+	LiveNot     = sessiondata.LiveNot
+	LiveUnknown = sessiondata.LiveUnknown
+)
+
+// UnansweredReason names the evidence an abstaining snapshot could not find.
+type UnansweredReason = sessiondata.UnansweredReason
+
+const (
+	UnansweredNotFolded     = sessiondata.UnansweredNotFolded
+	UnansweredNotCurrent    = sessiondata.UnansweredNotCurrent
+	UnansweredLogAhead      = sessiondata.UnansweredLogAhead
+	UnansweredStatusDown    = sessiondata.UnansweredStatusDown
+	UnansweredWriterUnknown = sessiondata.UnansweredWriterUnknown
+	UnansweredUnreadable    = sessiondata.UnansweredUnreadable
+)
 
 // Snapshot is one session's current phase plus durable facts. The definition
 // lives in sessiondata.
@@ -88,6 +111,16 @@ type Probe struct {
 	// a runner without one leaves it nil and abstains.
 	Outcome DurableOutcomeSource
 	Writers WriterSource
+
+	// Settle advances this source's evidence once and answers again: the fold
+	// is caught up to the log and the liveness batch is sampled again instead
+	// of served from its cache. It is the read a caller about to act takes, so
+	// an abstention is not simply handed back a second time.
+	//
+	// Nil means this runner has nothing to advance: its activity never
+	// abstains (a chat reader names a phase from one synchronous read), and
+	// ReadSource is already the settle.
+	Settle func(ctx context.Context, src Source, sessionID string) (Snapshot, error)
 }
 
 // Default is the probe a caller with no directory-pinned evidence gets: every
@@ -165,6 +198,7 @@ func snapshotFromDSH(inspection *dshsessions.Inspection, live dshsessions.Live) 
 		Kind:      Kind(act.Kind),
 		Detail:    act.Detail,
 		Live:      act.Live,
+		LiveState: liveStateOfClassification(act.Live, act.LiveStale),
 		LiveStale: act.LiveStale,
 		Workspace: inspection.Cwd,
 		Title:     inspection.Title,

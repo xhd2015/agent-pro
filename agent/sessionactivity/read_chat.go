@@ -119,6 +119,7 @@ func readChat(r chatReader, home, sessionID string) (Snapshot, error) {
 		Kind:      kind,
 		Detail:    detail,
 		Live:      live,
+		LiveState: liveStateOfClassification(live, false),
 	}
 	if workspace, title, updated := r.Info(home, sessionID); workspace != "" || title != "" || updated != 0 {
 		snap.Workspace = workspace

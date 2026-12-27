@@ -75,6 +75,12 @@ type RunStatus struct {
 	fetchedAt time.Time
 	known     bool
 	running   map[string]bool
+
+	// forceAfter is the earliest instant a batch may have been sampled at and
+	// still satisfy an Invalidate. It lives under its own lock so Invalidate
+	// never waits behind a status RPC that mu is held across.
+	forceMu    sync.Mutex
+	forceAfter time.Time
 }
 
 // NewRunStatus returns the hook for one DSH web instance, refreshing at most
@@ -119,6 +125,48 @@ func (r *RunStatus) Running(sessionID string) (running bool, known bool) {
 	return answer.Running, answer.Answered && answer.Present
 }
 
+// Invalidate asks the next Lookup to sample session/status again: a cached
+// batch sampled before this call is not reused. That is the "sample again now"
+// half of settling a verdict, because a status answer taken before the log's
+// newest write cannot testify about that turn.
+//
+// A batch whose request was sent at or after the invalidate satisfies every
+// Invalidate that arrived before that request, so a burst of settles on
+// different sessions still collapses into one RPC.
+func (r *RunStatus) Invalidate() {
+	r.forceMu.Lock()
+	defer r.forceMu.Unlock()
+	now := r.now()
+	if r.forceAfter.Before(now) {
+		r.forceAfter = now
+	}
+}
+
+// invalidatedAfter reports whether a batch sampled at at is too old to reuse.
+func (r *RunStatus) invalidatedAfter(at time.Time) bool {
+	r.forceMu.Lock()
+	defer r.forceMu.Unlock()
+	return !r.forceAfter.IsZero() && at.Before(r.forceAfter)
+}
+
+// consumeForce clears the force marker once a batch sampled at sampledAt
+// satisfies it.
+func (r *RunStatus) consumeForce(sampledAt time.Time) {
+	r.forceMu.Lock()
+	defer r.forceMu.Unlock()
+	if !r.forceAfter.IsZero() && !sampledAt.Before(r.forceAfter) {
+		r.forceAfter = time.Time{}
+	}
+}
+
+// now is the clock one answer is sampled by.
+func (r *RunStatus) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
 // current returns the cached batch answer, refreshing it once per TTL.
 //
 // The lock is held across the RPC on purpose: concurrent readers then wait for
@@ -127,17 +175,14 @@ func (r *RunStatus) Running(sessionID string) (running bool, known bool) {
 func (r *RunStatus) current() (map[string]bool, time.Time, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	now := time.Now()
-	if r.Now != nil {
-		now = r.Now()
-	}
+	now := r.now()
 	ttl := r.TTL
 	if ttl <= 0 {
 		ttl = DefaultRunStatusTTL
 	}
 	// A failed refresh is cached for the same window: a daemon that is down must
 	// not be retried once per Session lookup.
-	if !r.fetchedAt.IsZero() && now.Sub(r.fetchedAt) < ttl {
+	if !r.fetchedAt.IsZero() && now.Sub(r.fetchedAt) < ttl && !r.invalidatedAfter(r.fetchedAt) {
 		return r.running, r.fetchedAt, r.known
 	}
 	timeout := r.Timeout
@@ -151,6 +196,7 @@ func (r *RunStatus) current() (map[string]bool, time.Time, bool) {
 	// answer is in flight, so this is the earliest moment the answer is guaranteed
 	// to reflect. Sampling later would make the answer look fresher than it is.
 	r.fetchedAt = now
+	r.consumeForce(now)
 	if err != nil {
 		r.known = false
 		r.running = nil

@@ -49,6 +49,7 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessiondata.S
 		snap.Kind = st.kind
 		snap.Detail = st.detail
 		snap.Live = st.live
+		snap.LiveState = liveStateOf(st.live)
 		snap.Outcome = st.outcome
 		if snap.Workspace == "" {
 			snap.Workspace = t.workspace
@@ -60,6 +61,7 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessiondata.S
 	}
 	if found {
 		snap.Kind = sessiondata.Idle
+		snap.LiveState = sessiondata.LiveNot
 		snap.Outcome = meta.Outcome
 		if snap.Outcome == "" {
 			// A process that died before writing any result leaves no outcome
@@ -76,6 +78,7 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessiondata.S
 	}
 	if lease != nil {
 		snap.Kind = sessiondata.Idle
+		snap.LiveState = sessiondata.LiveNot
 		snap.Workspace = lease.Dir
 		snap.Provider = claudeProvider
 		snap.Model = lease.Model
@@ -83,7 +86,19 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessiondata.S
 		return snap, nil
 	}
 	snap.Kind = sessiondata.NotFound
+	snap.LiveState = sessiondata.LiveNot
 	return snap, nil
+}
+
+// liveStateOf is the tri-state of a Claude answer: this adapter's own turn
+// state machine is the only liveness source, and every other path is a
+// definite "no turn is running here" (the transcript is closed, or a lease is
+// idle). Claude has nothing that can abstain, so it never names unknown.
+func liveStateOf(live bool) sessiondata.LiveState {
+	if live {
+		return sessiondata.LiveNow
+	}
+	return sessiondata.LiveNot
 }
 
 // emitActivity publishes an ActivityChangedEvent when the neutral state

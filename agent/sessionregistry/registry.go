@@ -341,9 +341,11 @@ func (r *Registry) foldActivity(src Source, sessionID string, work workAnswer) (
 		Kind:      kind,
 		Detail:    detail,
 		Live:      live,
+		LiveState: liveStateFor(live),
 		Outcome:   outcomeOf(snap, work),
 		Title:     foldTitle(snap),
 	}
+	out.OutcomeMissing = out.Outcome == ""
 	if at, ok := snap.LastEventAt(); ok {
 		out.LastEventAt = at
 		out.UpdatedAt = at
@@ -423,12 +425,24 @@ func phaseOfSnapshot(src Source, sessionID string, snap consumers.Snapshot, work
 		Kind:      phase,
 		Detail:    detail,
 		Live:      live,
+		LiveState: liveStateFor(live),
 		Outcome:   outcomeOf(snap, work),
 	}
+	out.OutcomeMissing = out.Outcome == ""
 	if at, ok := snap.LastEventAt(); ok {
 		out.LastEventAt = at
 	}
 	return out, true
+}
+
+// liveStateFor is the tri-state a fold answer carries: a decided phase is a
+// definite live or not-live answer, never unknown (the fold is the authority
+// for the chat runners this reads).
+func liveStateFor(live bool) sessiondata.LiveState {
+	if live {
+		return sessiondata.LiveNow
+	}
+	return sessiondata.LiveNot
 }
 
 // ReadByHome answers one session's activity for a directory the caller was
@@ -694,16 +708,53 @@ var (
 // record it reached. It is the explicit read for a caller that already asked
 // whether a record was fresh and was told it was not. Refresh (no session) is
 // the other read: it rebuilds a whole source's listing.
+//
+// It advances in bounded rounds until the record reaches the log's current
+// size or a round makes no progress, so a cold or large log catches up in one
+// call instead of waiting for another reader to come along.
 func (r *Registry) RefreshSession(sourceID, sessionID string) (sessiondata.FoldSnapshot, error) {
 	entry, err := r.entryFor(sourceID)
 	if err != nil {
 		return sessiondata.FoldSnapshot{}, err
 	}
-	snap, err := entry.bus.Sync(sessionID)
-	if err != nil {
-		return sessiondata.FoldSnapshot{}, err
+	var snap consumers.Snapshot
+	for round := 0; round < refreshSessionMaxRounds; round++ {
+		next, err := entry.bus.Sync(sessionID)
+		if err != nil {
+			return sessiondata.FoldSnapshot{}, err
+		}
+		progress := round == 0 || next.LastSeq != snap.LastSeq || next.Size != snap.Size
+		snap = next
+		if snap.Fresh || !progress {
+			break
+		}
 	}
 	return FoldSnapshotOf(snap), nil
+}
+
+// refreshSessionMaxRounds bounds one explicit refresh: a round that lands
+// short of the newest write runs again, and a log that cannot be caught up
+// stops as soon as a round makes no progress.
+const refreshSessionMaxRounds = 4
+
+// RefreshForHome is RefreshSession addressed by (runner kind, directory), the
+// explicit counterpart of FoldForHome: an adapter holds its Source, not the
+// registry's source id.
+func (r *Registry) RefreshForHome(runner, home, sessionID string) (sessiondata.FoldSnapshot, error) {
+	runner = strings.ToLower(strings.TrimSpace(runner))
+	home = strings.TrimSpace(home)
+	if r == nil || sessionID == "" {
+		return sessiondata.FoldSnapshot{}, fmt.Errorf("sessionregistry: refresh needs a session id")
+	}
+	for _, src := range r.Sources() {
+		if src.Runner != runner {
+			continue
+		}
+		if home == "" || sessionactivity.SameDir(src.Home, home) {
+			return r.RefreshSession(src.ID, sessionID)
+		}
+	}
+	return sessiondata.FoldSnapshot{}, fmt.Errorf("sessionregistry: no source for %s", runner)
 }
 
 // RefreshAll brings many sessions of one source up to date in one pass -- one

@@ -319,3 +319,26 @@ func TestCodexDeliverRefusesAnUnknownIdWithAServiceAnswering(t *testing.T) {
 		t.Fatalf("err = %v, want ErrDeliverSessionNotFound", err)
 	}
 }
+
+// ForgetHeldThreadProbe drops the cached "the app-server holds this thread"
+// answer, so a settle does not read a two-second-old answer.
+func TestForgetHeldThreadProbeDropsTheCachedAnswer(t *testing.T) {
+	home := t.TempDir()
+	const id = "019f283a-3333-7fff-ffff-ffffffffff33"
+	heldThreadProbeCache.put(home, id, HeldThread{ID: id, CWD: "/w"})
+	if _, ok := heldThreadProbeCache.get(home, id); !ok {
+		t.Fatal("the probe was not remembered")
+	}
+	ForgetHeldThreadProbe(home, id)
+	if _, ok := heldThreadProbeCache.get(home, id); ok {
+		t.Fatal("ForgetHeldThreadProbe left the cached answer behind")
+	}
+	// A blank key is a no-op, not a panic or a wipe of someone else's entry.
+	Fellow := HeldThread{ID: "other"}
+	heldThreadProbeCache.put(home, "other", Fellow)
+	ForgetHeldThreadProbe("", id)
+	ForgetHeldThreadProbe(home, "")
+	if _, ok := heldThreadProbeCache.get(home, "other"); !ok {
+		t.Fatal("a blank forget dropped another session's answer")
+	}
+}

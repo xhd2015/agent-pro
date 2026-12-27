@@ -186,6 +186,16 @@ func newRunnerStatus(client dshweb.Client, now func() time.Time) *runnerStatus {
 	return &runnerStatus{rs: dshweb.NewRunStatus(client), now: now}
 }
 
+// invalidate drops the remembered answer for one session and asks the daemon
+// to sample a new batch, so the next lookup answers from a status taken after
+// this call instead of the answer in hand.
+func (s *runnerStatus) invalidate(sessionID string) {
+	s.mu.Lock()
+	delete(s.answers, sessionID)
+	s.mu.Unlock()
+	s.rs.Invalidate()
+}
+
 // lookup reports one session's liveness, preferring the answer in hand so a slow
 // daemon cannot make the board wait for a batch it already has.
 func (s *runnerStatus) lookup(sessionID string) sessionactivity.Lookup {
@@ -293,6 +303,9 @@ func (a *Adapter) activityProbe() sessionactivity.Probe {
 		RunStatus: a.runStatus(),
 		Outcome:   a.durableOutcome,
 		Writers:   a.writeLease,
+		Settle: func(ctx context.Context, _ sessionactivity.Source, sessionID string) (sessionactivity.Snapshot, error) {
+			return a.SettleActivity(ctx, sessionID)
+		},
 	}
 }
 
@@ -339,6 +352,60 @@ func (a *Adapter) readActivity(ctx context.Context, sessionID string) (sessionac
 		snap.Facts = &facts
 	}
 	return snap, nil
+}
+
+// SettleActivity invalidates this session's remembered liveness answer, catches
+// its fold up once, and reads again. A verdict that is still an abstention
+// because the status sample predates the log's newest write is asked once more
+// against a fresh sample: the sample is the one piece that can only be advanced
+// by asking again.
+//
+// One call advances once and never waits on its own clock: the caller's ctx is
+// the budget, and an evidence source that still cannot answer leaves the
+// Unanswered snapshot with its Reason.
+func (a *Adapter) SettleActivity(ctx context.Context, sessionID string) (sessionactivity.Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return sessionactivity.Snapshot{}, err
+	}
+	a.invalidateRunStatus(sessionID)
+	var refreshed *sessiondata.FoldSnapshot
+	if a.refreshFold != nil {
+		if snap, ok := a.refreshFold(a.src, sessionID); ok {
+			refreshed = &snap
+		}
+	}
+	apply := func(snap sessionactivity.Snapshot) sessionactivity.Snapshot {
+		if refreshed != nil {
+			facts := folds.Facts(*refreshed)
+			snap.Facts = &facts
+		}
+		return snap
+	}
+	snap, err := a.readActivity(ctx, sessionID)
+	if err != nil {
+		return snap, err
+	}
+	snap = apply(snap)
+	if snap.Unanswered && snap.UnansweredReason == sessiondata.UnansweredLogAhead && ctx.Err() == nil {
+		// The status sample landed before the log's newest write. Ask once more
+		// against a sample taken now; a second skew is answered as a reason.
+		a.invalidateRunStatus(sessionID)
+		again, err := a.readActivity(ctx, sessionID)
+		if err == nil {
+			return apply(again), nil
+		}
+	}
+	return snap, nil
+}
+
+// invalidateRunStatus drops this session's remembered liveness answer and asks
+// the daemon for a new batch. The hook is built first so a lazy construction
+// does not turn a settle into a no-op.
+func (a *Adapter) invalidateRunStatus(sessionID string) {
+	a.runStatus()
+	if a.status != nil {
+		a.status.invalidate(sessionID)
+	}
 }
 
 // durableOutcome is the folded half of the verdict: the turn state the log itself

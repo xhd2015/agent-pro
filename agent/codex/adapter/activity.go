@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"context"
 	"time"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/folds"
@@ -55,7 +56,12 @@ func (a *Adapter) durableOutcome(home, sessionID string) sessionactivity.Durable
 // a daemon Codex does not have. A probe without them abstains, which reads as
 // unknown and never as idle.
 func (a *Adapter) activityProbe() sessionactivity.Probe {
-	return sessionactivity.Probe{Outcome: a.durableOutcome}
+	return sessionactivity.Probe{
+		Outcome: a.durableOutcome,
+		Settle: func(ctx context.Context, _ sessionactivity.Source, sessionID string) (sessionactivity.Snapshot, error) {
+			return a.SettleActivity(ctx, sessionID)
+		},
+	}
 }
 
 // ReportsTurnOutcome says this runner's Activity publishes each turn's ending

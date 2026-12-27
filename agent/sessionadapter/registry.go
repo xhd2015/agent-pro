@@ -71,6 +71,12 @@ type Options struct {
 	// already holds. A scan reads through it so no row can turn into a log read.
 	// Empty makes an adapter answer Facts from Fold, which syncs.
 	PeekFold FoldFunc
+	// RefreshFold is Fold as an explicit refresh: it advances the fold until it
+	// catches up (bounded) and answers the record it reached. It is the read a
+	// caller takes when it already asked whether a record was current and was
+	// told it was not -- the half a settle needs. Empty leaves the adapter's
+	// ordinary catch-up read as its advance.
+	RefreshFold FoldFunc
 	// EventSource is the fold an adapter's subscriptions report from, addressed by
 	// source id. The caller owns it for the same reason it owns SessionLister:
 	// one bus per home, so a subscription and a read cannot disagree about what
@@ -111,17 +117,18 @@ type Options struct {
 // id, finds the factory registered for the source's runner kind, and opens that
 // adapter once per source.
 type Registry struct {
-	mu        sync.Mutex
-	sources   map[string]sessiondata.Source
-	order     []string
-	factories map[string]Factory
-	adapters  map[string]Adapter
-	activity  ActivityFunc
-	fold      FoldFunc
-	peekFold  FoldFunc
-	setTitle  TitleWriterFunc
-	lister    func(sourceID string) (sessionstore.Source, bool)
-	events    func(sourceID string) *consumers.Bus
+	mu          sync.Mutex
+	sources     map[string]sessiondata.Source
+	order       []string
+	factories   map[string]Factory
+	adapters    map[string]Adapter
+	activity    ActivityFunc
+	fold        FoldFunc
+	peekFold    FoldFunc
+	refreshFold FoldFunc
+	setTitle    TitleWriterFunc
+	lister      func(sourceID string) (sessionstore.Source, bool)
+	events      func(sourceID string) *consumers.Bus
 
 	consumerSets    map[string][]consumers.Consumer
 	legacyConsumers map[string][]string
@@ -143,6 +150,7 @@ func New(opts Options) (*Registry, error) {
 		activity:               opts.Activity,
 		fold:                   opts.Fold,
 		peekFold:               opts.PeekFold,
+		refreshFold:            opts.RefreshFold,
 		lister:                 opts.SessionLister,
 		events:                 opts.EventSource,
 		setTitle:               opts.SetTitle,
@@ -260,6 +268,11 @@ func (r *Registry) Adapter(sourceID string) (Adapter, error) {
 			setter.SetPeekFold(r.peekFold)
 		}
 	}
+	if r.refreshFold != nil {
+		if setter, ok := adapter.(refreshFoldSetter); ok {
+			setter.SetRefreshFold(r.refreshFold)
+		}
+	}
 	if setter, ok := adapter.(eventSourceSetter); ok {
 		if bus := r.eventsOf(src.ID); bus != nil {
 			setter.SetEventSource(bus)
@@ -295,6 +308,25 @@ func (r *Registry) Facts(ctx context.Context, sourceID, sessionID string) (sessi
 		return sessiondata.SessionFacts{}, fmt.Errorf("%w: facts for %s", ErrUnsupportedRunner, sourceID)
 	}
 	return reader.Facts(ctx, sessionID)
+}
+
+// SettleActivity asks one session's activity through the adapter that owns its
+// source and, when that adapter can advance its evidence (ActivitySettler),
+// advances it once before answering: the fold caught up to the log, the
+// liveness batch sampled again. A runner whose activity never abstains answers
+// its ordinary read here.
+//
+// It is the read a caller about to act takes, so an abstention is not simply
+// handed back a second time; the caller's ctx bounds the advance.
+func (r *Registry) SettleActivity(ctx context.Context, sourceID, sessionID string) (sessiondata.Snapshot, error) {
+	adapter, err := r.Adapter(sourceID)
+	if err != nil {
+		return sessiondata.Snapshot{}, err
+	}
+	if settler, ok := adapter.(ActivitySettler); ok {
+		return settler.SettleActivity(ctx, sessionID)
+	}
+	return adapter.Activity(ctx, sessionID)
 }
 
 // ConsumerSets returns the runner-owned fold sets, keyed by runner kind. The

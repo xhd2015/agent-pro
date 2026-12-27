@@ -88,11 +88,13 @@ func dshSourcesOfHome(p Probe, home string) dshSources {
 func dshPhase(sessionID string, src dshSources, look Lookup) (Snapshot, error) {
 	if !look.Answered {
 		return Snapshot{
-			Runner:     RunnerDSH,
-			SessionID:  sessionID,
-			Kind:       ErrorKind,
-			Detail:     "dsh status unreachable",
-			Unanswered: true,
+			Runner:           RunnerDSH,
+			SessionID:        sessionID,
+			Kind:             ErrorKind,
+			Detail:           "dsh status unreachable",
+			LiveState:        LiveUnknown,
+			Unanswered:       true,
+			UnansweredReason: UnansweredStatusDown,
 		}, nil
 	}
 	out := pickOutcome(src.home, sessionID, src.outcome)
@@ -105,11 +107,15 @@ func dshPhase(sessionID string, src dshSources, look Lookup) (Snapshot, error) {
 		// let the next status refresh answer against the log.
 		if out.Known && out.Current && !look.At.IsZero() &&
 			out.Modified.After(look.At) && !out.Running {
-			pending := pendingSnapshot(src.home, sessionID, DetailLogAhead)
+			pending := pendingSnapshot(src.home, sessionID, DetailLogAhead, UnansweredLogAhead, LiveUnknown)
 			pending.LastEventAt = out.LastEventAt
 			return pending, nil
 		}
-		return dshTailSnapshot(src.home, sessionID, look)
+		snap, err := dshTailSnapshot(src.home, sessionID, look)
+		if err != nil {
+			return snap, err
+		}
+		return withLiveState(snap, LiveNow), nil
 	}
 	if out.Known && out.Current {
 		// A liveness answer sampled before the log's last write cannot testify
@@ -119,22 +125,30 @@ func dshPhase(sessionID string, src dshSources, look Lookup) (Snapshot, error) {
 		// "not running" answer is how accepting a prompt read as a finished
 		// round.
 		if !look.At.IsZero() && out.Modified.After(look.At) {
-			pending := pendingSnapshot(src.home, sessionID, DetailLogAhead)
+			pending := pendingSnapshot(src.home, sessionID, DetailLogAhead, UnansweredLogAhead, LiveUnknown)
 			pending.LastEventAt = out.LastEventAt
 			return pending, nil
 		}
 		if out.Running {
 			return openTurnSnapshot(sessionID, src, look, out), nil
 		}
-		return settledSnapshot(src.home, sessionID, out), nil
+		return withLiveState(settledSnapshot(src.home, sessionID, out), LiveNot), nil
 	}
 	// No usable fold: the tail still decides a session the daemon lists, and for
 	// one it does not list there is nothing left to decide with, so abstain
 	// rather than inherit "no daemon entry means idle".
 	if look.Present {
-		return dshTailSnapshot(src.home, sessionID, look)
+		snap, err := dshTailSnapshot(src.home, sessionID, look)
+		if err != nil {
+			return snap, err
+		}
+		return withLiveState(snap, LiveNot), nil
 	}
-	return pendingSnapshot(src.home, sessionID, DetailNotFolded), nil
+	reason := UnansweredNotCurrent
+	if !out.Known {
+		reason = UnansweredNotFolded
+	}
+	return pendingSnapshot(src.home, sessionID, DetailNotFolded, reason, LiveUnknown), nil
 }
 
 // dshTailSnapshot classifies one session's tail with the given liveness.
@@ -156,7 +170,7 @@ func dshTailSnapshot(home, sessionID string, look Lookup) (Snapshot, error) {
 func openTurnSnapshot(sessionID string, src dshSources, look Lookup, out DurableOutcome) Snapshot {
 	held, known := pickWriter(src.home, sessionID, src.writers)
 	if !known {
-		pending := pendingSnapshot(src.home, sessionID, DetailWriterUnknown)
+		pending := pendingSnapshot(src.home, sessionID, DetailWriterUnknown, UnansweredWriterUnknown, LiveUnknown)
 		pending.LastEventAt = out.LastEventAt
 		return pending
 	}
@@ -165,9 +179,9 @@ func openTurnSnapshot(sessionID string, src dshSources, look Lookup, out Durable
 		// carries its phase and tool name.
 		running := Lookup{Answered: true, Present: true, Running: true, At: look.At}
 		if snap, err := dshTailSnapshot(src.home, sessionID, running); err == nil {
-			return snap
+			return withLiveState(snap, LiveNow)
 		}
-		return pendingSnapshot(src.home, sessionID, DetailUnreadable)
+		return pendingSnapshot(src.home, sessionID, DetailUnreadable, UnansweredUnreadable, LiveUnknown)
 	}
 	// Nobody is writing a turn that never ended: the process that ran it is gone
 	// and the turn will never close. That is a killed turn, not idle.
@@ -178,6 +192,7 @@ func openTurnSnapshot(sessionID string, src dshSources, look Lookup, out Durable
 		Kind:        ErrorKind,
 		Detail:      DetailInterrupted,
 		Outcome:     consumers.OutcomeInterrupted,
+		LiveState:   LiveNot,
 		LastEventAt: out.LastEventAt,
 	}
 	return withHeader(snap, src.home, sessionID)
@@ -227,18 +242,20 @@ func settledSnapshot(home, sessionID string, out DurableOutcome) Snapshot {
 // metadata comes from the header, and the kind is an unknown placeholder so no
 // surface reports idle, finished or failed. A header that proves the log itself
 // is gone stays not_found.
-func pendingSnapshot(home, sessionID, detail string) Snapshot {
+func pendingSnapshot(home, sessionID, detail string, reason UnansweredReason, live LiveState) Snapshot {
 	info, err := dshHeaderFn(home, sessionID)
 	if err != nil {
-		return Snapshot{Runner: RunnerDSH, SessionID: sessionID, Home: home, Kind: NotFound, Detail: err.Error()}
+		return Snapshot{Runner: RunnerDSH, SessionID: sessionID, Home: home, Kind: NotFound, Detail: err.Error(), LiveState: live}
 	}
 	snap := Snapshot{
-		Runner:     RunnerDSH,
-		SessionID:  sessionID,
-		Home:       home,
-		Kind:       ErrorKind,
-		Detail:     detail,
-		Unanswered: true,
+		Runner:           RunnerDSH,
+		SessionID:        sessionID,
+		Home:             home,
+		Kind:             ErrorKind,
+		Detail:           detail,
+		LiveState:        live,
+		Unanswered:       true,
+		UnansweredReason: reason,
 	}
 	return withHeaderInfo(snap, info)
 }

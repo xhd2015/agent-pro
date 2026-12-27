@@ -163,6 +163,11 @@ type Capabilities struct {
 	// SettlementReader: a caller can read every session's closed-turn cursor in
 	// one batch and reconcile the rounds it may have missed.
 	Settlement bool
+	// ActivitySettle reports whether this runner's adapter implements
+	// ActivitySettler: a caller about to act on an Activity answer can advance
+	// its evidence once (fold caught up, liveness batch sampled again) instead
+	// of waiting for another reader to catch the session up.
+	ActivitySettle bool
 	// ActivityEvents reports whether this runner publishes ActivityChangedEvent
 	// transitions from its unified Activity snapshot. It is separate from
 	// Subscribe because a runner can push turn events without observing
@@ -338,6 +343,14 @@ func (c Capabilities) WithPermissionCapabilities(p sessionadapter.PermissionCapa
 // TranscriptReader) win when there is one.
 func (c Capabilities) WithVerifyCapabilities(v sessionadapter.VerifyCapabilities) Capabilities {
 	c.Verify = v.Round
+	return c
+}
+
+// WithActivitySettle overlays whether one adapter can advance its Activity
+// evidence (sessionadapter.ActivitySettler), on the same terms as the overlays
+// above.
+func (c Capabilities) WithActivitySettle(ok bool) Capabilities {
+	c.ActivitySettle = ok
 	return c
 }
 

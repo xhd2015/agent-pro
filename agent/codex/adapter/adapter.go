@@ -27,11 +27,12 @@ const RunnerKind = "codex"
 
 // Adapter is one Codex source bound to the adapter contract.
 type Adapter struct {
-	src      sessiondata.Source
-	activity sessionadapter.ActivityFunc
-	fold     sessionadapter.FoldFunc
-	mu       sync.Mutex
-	cursors  map[string]*codexsessions.ActivityCursor
+	src         sessiondata.Source
+	activity    sessionadapter.ActivityFunc
+	fold        sessionadapter.FoldFunc
+	refreshFold sessionadapter.FoldFunc
+	mu          sync.Mutex
+	cursors     map[string]*codexsessions.ActivityCursor
 	// permissionMu guards the last gear this adapter wrote when a fresh thread
 	// has no rollout row yet: thread/resume cannot read a thread back before its
 	// first turn, so the write would otherwise be invisible until then.
@@ -216,6 +217,10 @@ func (a *Adapter) SetActivity(fn sessionadapter.ActivityFunc) { a.activity = fn 
 // SetFold installs the caller's folded-record reader.
 func (a *Adapter) SetFold(fn sessionadapter.FoldFunc) { a.fold = fn }
 
+// SetRefreshFold installs the explicit fold refresh: the read a settle takes
+// to catch this session's record up before answering again.
+func (a *Adapter) SetRefreshFold(fn sessionadapter.FoldFunc) { a.refreshFold = fn }
+
 // SetSessionLister installs the directory this adapter lists from.
 func (a *Adapter) SetSessionLister(lister sessionstore.Source) { a.lister = lister }
 
@@ -374,7 +379,7 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivi
 		if err != nil {
 			return snap, err
 		}
-		return a.applyRuntimeActivity(sessionID, snap), nil
+		return a.withActivityFacts(sessionID, a.applyRuntimeActivity(sessionID, snap)), nil
 	}
 	snap, err := sessionactivity.ReadSource(sessionactivity.Source{
 		ID: a.src.ID, Runner: RunnerKind, Home: a.src.Home,
@@ -386,7 +391,7 @@ func (a *Adapter) Activity(ctx context.Context, sessionID string) (sessionactivi
 		snap.UpdatedAt = at.UnixMilli()
 		snap.LastEventAt = at.UnixMilli()
 	}
-	return a.applyRuntimeActivity(sessionID, snap), nil
+	return a.withActivityFacts(sessionID, a.applyRuntimeActivity(sessionID, snap)), nil
 }
 
 // lastActivityAt advances an incremental cursor over appended bytes and never

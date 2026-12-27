@@ -705,6 +705,38 @@ type ActivityEventPublisher interface {
 	PublishesActivityEvents() bool
 }
 
+// ActivitySettler is the optional capability of an adapter that can advance
+// its Activity evidence and answer again.
+//
+// It exists because an Activity answer can abstain (an Unanswered snapshot)
+// while the evidence behind it is merely behind the log or was sampled before
+// the newest write. A caller that is about to act on the answer takes this
+// read instead of Adapter.Activity so it can say "advance it once and answer
+// again" rather than wait for some other reader to catch the session up.
+//
+// One call advances once: the fold is caught up to the log, the liveness batch
+// is sampled again instead of served from its cache (and an open turn's write
+// lease rescanned when the fold leaves a turn open). It never waits on its own
+// clock -- the caller's ctx is the budget -- and when the evidence still cannot
+// decide it answers the Unanswered snapshot with its Reason.
+//
+// A runner whose activity never abstains (a chat reader names a phase from one
+// synchronous read) has nothing to advance and does not implement this: a
+// settle on it is its ordinary Activity read.
+type ActivitySettler interface {
+	SettleActivity(ctx context.Context, sessionID string) (sessiondata.Snapshot, error)
+}
+
+// ActivitySettleCapability reports whether one adapter can settle its activity
+// evidence: it implements ActivitySettler.
+func ActivitySettleCapability(adapter Adapter) bool {
+	if adapter == nil {
+		return false
+	}
+	_, ok := adapter.(ActivitySettler)
+	return ok
+}
+
 // SubscriptionCapabilitiesOf answers whether an adapter implements live event
 // subscription and whether it publishes ActivityChangedEvent transitions. A
 // runner with no live event source implements neither subscription method and
@@ -1086,6 +1118,12 @@ type foldSetter interface {
 // read a scan makes, which never syncs a log.
 type peekFoldSetter interface {
 	SetPeekFold(fn FoldFunc)
+}
+
+// refreshFoldSetter is the optional half for the explicit fold refresh: the
+// read a settle takes to catch a record up and answer it.
+type refreshFoldSetter interface {
+	SetRefreshFold(fn FoldFunc)
 }
 
 // Factory builds the adapter for one runner kind.

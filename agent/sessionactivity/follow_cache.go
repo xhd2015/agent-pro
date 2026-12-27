@@ -117,6 +117,7 @@ func snapshotFromTail(tail *dshsessions.Tail, look Lookup) Snapshot {
 	snap.Kind = Kind(act.Kind)
 	snap.Detail = act.Detail
 	snap.Live = act.Live
+	snap.LiveState = liveStateOfClassification(act.Live, act.LiveStale)
 	snap.LiveStale = act.LiveStale
 	return snap
 }

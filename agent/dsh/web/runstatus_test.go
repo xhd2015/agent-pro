@@ -183,3 +183,48 @@ func TestRunStatusTimeoutOutlastsAStall(t *testing.T) {
 		t.Fatalf("expected one RPC, got %d", got)
 	}
 }
+
+// Invalidate is the "sample again now" half of a settle: a batch inside its
+// TTL is not reused, and a burst of invalidates before the new request lands
+// collapses into one RPC.
+func TestRunStatusInvalidateResamplesTheBatch(t *testing.T) {
+	srv, _, calls := statusServer(t, map[string]bool{"s": true})
+	now := time.Unix(1000, 0)
+	rs := NewRunStatus(statusClient(srv))
+	rs.Now = func() time.Time { return now }
+
+	if live, known := rs.Running("s"); !live || !known {
+		t.Fatalf("initial: live=%v known=%v", live, known)
+	}
+	if got := atomic.LoadInt32(calls); got != 1 {
+		t.Fatalf("expected one RPC, got %d", got)
+	}
+	if live, _ := rs.Running("s"); !live {
+		t.Fatal("cached answer lost")
+	}
+	if got := atomic.LoadInt32(calls); got != 1 {
+		t.Fatalf("a lookup inside the TTL must reuse the batch, got %d RPCs", got)
+	}
+
+	now = now.Add(50 * time.Millisecond)
+	rs.Invalidate()
+	rs.Invalidate()
+	answer := rs.Lookup("s")
+	if !answer.Answered || !answer.Running {
+		t.Fatalf("after invalidate: %+v", answer)
+	}
+	if got := atomic.LoadInt32(calls); got != 2 {
+		t.Fatalf("two invalidates before one request must collapse into one extra RPC, got %d", got)
+	}
+	if !answer.At.Equal(now) {
+		t.Fatalf("At=%v want the request instant %v", answer.At, now)
+	}
+
+	// Once the new batch is in hand, the cache is live again for the TTL.
+	if live, _ := rs.Running("s"); !live {
+		t.Fatal("fresh batch lost")
+	}
+	if got := atomic.LoadInt32(calls); got != 2 {
+		t.Fatalf("a lookup after the resample reused the TTL window wrongly, got %d RPCs", got)
+	}
+}
