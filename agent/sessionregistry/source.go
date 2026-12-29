@@ -557,7 +557,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// consumers.Log adapter for its store, so it cannot be enumerated. A table
 		// the UI trusts must not claim otherwise: buildEntry refuses grok, and a
 		// List that says yes and then answers ErrUnsupported is the table lying.
-		return Capabilities{Live: true, Transcript: true, LiveHosting: true}
+		return Capabilities{Live: true, Transcript: true, LiveHosting: true, Workspace: true}
 	default:
 		return Capabilities{}
 	}

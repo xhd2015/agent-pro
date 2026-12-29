@@ -11,13 +11,10 @@ import (
 // now. The static table names the three core runners; an adapter's own
 // interface set is what a source overlays onto it.
 func TestCapabilitiesOverlayTheWorkspaceInterface(t *testing.T) {
-	for _, kind := range []string{sessionactivity.RunnerDSH, sessionactivity.RunnerCodex, sessionactivity.RunnerClaude} {
+	for _, kind := range []string{sessionactivity.RunnerDSH, sessionactivity.RunnerCodex, sessionactivity.RunnerClaude, sessionactivity.RunnerGrok} {
 		if caps := CapsForRunner(kind); !caps.Workspace {
 			t.Fatalf("%s static table does not claim Workspace: %+v", kind, caps)
 		}
-	}
-	if caps := CapsForRunner(sessionactivity.RunnerGrok); caps.Workspace {
-		t.Fatalf("grok has no WorkspaceReader: %+v", caps)
 	}
 	overlaid := Capabilities{List: true}.WithWorkspaceCapabilities(sessionadapter.WorkspaceCapabilities{Read: true})
 	if !overlaid.Workspace || !overlaid.List {
