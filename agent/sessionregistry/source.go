@@ -75,6 +75,10 @@ type Capabilities struct {
 	// file with no live feed, and a pane that asks for one is asking for something
 	// this runner does not have.
 	StreamTranscript bool
+	// Workspace reports whether the adapter implements WorkspaceReader: it can
+	// answer where a session runs now (the newest directory its own record
+	// names, or its starting directory when it never moved).
+	Workspace bool
 	// Send reports whether a prompt can be delivered into a running session.
 	Send bool
 	// SendImages reports whether a message can carry attachments. A runner can
@@ -386,6 +390,13 @@ func (c Capabilities) WithCompactionSummaryCapabilities(s sessionadapter.Compact
 	return c
 }
 
+// WithWorkspaceCapabilities overlays the workspace capability one adapter's
+// interface set answers, on the same terms as the overlays above.
+func (c Capabilities) WithWorkspaceCapabilities(w sessionadapter.WorkspaceCapabilities) Capabilities {
+	c.Workspace = w.Read
+	return c
+}
+
 // WithCompactionRulesCapabilities overlays the compaction rules capability one
 // adapter's interface set answers, on the same terms as the overlays above.
 func (c Capabilities) WithCompactionRulesCapabilities(s sessionadapter.CompactionRulesCapabilities) Capabilities {
@@ -504,7 +515,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// own sources already feed, so a subscription answers with no daemon
 		// running. The session actions are the adapter's interfaces too: archive,
 		// fork, edit, inject, compact and the model route read.
-		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, Permission: true, PermissionPreset: true, Questions: true, CompactionSummary: true, Subscribe: true, ActivityEvents: true, EventHealth: true, Settlement: true, Archive: true, Fork: true, Edit: true, Inject: true, Compact: true, SessionModel: true, Verify: true}
+		return Capabilities{List: true, Live: true, Transcript: true, StreamTranscript: true, Workspace: true, Send: true, SendImages: true, Queue: true, Command: true, Swap: true, Model: true, ModelCatalog: true, Pause: true, Interrupt: true, Create: true, Draft: true, SessionPage: true, Permission: true, PermissionPreset: true, Questions: true, CompactionSummary: true, Subscribe: true, ActivityEvents: true, EventHealth: true, Settlement: true, Archive: true, Fork: true, Edit: true, Inject: true, Compact: true, SessionModel: true, Verify: true}
 	case sessionactivity.RunnerCodex:
 		// Codex is readable end to end, and a message can be delivered into its
 		// TUI: a session eluc/agent-run owns receives the text on its PTY, and a
@@ -523,7 +534,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// TUIAttacher. A verification round runs here: the rollout records each
 		// turn's ending, the shared outcome consumer folds it, and the adapter
 		// answers the session's own user rows from the same transcript.
-		return Capabilities{List: true, Live: true, Transcript: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, LiveHosting: true, Subscribe: true, ActivityEvents: true, EventHealth: true, Settlement: true, CompactionSummary: true, Interrupt: true, Create: true, Archive: true, Fork: true, Permission: true, Verify: true}
+		return Capabilities{List: true, Live: true, Transcript: true, Workspace: true, Send: true, SendImages: true, Command: true, Model: true, ModelCatalog: true, LLMProxyModels: true, TUI: true, SessionOwner: true, LiveHosting: true, Subscribe: true, ActivityEvents: true, EventHealth: true, Settlement: true, CompactionSummary: true, Interrupt: true, Create: true, Archive: true, Fork: true, Permission: true, Verify: true}
 	case sessionactivity.RunnerClaude:
 		// Claude Code has no daemon: one long-lived `claude -p` stream-json
 		// process serves a session's turns. The regular layer is covered by
@@ -535,7 +546,7 @@ func capabilitiesFor(runner string) Capabilities {
 		// lifecycle, application, draft, LLM-proxy and transfer capabilities have
 		// no durable Claude CLI protocol support and stay false.
 		return Capabilities{
-			List: true, Live: true, Transcript: true, Send: true, SendImages: true,
+			List: true, Live: true, Transcript: true, Workspace: true, Send: true, SendImages: true,
 			SendSteer: true, Queue: true, Command: true, Model: true, SessionModel: true,
 			ModelCatalog: true, Permission: true, Questions: true, Approvals: true,
 			Interrupt: true, Settlement: true, CompactionSummary: true, Verify: true,

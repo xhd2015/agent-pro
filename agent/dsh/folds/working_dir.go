@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/xhd2015/agent-pro/agent/dsh/consumers"
+	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
 
 // WorkingDirID is the fold that answers "where does this session run
@@ -63,6 +64,18 @@ func WorkingDir() consumers.Consumer {
 			return nil
 		},
 	}
+}
+
+// WorkingDirOf returns the newest directory a fold snapshot's
+// working-directory state names, or "" when the fold has seen none. The empty
+// answer is the session that never moved: DSH's own header is not an event, so
+// the caller falls back to the log's first line.
+func WorkingDirOf(snap sessiondata.FoldSnapshot) string {
+	var dir dshWorkingDirState
+	if !ValueOf(snap, WorkingDirID, &dir) {
+		return ""
+	}
+	return strings.TrimSpace(dir.Cwd)
 }
 
 // foldedWorkingDir is the directory this process's fold last read for one
