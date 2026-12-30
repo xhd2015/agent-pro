@@ -70,3 +70,35 @@ func TestCapabilitiesPermissionWhileRunningOverlay(t *testing.T) {
 		t.Fatalf("read-only caps = %+v", readOnly)
 	}
 }
+
+// The default permission bit is its own capability: it is overlaid from the
+// adapter's default interfaces, never from the session gear ones, and either
+// half of the default answers it — a runner that can only read its default
+// still tells a reader what a new session will start in.
+func TestCapabilitiesOverlayPermissionDefaultInterfaces(t *testing.T) {
+	readOnly := Capabilities{}.WithPermissionCapabilities(sessionadapter.PermissionCapabilities{DefaultRead: true})
+	if !readOnly.PermissionDefault {
+		t.Fatalf("a default reader lost its bit: %+v", readOnly)
+	}
+	if readOnly.Permission || readOnly.PermissionWhileRunning != "" {
+		t.Fatalf("the default bit leaked into the session gear bits: %+v", readOnly)
+	}
+
+	writeOnly := Capabilities{PermissionDefault: true}.WithPermissionCapabilities(sessionadapter.PermissionCapabilities{DefaultWrite: true})
+	if !writeOnly.PermissionDefault {
+		t.Fatalf("a default writer lost its bit: %+v", writeOnly)
+	}
+
+	none := Capabilities{PermissionDefault: true}.WithPermissionCapabilities(sessionadapter.PermissionCapabilities{Read: true, Write: true})
+	if none.PermissionDefault {
+		t.Fatalf("an adapter with no default interfaces kept the bit: %+v", none)
+	}
+	if !none.Permission {
+		t.Fatalf("the default overlay disturbed the session gear bit: %+v", none)
+	}
+	// The static table has no fallback for this bit: a deployment's settings
+	// surface belongs to the right source and only the adapter knows it.
+	if CapsForRunner(sessionactivity.RunnerDSH).PermissionDefault {
+		t.Fatal("the static table claimed a default permission capability")
+	}
+}

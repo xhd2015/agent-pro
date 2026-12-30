@@ -153,6 +153,16 @@ type Capabilities struct {
 	// next turn, and the zero value refuses the change. It is empty unless
 	// Permission is true.
 	PermissionWhileRunning sessiondata.PermissionChangeEffect
+	// PermissionDefault reports whether the preset a NEW session starts in can
+	// be read or set through the adapter (PermissionDefaultReader /
+	// PermissionDefaultWriter). It is separate from Permission: that is a
+	// session's own gear, this is the deployment's default, and a runner can
+	// offer one without the other. The two halves are separate capabilities
+	// too; a caller that needs the distinction asks PermissionCapabilities on
+	// the registry, which reports DefaultRead and DefaultWrite apart. The
+	// static per-runner table leaves it false, because a deployment can have a
+	// settings surface for one source of a kind and not another.
+	PermissionDefault bool
 	// Subscribe reports whether this runner implements EventSubscriber and can
 	// push live session events. DSH and DSH-go push turn events from their fold
 	// bus; Codex pushes them from the same fold (its rollout is folded by the
@@ -338,6 +348,9 @@ func (c Capabilities) WithPermissionCapabilities(p sessionadapter.PermissionCapa
 	} else {
 		c.PermissionWhileRunning = ""
 	}
+	// Either half of the default makes the runner worth asking about: a caller
+	// that has only the read still shows what a new session will start in.
+	c.PermissionDefault = p.DefaultRead || p.DefaultWrite
 	return c
 }
 

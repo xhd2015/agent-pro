@@ -485,6 +485,15 @@ type PermissionCapabilities struct {
 	// from the next turn, and the zero value refuses the write. It is
 	// meaningful only when Read and Write are both true.
 	WhileRunning sessiondata.PermissionChangeEffect
+	// DefaultRead reports PermissionDefaultReader: the preset a new session
+	// starts in, and the presets that default may be set to, can be read. It
+	// is its own capability: a runner can read the default it applies without
+	// having any route to change it.
+	DefaultRead bool
+	// DefaultWrite reports PermissionDefaultWriter: that default can be
+	// changed. It says nothing about the read half -- a caller that offers a
+	// choice needs both, and asks these bits rather than guessing.
+	DefaultWrite bool
 }
 
 // PermissionSupport lets an adapter declare its per-source permission
@@ -511,11 +520,18 @@ func PermissionCapabilitiesOf(adapter Adapter) PermissionCapabilities {
 	var caps PermissionCapabilities
 	_, caps.Read = adapter.(PermissionReader)
 	_, caps.Write = adapter.(PermissionWriter)
+	_, caps.DefaultRead = adapter.(PermissionDefaultReader)
+	_, caps.DefaultWrite = adapter.(PermissionDefaultWriter)
 	if support, ok := adapter.(PermissionSupport); ok {
 		declared := support.SupportedPermission()
 		caps.Read = caps.Read && declared.Read
 		caps.Write = caps.Write && declared.Write
 		caps.WhileRunning = declared.WhileRunning
+		// The default half is narrowed the same way: one adapter serving a
+		// source whose deployment has no settings surface declares the bit
+		// false rather than answering a read it cannot make.
+		caps.DefaultRead = caps.DefaultRead && declared.DefaultRead
+		caps.DefaultWrite = caps.DefaultWrite && declared.DefaultWrite
 	}
 	if !(caps.Read && caps.Write) {
 		caps.WhileRunning = ""
