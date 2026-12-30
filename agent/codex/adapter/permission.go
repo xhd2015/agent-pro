@@ -12,9 +12,11 @@ import (
 )
 
 var (
-	_ sessionadapter.PermissionReader  = (*Adapter)(nil)
-	_ sessionadapter.PermissionWriter  = (*Adapter)(nil)
-	_ sessionadapter.PermissionSupport = (*Adapter)(nil)
+	_ sessionadapter.PermissionReader        = (*Adapter)(nil)
+	_ sessionadapter.PermissionWriter        = (*Adapter)(nil)
+	_ sessionadapter.PermissionDefaultReader = (*Adapter)(nil)
+	_ sessionadapter.PermissionDefaultWriter = (*Adapter)(nil)
+	_ sessionadapter.PermissionSupport       = (*Adapter)(nil)
 )
 
 // SupportedPermission declares Codex's permission capability: a gear change
@@ -25,6 +27,10 @@ func (a *Adapter) SupportedPermission() sessionadapter.PermissionCapabilities {
 		Read:         true,
 		Write:        true,
 		WhileRunning: sessiondata.PermissionChangeNextTurn,
+		// The default a new session starts in is the deployment's config.toml:
+		// readable, and writable through the managed app-server's config write.
+		DefaultRead:  true,
+		DefaultWrite: true,
 	}
 }
 
@@ -75,6 +81,43 @@ func (a *Adapter) SetPermission(ctx context.Context, sessionID, preset string, o
 	}
 	a.rememberPermission(sessionID, preset)
 	return preset, nil
+}
+
+// PermissionDefault reads the gear a new session of this Codex home starts in:
+// the config.toml default, read through the running app-server when one serves
+// this home (the effective answer) or from the file itself when none does.
+func (a *Adapter) PermissionDefault(ctx context.Context) (sessiondata.PermissionDefaultRead, error) {
+	if err := ctx.Err(); err != nil {
+		return sessiondata.PermissionDefaultRead{}, err
+	}
+	read, err := codexsessions.ReadDefaultPermission(ctx, a.src.Home)
+	if err != nil {
+		if errors.Is(err, sessiondata.ErrPermissionUnavailable) || errors.Is(err, sessiondata.ErrPermissionPresetUnknown) {
+			return sessiondata.PermissionDefaultRead{}, err
+		}
+		return sessiondata.PermissionDefaultRead{}, fmt.Errorf("%w: %v", sessiondata.ErrPermissionUnavailable, err)
+	}
+	return read, nil
+}
+
+// SetPermissionDefault writes the gear a new session of this Codex home starts
+// in onto the user's config.toml, through the managed app-server.
+//
+// The write keeps the shape the deployment already uses (permission profiles
+// or the approval/sandbox pair) and reaches only sessions created after it: a
+// thread that already recorded its gear is not rewritten.
+func (a *Adapter) SetPermissionDefault(ctx context.Context, preset string, opts sessiondata.PermissionOptions) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	accepted, err := codexsessions.SetDefaultPermission(ctx, a.src.Home, strings.TrimSpace(preset), opts.AllowServiceStart)
+	if err != nil {
+		if errors.Is(err, sessiondata.ErrPermissionPresetUnknown) || errors.Is(err, sessiondata.ErrPermissionUnavailable) {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: %v", sessiondata.ErrPermissionUnavailable, err)
+	}
+	return accepted, nil
 }
 
 func (a *Adapter) rememberPermission(sessionID, preset string) {

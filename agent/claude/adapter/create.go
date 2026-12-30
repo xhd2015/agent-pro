@@ -37,7 +37,7 @@ func (a *Adapter) CreateSession(ctx context.Context, opts sessiondata.SessionCre
 	if err != nil || !info.IsDir() {
 		return sessiondata.CreatedSession{}, fmt.Errorf("%w: %s", sessiondata.ErrSessionCreateDirInvalid, dir)
 	}
-	permissionMode, err := resolvePermissionPreset(opts.PermissionPreset)
+	permissionMode, err := a.resolvePermissionPreset(opts.PermissionPreset)
 	if err != nil {
 		return sessiondata.CreatedSession{}, err
 	}

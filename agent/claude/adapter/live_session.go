@@ -312,10 +312,12 @@ func (a *Adapter) sessionOp(sessionID string) *sync.Mutex {
 	return op
 }
 
-func launchPermissionMode(mode string) string {
+// launchPermissionMode is the mode a launch and its matching check both use: a
+// named mode, or the deployment's default when none was named.
+func (a *Adapter) launchPermissionMode(mode string) string {
 	mode = strings.TrimSpace(mode)
 	if mode == "" {
-		return defaultPermissionMode
+		return a.defaultPermissionMode()
 	}
 	return mode
 }
@@ -326,11 +328,11 @@ func (s *liveSession) configMatches(in turnInput) bool {
 	defer s.mu.Unlock()
 	return s.workspace == in.workspace &&
 		(model == "" || s.model == model) &&
-		s.permissionMode == launchPermissionMode(in.permissionMode)
+		s.permissionMode == s.adapter.launchPermissionMode(in.permissionMode)
 }
 
 func (a *Adapter) spawnLiveSession(in turnInput, op *sync.Mutex) (*liveSession, error) {
-	args := turnArgs(in)
+	args := turnArgs(in, a.launchPermissionMode(in.permissionMode))
 	cmd := exec.Command(a.binary(), args...)
 	cmd.Dir = in.workspace
 	cmd.Env = a.childEnv()
@@ -355,7 +357,7 @@ func (a *Adapter) spawnLiveSession(in turnInput, op *sync.Mutex) (*liveSession, 
 		sessionID:      in.sessionID,
 		workspace:      in.workspace,
 		model:          strings.TrimSpace(in.model),
-		permissionMode: launchPermissionMode(in.permissionMode),
+		permissionMode: a.launchPermissionMode(in.permissionMode),
 		op:             op,
 		cmd:            cmd,
 		stdin:          stdin,

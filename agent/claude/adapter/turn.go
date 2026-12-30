@@ -133,7 +133,7 @@ func (t *turn) finish() {
 	})
 }
 
-func turnArgs(in turnInput) []string {
+func turnArgs(in turnInput, mode string) []string {
 	args := []string{
 		"-p",
 		"--input-format", "stream-json",
@@ -141,7 +141,6 @@ func turnArgs(in turnInput) []string {
 		"--verbose",
 		"--replay-user-messages",
 	}
-	mode := launchPermissionMode(in.permissionMode)
 	if mode != "" {
 		args = append(args, "--permission-mode", mode)
 	}

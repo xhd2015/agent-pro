@@ -389,7 +389,7 @@ func (a *Adapter) Permission(ctx context.Context, sessionID string) (sessiondata
 		}
 	}
 	if current == "" {
-		current = defaultPermissionMode
+		current = a.defaultPermissionMode()
 	}
 	if m := a.selectedPermission(sessionID); m != "" {
 		current = m
@@ -412,6 +412,10 @@ func (a *Adapter) SupportedPermission() sessionadapter.PermissionCapabilities {
 		Read:         true,
 		Write:        true,
 		WhileRunning: sessiondata.PermissionChangeImmediate,
+		// The default a new session starts in is the user's
+		// `permissions.defaultMode`: readable, and writable in user settings.
+		DefaultRead:  true,
+		DefaultWrite: true,
 	}
 }
 

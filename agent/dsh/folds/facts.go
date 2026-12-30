@@ -148,8 +148,17 @@ func permissionFactsOf(snap sessiondata.FoldSnapshot) *sessiondata.PermissionFac
 		Approval: folded.Approval,
 		Recorded: folded.Recorded,
 	}
+	out.Options = PermissionOptions()
+	return out
+}
+
+// PermissionOptions is the preset table this DSH build offers, in the neutral
+// shape a caller reads. The fold's session gear and the deployment default
+// answer from the one table, so the two lists cannot drift.
+func PermissionOptions() []sessiondata.PermissionOption {
+	out := make([]sessiondata.PermissionOption, 0, len(sessionformat.PermissionPresets()))
 	for _, preset := range sessionformat.PermissionPresets() {
-		out.Options = append(out.Options, sessiondata.PermissionOption{
+		out = append(out, sessiondata.PermissionOption{
 			Value:       preset.Name,
 			Name:        preset.Name,
 			Description: preset.Description,

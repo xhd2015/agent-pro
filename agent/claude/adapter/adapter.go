@@ -21,6 +21,7 @@ import (
 	"time"
 
 	claudesessions "github.com/xhd2015/agent-pro/agent/claude/sessions"
+	claudesettings "github.com/xhd2015/agent-pro/agent/claude/settings"
 	"github.com/xhd2015/agent-pro/agent/sessionadapter"
 	"github.com/xhd2015/agent-pro/agent/sessiondata"
 )
@@ -28,10 +29,47 @@ import (
 // RunnerKind is the runner kind this adapter serves.
 const RunnerKind = "claude-code"
 
-// defaultPermissionMode is what a Claude turn runs under when the caller named
-// no gear: non-interactive -p has no human to approve a prompt, so a mode that
-// asks would deny tool calls instead of running the task.
+// defaultPermissionMode is what a Claude turn runs under when neither the
+// caller, the session nor the user's settings name a gear: non-interactive -p
+// has no human to approve a prompt, so a mode that asks would deny tool calls
+// instead of running the task.
+//
+// It is the fallback of last resort, not the first answer: a deployment that
+// wrote `permissions.defaultMode` into its settings.json starts sessions in
+// that mode instead (defaultPermissionModeFor below), which is what the
+// permission-default read reports.
 const defaultPermissionMode = "bypassPermissions"
+
+// claudePermissionModeNames are the modes Claude Code accepts for a permission
+// mode, in the order the product lists them. One table so the create-time
+// resolver, the default read and the default write cannot disagree.
+var claudePermissionModeNames = []string{"default", "acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"}
+
+// isClaudePermissionMode reports whether a name is one this adapter knows.
+func isClaudePermissionMode(mode string) bool {
+	for _, name := range claudePermissionModeNames {
+		if name == mode {
+			return true
+		}
+	}
+	return false
+}
+
+// defaultPermissionModeFor answers the mode a new session runs under in one
+// Claude config home: the user's `permissions.defaultMode` when the settings
+// name a mode this adapter knows, otherwise defaultPermissionMode.
+//
+// A settings file that cannot be read is answered with the fallback rather
+// than an error: a broken settings file must not make every session creation
+// fail, and the effective mode a session runs in is then the same one this
+// answer reports.
+func defaultPermissionModeFor(home string) string {
+	mode, err := claudesettings.DefaultMode(home)
+	if err != nil || mode == "" || !isClaudePermissionMode(mode) {
+		return defaultPermissionMode
+	}
+	return mode
+}
 
 const (
 	defaultIdleTimeout       = 10 * time.Minute
@@ -234,16 +272,24 @@ func setEnvValue(env []string, key, value string) []string {
 	return append(out, prefix+value)
 }
 
-func resolvePermissionPreset(preset string) (string, error) {
+// resolvePermissionPreset answers the mode a new session is launched with: the
+// gear the caller named, or the deployment's default when the caller named
+// none. The default is read here rather than left to the CLI's own resolution,
+// because a turn that asks for approval has nobody to answer it.
+func (a *Adapter) resolvePermissionPreset(preset string) (string, error) {
 	p := strings.TrimSpace(preset)
 	if p == "" {
-		return defaultPermissionMode, nil
+		return a.defaultPermissionMode(), nil
 	}
-	switch p {
-	case "default", "acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan":
+	if isClaudePermissionMode(p) {
 		return p, nil
 	}
 	return "", fmt.Errorf("%w: unsupported claude permission preset %q", sessiondata.ErrSessionCreateUnavailable, p)
+}
+
+// defaultPermissionMode is the mode a new session of this source starts in.
+func (a *Adapter) defaultPermissionMode() string {
+	return defaultPermissionModeFor(a.home)
 }
 
 // limitedBuffer keeps the last bytes of stderr without letting a chatty child

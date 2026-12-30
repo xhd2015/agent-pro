@@ -776,7 +776,7 @@ func (a *Adapter) prepareTurn(sessionID, messageUUID, text string, images []sess
 		permissionMode = m
 	}
 	if permissionMode == "" {
-		permissionMode = defaultPermissionMode
+		permissionMode = a.defaultPermissionMode()
 	}
 	return turnInput{sessionID: sessionID, workspace: workspace, messageUUID: messageUUID, text: text, images: images, resume: resume, model: model, permissionMode: permissionMode}, hasTranscript, nil
 }
